@@ -1,32 +1,44 @@
 from __future__ import annotations
 
 # =====================================================================================================================================================================
-# The content of this file comes from the following repository:
-# https://github.com/jb2197/baselib/blob/cfcc8cce114fff05dcec5845678d450cd272ac36/python_wrapper/twa/data_model/base_ontology.py
-# The purpose of refactoring this file is to make it more pythonic and to make it compatible with the latest Pydantic AI
-# As well as to remove the dependency on Java libraries and to make it more lightweight
+# The content of this file is modified from the following repository (twa - The World Avatar, see https://github.com/TheWorldAvatar/baselib):
+# https://github.com/TheWorldAvatar/baselib/blob/cfcc8cce114fff05dcec5845678d450cd272ac36/python_wrapper/twa/data_model/base_ontology.py
+# The purpose of modification is to:
+# - Improve Pythonic design
+# - Remove dependencies on Java libraries
+# - Ensure compatibility with the latest version of Pydantic AI
+# - Make it more lightweight
+# The implemented modifications introduce breaking changes to the original code, so the development is done separately here
 # In the future, this file could be opened as a pull request to the original repository
-# The original file (as part of the twa package) is licensed under the MIT License:
-#       Copyright (C) 2020 Prof. Markus Kraft (mk306@cam.ac.uk) and the Computational Modelling Group, Cambridge, UK (cheng-como@lists.cam.ac.uk).
-#       Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"),
-#       to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
-#       and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-#       The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-#       THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-#       FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-#       WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+# Or as a pull request to the pydantic-ai repository
+# =====================================================================================================================================================================
+# The original license is reproduced below (https://github.com/TheWorldAvatar/baselib/blob/5427154546c08a3c6e5219f8c84016ae8ccc9db6/LICENSE.txt):
+#   Copyright (C) Prof. Markus Kraft (mk306@cam.ac.uk), Cambridge CARES (https://www.cares.cam.ac.uk/), the Computational Modelling Group (https://como.ceb.cam.ac.uk/),
+#   and Computational Modelling Cambridge Ltd. (https://cmcl.io).
+#   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"),
+#   to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
+#   and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+#   The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+#   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+#   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+#   WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 # =====================================================================================================================================================================
 
-# As well as to remove the dependency on Java libraries and to make it more lightweight
 
-from typing import _UnionGenericAlias
-from typing import Any, Dict, List, Set, Tuple, Union, Generic, TypeVar, ClassVar, Type, Optional, ForwardRef
-from typing_extensions import get_args
+from typing import _UnionGenericAlias, _SpecialGenericAlias, _GenericAlias, _TupleType
+from typing import Any, Dict, List, Set, Generic, Optional, Tuple, Type, Union, TypeVar, ClassVar, ForwardRef
+from typing import get_args, get_origin
+from annotated_types import Len, MinLen, MaxLen
+from pydantic import BaseModel, Field, PrivateAttr, create_model, model_validator, field_validator
+import collections
 
 from pydantic import BaseModel, Field, PrivateAttr
 from pydantic import GetCoreSchemaHandler, ValidationInfo
-from pydantic_core import CoreSchema, core_schema
+from pydantic.fields import FieldInfo
 from pydantic.errors import PydanticUndefinedAnnotation
+from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import CoreSchema, core_schema
+
 import rdflib
 from rdflib import Graph, URIRef, Literal, BNode
 from rdflib.namespace import RDF, RDFS, OWL, XSD, DC
@@ -34,9 +46,419 @@ from rdflib.namespace import RDF, RDFS, OWL, XSD, DC
 from datetime import datetime
 import warnings
 import hashlib
-import base64
-import copy
-import time
+import uuid
+import json
+import math
+import enum
+from akg.query import QueryClient
+from akg.exceptions import FieldProcessingError
+
+
+###--- Common Base URL ---###
+RDFS_BASE_URL = 'http://www.w3.org/2000/01/rdf-schema#'
+RDF_BASE_URL = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
+XSD_BASE_URL = 'http://www.w3.org/2001/XMLSchema#'
+OWL_BASE_URL = 'http://www.w3.org/2002/07/owl#'
+UNITS_OF_MEASURE = 'http://www.ontology-of-units-of-measure.org/resource/om-2/'
+W3C_TIME = 'http://www.w3.org/2006/time#'
+
+
+# def unpack_field_info(field_info: FieldInfo) -> T:
+#     return get_args(field_info.annotation)[0] if type(field_info.annotation) == _UnionGenericAlias else field_info.annotation
+
+
+def _check_valid_url(url: str) -> str:
+    if url.startswith('http://') or url.startswith('https://'):
+        return url if url[-1] in ['/', '#'] else url + '/'
+# TODO delete below
+# def unpack_field_info(field_info: FieldInfo) -> T:
+#     return get_args(field_info.annotation)[0] if type(field_info.annotation) == _UnionGenericAlias else field_info.annotation
+
+
+def _check_valid_url(url: str) -> str:
+    if url.startswith('http://') or url.startswith('https://'):
+        return url if url[-1] in ['/', '#'] else url + '/'
+    else:
+        raise Exception("The provide url for namespace should start with either 'http://' or 'https://'.")
+
+
+def _construct_namespace_iri(base_url: str, namespace: str) -> str:
+    return f'{_check_valid_url(base_url)}{namespace}' if namespace is not None else base_url
+
+
+def _construct_rdf_type(namespace_iri: str, class_name: str) -> str:
+    return f'{_check_valid_url(namespace_iri)}{class_name}'
+
+
+def _init_instance_iri(namespace_iri: str, class_name: str) -> str:
+    return f'{_construct_rdf_type(namespace_iri, class_name)}_{str(uuid.uuid4())}'
+
+
+def _trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
+    if isinstance(iri, list):
+        for i in range(len(iri)):
+            iri[i] = _trim_iri(iri[i])
+    else:
+        iri = iri.strip().lstrip("<").rstrip(">")
+    return iri
+
+
+def _to_set(p):
+    if bool(p):
+        if isinstance(p, set):
+            p_set = set(p)
+        elif isinstance(p, list):
+            p_set = set(p)
+        else:
+            p_set = set([p])
+    else:
+        p_set = set()
+    return p_set
+
+
+_list = copy.deepcopy(rdflib.term._GenericPythonToXSDRules)
+for pType, (castFunc, dType) in _list:
+    if pType == str:
+        _list.remove((pType, (castFunc, dType)))
+        _list.append((pType, (castFunc, XSD.string.toPython())))
+
+
+def _castPythonToXSD(python_clz):
+    for pType, (castFunc, dType) in _list:
+        if python_clz == pType:
+            return dType
+
+
+def iris_from_types(tps: Any):
+    if type(tps) in (_UnionGenericAlias, types.UnionType):
+        return (iris_from_types(t) for t in get_args(tps))
+    elif issubclass(tps, GraphBaseModel):
+        return tps.rdf_type
+    else:
+        return _castPythonToXSD(tps)
+
+
+def unpack_field_info(field_name, field_info: FieldInfo):
+    # TODO handle:
+    # [] default values
+    annotation = field_info.annotation
+    def process_annotation(ann: Any) -> Type:
+        ann_type = type(ann)
+        if ann_type is type:
+            # NOTE here we are relying on the Annotated type being parsed by pydantic already
+            # i.e. my_field: Annotated[int, "some annotation"]
+            # is already unpacked to int in FieldInfo(annotation=int, required=True, metadata=['some annotation'])
+            # so we can just return the type directly
+            if ann in (int, str, float, bool):
+                return ann
+            else:
+                # this is most likely a `set`, `list`, `tuple`, `dict` or a `NoneType` by themselves
+                if ann in (set, list, tuple, dict):
+                    raise FieldProcessingError(f"Unparameterised container type for field (name: {field_name}, annotation: {ann}) in OGM. If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc.")
+                else:
+                    raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers.")
+        elif ann_type in (type(GraphBaseModel), type(BaseModel)):
+            # this is a subclass of GraphBaseModel or native pydantic.BaseModel, so we can return it directly
+            return ann
+        elif ann_type in (_UnionGenericAlias, types.UnionType):
+            # this is a union type, e.g. Union[int, str], Optional[int], Union[int, str, None], etc.
+            # `Union[int, str, None]` is the same as `Optional[Union[int, str]]`
+            args = get_args(ann)
+            none_type = type(None)
+            non_none_args = tuple([arg for arg in args if arg is not none_type])
+            has_none = len(non_none_args) != len(args)
+            if non_none_args:
+                if len(non_none_args) == 1:
+                    # single type but could be container type, so we need to process it again
+                    return process_annotation(non_none_args[0])
+                else:
+                    # this is a union of multiple types, e.g. Union[int, str]
+                    return Union[non_none_args]
+        elif ann_type is enum.EnumType:
+            # this is an Enum type, so we can return it directly
+            return ann
+        elif ann_type in (_GenericAlias, types.GenericAlias):
+            # they are all container types
+            # types.GenericAlias: list[...], set[...], tuple[...], dict[...], collections.abc.Sequence[...], collections.abc.Set[...]
+            # typing._GenericAlias: List[...], Set[...], Tuple[...]
+            # TODO handle dict and complex tuple
+            # TODO handle non-set as rdf:List or rdf:Seq
+            if get_origin(ann) in (dict, collections.abc.Mapping):
+                raise NotImplementedError(f"Dict type not implemented as annotation for field (name: {field_name}, annotation: {ann}) in OGM.")
+            elif get_origin(ann) is tuple:
+                if len(get_args(ann)) > 2 or (len(get_args(ann)) == 2 and get_args(ann)[1] is not Ellipsis):
+                    raise NotImplementedError(f"NOT implemented complex tuple type as annotation for field (name: {field_name}, annotation: {ann}) in OGM.")
+            # if no exceptions are raised, we can assume this is a container type that only has one type argument
+            return process_annotation(get_args(ann)[0])
+        elif ann_type in (_SpecialGenericAlias, _TupleType):
+            # this is also a container type, but it is not provided with a type hint
+            # _SpecialGenericAlias: List, Set, Dict
+            # _TupleType: Tuple
+            raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. If it's a container type (e.g. `Tuple`, `List`, `Set`, `Dict`, etc.), please consider adding a type hint like `List[int]`, `Set[str]`, etc.")
+        else:
+            raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers.")
+
+    # parse the metadata for cardinality
+    # example: FieldInfo(annotation=int, required=True, metadata=[MinLen(min_length=1), MaxLen(max_length=5), Len(min_length=0, max_length=6)])
+    def process_metadata(metadata: List[Any], min_card: int = 0, max_card: int = float("inf")) -> Tuple[int, int]:
+        for item in metadata:
+            if isinstance(item, Len):
+                # this is a length constraint
+                if item.min_length is not None:
+                    min_card = max(min_card, item.min_length)
+                if item.max_length is not None:
+                    max_card = min(max_card, item.max_length)
+            elif isinstance(item, MinLen):
+                # this is a minimum length constraint
+                if item.min_length is not None:
+                    min_card = max(min_card, item.min_length)
+            elif isinstance(item, MaxLen):
+                # this is a maximum length constraint
+                if item.max_length is not None:
+                    max_card = min(max_card, item.max_length)
+            else:
+                # this is not a cardinality constraint, so we ignore it
+                pass
+        if min_card > max_card:
+            raise FieldProcessingError(f"Invalid cardinality constraints for field '{field_name}': min_cardinality ({min_card}) cannot be greater than max_cardinality ({max_card}). Metadata: {metadata}")
+        return min_card, max_card
+
+    unpacked_type = process_annotation(annotation)
+    # default cardinality is [1, 1] for basic types and models
+    min_card, max_card = 1, 1
+    if type(annotation) in (_GenericAlias, types.GenericAlias):
+        # this is a container type, so we need to process the metadata and the type hint
+        # the default cardinality for container types is [0, infinity]
+        if get_origin(annotation) is tuple:
+            # NOTE as we throw error for tuple with more than 2 elements or with second element not being Ellipsis
+            # we can safely assume that the tuple has a single type argument, # e.g. Tuple[int] or Tuple[str, ...]
+            if len(get_args(annotation)) == 1:
+                min_card, max_card = len(get_args(annotation)), len(get_args(annotation))
+            elif len(get_args(annotation)) == 2 and get_args(annotation)[1] is Ellipsis:
+                min_card, max_card = 1, float("inf")
+            else:
+                raise Exception(f"This is a bug, the code should not reach this point.")
+        elif get_origin(annotation) is dict:
+            # TODO handle dict
+            raise NotImplementedError(f"NOT Implemented type as annotation for field (name: {field_name}, annotation: {annotation}) in OGM.")
+        else:
+            # this is a container type with a single type argument, e.g. List[int], Set[str], etc.
+            # so we process from the metadata
+            min_card, max_card = process_metadata(field_info.metadata)
+    elif type(annotation) in (_UnionGenericAlias, types.UnionType):
+        # this is a union type, so we need to process the metadata and the type hint
+        # the default cardinality for union types is [0, 1]
+        if type(None) in get_args(annotation):
+            # this is an Optional type, e.g. Optional[int] or Union[int, None]
+            # TODO better handling of Optional[list[str]] with metadata that includes cardinality constraints
+            # e.g. Optional[List[str]] with metadata [MinLen(min_length=1), MaxLen(max_length=5)]
+            # means that the field can be None or a list of strings with cardinality constraints
+            args = get_args(annotation)
+            non_none_args = tuple([arg for arg in args if arg is not type(None)])
+            if Union[unpacked_type] == Union[non_none_args]:
+                # meaning that the union is just a single type, e.g. Union[str]
+                min_card, max_card = 0, 1
+            else:
+               min_card, max_card = process_metadata(field_info.metadata)
+        else:
+            # this is a union of multiple types, e.g. Union[int, str]
+            min_card, max_card = 1, 1
+    else:
+        min_card, max_card = 1, 1
+
+    return unpacked_type, min_card, max_card
+
+
+    else:
+        raise Exception("The provide url for namespace should start with either 'http://' or 'https://'.")
+
+
+def _construct_namespace_iri(base_url: str, namespace: str) -> str:
+    return f'{_check_valid_url(base_url)}{namespace}' if namespace is not None else base_url
+
+
+def _construct_rdf_type(namespace_iri: str, class_name: str) -> str:
+    return f'{_check_valid_url(namespace_iri)}{class_name}'
+
+
+def _init_instance_iri(namespace_iri: str, class_name: str) -> str:
+    return f'{_construct_rdf_type(namespace_iri, class_name)}_{str(uuid.uuid4())}'
+
+
+def _trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
+    if isinstance(iri, list):
+        for i in range(len(iri)):
+            iri[i] = _trim_iri(iri[i])
+    else:
+        iri = iri.strip().lstrip("<").rstrip(">")
+    return iri
+
+
+def _to_set(p):
+    if bool(p):
+        if isinstance(p, set):
+            p_set = set(p)
+        elif isinstance(p, list):
+            p_set = set(p)
+        else:
+            p_set = set([p])
+    else:
+        p_set = set()
+    return p_set
+
+
+_list = copy.deepcopy(rdflib.term._GenericPythonToXSDRules)
+for pType, (castFunc, dType) in _list:
+    if pType == str:
+        _list.remove((pType, (castFunc, dType)))
+        _list.append((pType, (castFunc, XSD.string.toPython())))
+
+
+def _castPythonToXSD(python_clz):
+    for pType, (castFunc, dType) in _list:
+        if python_clz == pType:
+            return dType
+
+
+def iris_from_types(tps: Any):
+    if type(tps) in (_UnionGenericAlias, types.UnionType):
+        return (iris_from_types(t) for t in get_args(tps))
+    elif issubclass(tps, GraphBaseModel):
+        return tps.rdf_type
+    else:
+        return _castPythonToXSD(tps)
+
+
+def unpack_field_info(field_name, field_info: FieldInfo):
+    # TODO handle:
+    # [] default values
+    annotation = field_info.annotation
+    def process_annotation(ann: Any) -> Type:
+        ann_type = type(ann)
+        if ann_type is type:
+            # NOTE here we are relying on the Annotated type being parsed by pydantic already
+            # i.e. my_field: Annotated[int, "some annotation"]
+            # is already unpacked to int in FieldInfo(annotation=int, required=True, metadata=['some annotation'])
+            # so we can just return the type directly
+            if ann in (int, str, float, bool):
+                return ann
+            else:
+                # this is most likely a `set`, `list`, `tuple`, `dict` or a `NoneType` by themselves
+                if ann in (set, list, tuple, dict):
+                    raise FieldProcessingError(f"Unparameterised container type for field (name: {field_name}, annotation: {ann}) in OGM. If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc.")
+                else:
+                    raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers.")
+        elif ann_type in (type(GraphBaseModel), type(BaseModel)):
+            # this is a subclass of GraphBaseModel or native pydantic.BaseModel, so we can return it directly
+            return ann
+        elif ann_type in (_UnionGenericAlias, types.UnionType):
+            # this is a union type, e.g. Union[int, str], Optional[int], Union[int, str, None], etc.
+            # `Union[int, str, None]` is the same as `Optional[Union[int, str]]`
+            args = get_args(ann)
+            none_type = type(None)
+            non_none_args = tuple([arg for arg in args if arg is not none_type])
+            has_none = len(non_none_args) != len(args)
+            if non_none_args:
+                if len(non_none_args) == 1:
+                    # single type but could be container type, so we need to process it again
+                    return process_annotation(non_none_args[0])
+                else:
+                    # this is a union of multiple types, e.g. Union[int, str]
+                    return Union[non_none_args]
+        elif ann_type is enum.EnumType:
+            # this is an Enum type, so we can return it directly
+            return ann
+        elif ann_type in (_GenericAlias, types.GenericAlias):
+            # they are all container types
+            # types.GenericAlias: list[...], set[...], tuple[...], dict[...], collections.abc.Sequence[...], collections.abc.Set[...]
+            # typing._GenericAlias: List[...], Set[...], Tuple[...]
+            # TODO handle dict and complex tuple
+            # TODO handle non-set as rdf:List or rdf:Seq
+            if get_origin(ann) in (dict, collections.abc.Mapping):
+                raise NotImplementedError(f"Dict type not implemented as annotation for field (name: {field_name}, annotation: {ann}) in OGM.")
+            elif get_origin(ann) is tuple:
+                if len(get_args(ann)) > 2 or (len(get_args(ann)) == 2 and get_args(ann)[1] is not Ellipsis):
+                    raise NotImplementedError(f"NOT implemented complex tuple type as annotation for field (name: {field_name}, annotation: {ann}) in OGM.")
+            # if no exceptions are raised, we can assume this is a container type that only has one type argument
+            return process_annotation(get_args(ann)[0])
+        elif ann_type in (_SpecialGenericAlias, _TupleType):
+            # this is also a container type, but it is not provided with a type hint
+            # _SpecialGenericAlias: List, Set, Dict
+            # _TupleType: Tuple
+            raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. If it's a container type (e.g. `Tuple`, `List`, `Set`, `Dict`, etc.), please consider adding a type hint like `List[int]`, `Set[str]`, etc.")
+        else:
+            raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers.")
+
+    # parse the metadata for cardinality
+    # example: FieldInfo(annotation=int, required=True, metadata=[MinLen(min_length=1), MaxLen(max_length=5), Len(min_length=0, max_length=6)])
+    def process_metadata(metadata: List[Any], min_card: int = 0, max_card: int = float("inf")) -> Tuple[int, int]:
+        for item in metadata:
+            if isinstance(item, Len):
+                # this is a length constraint
+                if item.min_length is not None:
+                    min_card = max(min_card, item.min_length)
+                if item.max_length is not None:
+                    max_card = min(max_card, item.max_length)
+            elif isinstance(item, MinLen):
+                # this is a minimum length constraint
+                if item.min_length is not None:
+                    min_card = max(min_card, item.min_length)
+            elif isinstance(item, MaxLen):
+                # this is a maximum length constraint
+                if item.max_length is not None:
+                    max_card = min(max_card, item.max_length)
+            else:
+                # this is not a cardinality constraint, so we ignore it
+                pass
+        if min_card > max_card:
+            raise FieldProcessingError(f"Invalid cardinality constraints for field '{field_name}': min_cardinality ({min_card}) cannot be greater than max_cardinality ({max_card}). Metadata: {metadata}")
+        return min_card, max_card
+
+    unpacked_type = process_annotation(annotation)
+    # default cardinality is [1, 1] for basic types and models
+    min_card, max_card = 1, 1
+    if type(annotation) in (_GenericAlias, types.GenericAlias):
+        # this is a container type, so we need to process the metadata and the type hint
+        # the default cardinality for container types is [0, infinity]
+        if get_origin(annotation) is tuple:
+            # NOTE as we throw error for tuple with more than 2 elements or with second element not being Ellipsis
+            # we can safely assume that the tuple has a single type argument, # e.g. Tuple[int] or Tuple[str, ...]
+            if len(get_args(annotation)) == 1:
+                min_card, max_card = len(get_args(annotation)), len(get_args(annotation))
+            elif len(get_args(annotation)) == 2 and get_args(annotation)[1] is Ellipsis:
+                min_card, max_card = 1, float("inf")
+            else:
+                raise Exception(f"This is a bug, the code should not reach this point.")
+        elif get_origin(annotation) is dict:
+            # TODO handle dict
+            raise NotImplementedError(f"NOT Implemented type as annotation for field (name: {field_name}, annotation: {annotation}) in OGM.")
+        else:
+            # this is a container type with a single type argument, e.g. List[int], Set[str], etc.
+            # so we process from the metadata
+            min_card, max_card = process_metadata(field_info.metadata)
+    elif type(annotation) in (_UnionGenericAlias, types.UnionType):
+        # this is a union type, so we need to process the metadata and the type hint
+        # the default cardinality for union types is [0, 1]
+        if type(None) in get_args(annotation):
+            # this is an Optional type, e.g. Optional[int] or Union[int, None]
+            # TODO better handling of Optional[list[str]] with metadata that includes cardinality constraints
+            # e.g. Optional[List[str]] with metadata [MinLen(min_length=1), MaxLen(max_length=5)]
+            # means that the field can be None or a list of strings with cardinality constraints
+            args = get_args(annotation)
+            non_none_args = tuple([arg for arg in args if arg is not type(None)])
+            if Union[unpacked_type] == Union[non_none_args]:
+                # meaning that the union is just a single type, e.g. Union[str]
+                min_card, max_card = 0, 1
+            else:
+               min_card, max_card = process_metadata(field_info.metadata)
+        else:
+            # this is a union of multiple types, e.g. Union[int, str]
+            min_card, max_card = 1, 1
+    else:
+        min_card, max_card = 1, 1
+
+    return unpacked_type, min_card, max_card
+
 
 from twa.data_model.utils import construct_namespace_iri, construct_rdf_type, init_instance_iri
 from twa.data_model.iris import TWA_BASE_URL, OWL_BASE_URL
