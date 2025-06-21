@@ -29,10 +29,10 @@ from typing import _UnionGenericAlias, _SpecialGenericAlias, _GenericAlias, _Tup
 from typing import Any, Dict, List, Set, Generic, Optional, Tuple, Type, Union, TypeVar, ClassVar, ForwardRef
 from typing import get_args, get_origin
 from annotated_types import Len, MinLen, MaxLen
-from pydantic import BaseModel, Field, PrivateAttr, create_model, model_validator, field_validator
+import types
 import collections
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, create_model, model_validator, field_validator
 from pydantic import GetCoreSchemaHandler, ValidationInfo
 from pydantic.fields import FieldInfo
 from pydantic.errors import PydanticUndefinedAnnotation
@@ -44,12 +44,17 @@ from rdflib import Graph, URIRef, Literal, BNode
 from rdflib.namespace import RDF, RDFS, OWL, XSD, DC
 
 from datetime import datetime
+from threading import Lock
 import warnings
 import hashlib
+import base64
+import copy
+import time
 import uuid
 import json
 import math
 import enum
+
 from akg.query import QueryClient
 from akg.exceptions import FieldProcessingError
 
@@ -63,13 +68,9 @@ UNITS_OF_MEASURE = 'http://www.ontology-of-units-of-measure.org/resource/om-2/'
 W3C_TIME = 'http://www.w3.org/2006/time#'
 
 
-# def unpack_field_info(field_info: FieldInfo) -> T:
-#     return get_args(field_info.annotation)[0] if type(field_info.annotation) == _UnionGenericAlias else field_info.annotation
+T = TypeVar('T')
+""" A type variable to represent any type in Python. This is used as placeholder for any concept in the ontologies. """
 
-
-def _check_valid_url(url: str) -> str:
-    if url.startswith('http://') or url.startswith('https://'):
-        return url if url[-1] in ['/', '#'] else url + '/'
 # TODO delete below
 # def unpack_field_info(field_info: FieldInfo) -> T:
 #     return get_args(field_info.annotation)[0] if type(field_info.annotation) == _UnionGenericAlias else field_info.annotation
@@ -269,205 +270,6 @@ def unpack_field_info(field_name, field_info: FieldInfo):
     return unpacked_type, min_card, max_card
 
 
-    else:
-        raise Exception("The provide url for namespace should start with either 'http://' or 'https://'.")
-
-
-def _construct_namespace_iri(base_url: str, namespace: str) -> str:
-    return f'{_check_valid_url(base_url)}{namespace}' if namespace is not None else base_url
-
-
-def _construct_rdf_type(namespace_iri: str, class_name: str) -> str:
-    return f'{_check_valid_url(namespace_iri)}{class_name}'
-
-
-def _init_instance_iri(namespace_iri: str, class_name: str) -> str:
-    return f'{_construct_rdf_type(namespace_iri, class_name)}_{str(uuid.uuid4())}'
-
-
-def _trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
-    if isinstance(iri, list):
-        for i in range(len(iri)):
-            iri[i] = _trim_iri(iri[i])
-    else:
-        iri = iri.strip().lstrip("<").rstrip(">")
-    return iri
-
-
-def _to_set(p):
-    if bool(p):
-        if isinstance(p, set):
-            p_set = set(p)
-        elif isinstance(p, list):
-            p_set = set(p)
-        else:
-            p_set = set([p])
-    else:
-        p_set = set()
-    return p_set
-
-
-_list = copy.deepcopy(rdflib.term._GenericPythonToXSDRules)
-for pType, (castFunc, dType) in _list:
-    if pType == str:
-        _list.remove((pType, (castFunc, dType)))
-        _list.append((pType, (castFunc, XSD.string.toPython())))
-
-
-def _castPythonToXSD(python_clz):
-    for pType, (castFunc, dType) in _list:
-        if python_clz == pType:
-            return dType
-
-
-def iris_from_types(tps: Any):
-    if type(tps) in (_UnionGenericAlias, types.UnionType):
-        return (iris_from_types(t) for t in get_args(tps))
-    elif issubclass(tps, GraphBaseModel):
-        return tps.rdf_type
-    else:
-        return _castPythonToXSD(tps)
-
-
-def unpack_field_info(field_name, field_info: FieldInfo):
-    # TODO handle:
-    # [] default values
-    annotation = field_info.annotation
-    def process_annotation(ann: Any) -> Type:
-        ann_type = type(ann)
-        if ann_type is type:
-            # NOTE here we are relying on the Annotated type being parsed by pydantic already
-            # i.e. my_field: Annotated[int, "some annotation"]
-            # is already unpacked to int in FieldInfo(annotation=int, required=True, metadata=['some annotation'])
-            # so we can just return the type directly
-            if ann in (int, str, float, bool):
-                return ann
-            else:
-                # this is most likely a `set`, `list`, `tuple`, `dict` or a `NoneType` by themselves
-                if ann in (set, list, tuple, dict):
-                    raise FieldProcessingError(f"Unparameterised container type for field (name: {field_name}, annotation: {ann}) in OGM. If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc.")
-                else:
-                    raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers.")
-        elif ann_type in (type(GraphBaseModel), type(BaseModel)):
-            # this is a subclass of GraphBaseModel or native pydantic.BaseModel, so we can return it directly
-            return ann
-        elif ann_type in (_UnionGenericAlias, types.UnionType):
-            # this is a union type, e.g. Union[int, str], Optional[int], Union[int, str, None], etc.
-            # `Union[int, str, None]` is the same as `Optional[Union[int, str]]`
-            args = get_args(ann)
-            none_type = type(None)
-            non_none_args = tuple([arg for arg in args if arg is not none_type])
-            has_none = len(non_none_args) != len(args)
-            if non_none_args:
-                if len(non_none_args) == 1:
-                    # single type but could be container type, so we need to process it again
-                    return process_annotation(non_none_args[0])
-                else:
-                    # this is a union of multiple types, e.g. Union[int, str]
-                    return Union[non_none_args]
-        elif ann_type is enum.EnumType:
-            # this is an Enum type, so we can return it directly
-            return ann
-        elif ann_type in (_GenericAlias, types.GenericAlias):
-            # they are all container types
-            # types.GenericAlias: list[...], set[...], tuple[...], dict[...], collections.abc.Sequence[...], collections.abc.Set[...]
-            # typing._GenericAlias: List[...], Set[...], Tuple[...]
-            # TODO handle dict and complex tuple
-            # TODO handle non-set as rdf:List or rdf:Seq
-            if get_origin(ann) in (dict, collections.abc.Mapping):
-                raise NotImplementedError(f"Dict type not implemented as annotation for field (name: {field_name}, annotation: {ann}) in OGM.")
-            elif get_origin(ann) is tuple:
-                if len(get_args(ann)) > 2 or (len(get_args(ann)) == 2 and get_args(ann)[1] is not Ellipsis):
-                    raise NotImplementedError(f"NOT implemented complex tuple type as annotation for field (name: {field_name}, annotation: {ann}) in OGM.")
-            # if no exceptions are raised, we can assume this is a container type that only has one type argument
-            return process_annotation(get_args(ann)[0])
-        elif ann_type in (_SpecialGenericAlias, _TupleType):
-            # this is also a container type, but it is not provided with a type hint
-            # _SpecialGenericAlias: List, Set, Dict
-            # _TupleType: Tuple
-            raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. If it's a container type (e.g. `Tuple`, `List`, `Set`, `Dict`, etc.), please consider adding a type hint like `List[int]`, `Set[str]`, etc.")
-        else:
-            raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers.")
-
-    # parse the metadata for cardinality
-    # example: FieldInfo(annotation=int, required=True, metadata=[MinLen(min_length=1), MaxLen(max_length=5), Len(min_length=0, max_length=6)])
-    def process_metadata(metadata: List[Any], min_card: int = 0, max_card: int = float("inf")) -> Tuple[int, int]:
-        for item in metadata:
-            if isinstance(item, Len):
-                # this is a length constraint
-                if item.min_length is not None:
-                    min_card = max(min_card, item.min_length)
-                if item.max_length is not None:
-                    max_card = min(max_card, item.max_length)
-            elif isinstance(item, MinLen):
-                # this is a minimum length constraint
-                if item.min_length is not None:
-                    min_card = max(min_card, item.min_length)
-            elif isinstance(item, MaxLen):
-                # this is a maximum length constraint
-                if item.max_length is not None:
-                    max_card = min(max_card, item.max_length)
-            else:
-                # this is not a cardinality constraint, so we ignore it
-                pass
-        if min_card > max_card:
-            raise FieldProcessingError(f"Invalid cardinality constraints for field '{field_name}': min_cardinality ({min_card}) cannot be greater than max_cardinality ({max_card}). Metadata: {metadata}")
-        return min_card, max_card
-
-    unpacked_type = process_annotation(annotation)
-    # default cardinality is [1, 1] for basic types and models
-    min_card, max_card = 1, 1
-    if type(annotation) in (_GenericAlias, types.GenericAlias):
-        # this is a container type, so we need to process the metadata and the type hint
-        # the default cardinality for container types is [0, infinity]
-        if get_origin(annotation) is tuple:
-            # NOTE as we throw error for tuple with more than 2 elements or with second element not being Ellipsis
-            # we can safely assume that the tuple has a single type argument, # e.g. Tuple[int] or Tuple[str, ...]
-            if len(get_args(annotation)) == 1:
-                min_card, max_card = len(get_args(annotation)), len(get_args(annotation))
-            elif len(get_args(annotation)) == 2 and get_args(annotation)[1] is Ellipsis:
-                min_card, max_card = 1, float("inf")
-            else:
-                raise Exception(f"This is a bug, the code should not reach this point.")
-        elif get_origin(annotation) is dict:
-            # TODO handle dict
-            raise NotImplementedError(f"NOT Implemented type as annotation for field (name: {field_name}, annotation: {annotation}) in OGM.")
-        else:
-            # this is a container type with a single type argument, e.g. List[int], Set[str], etc.
-            # so we process from the metadata
-            min_card, max_card = process_metadata(field_info.metadata)
-    elif type(annotation) in (_UnionGenericAlias, types.UnionType):
-        # this is a union type, so we need to process the metadata and the type hint
-        # the default cardinality for union types is [0, 1]
-        if type(None) in get_args(annotation):
-            # this is an Optional type, e.g. Optional[int] or Union[int, None]
-            # TODO better handling of Optional[list[str]] with metadata that includes cardinality constraints
-            # e.g. Optional[List[str]] with metadata [MinLen(min_length=1), MaxLen(max_length=5)]
-            # means that the field can be None or a list of strings with cardinality constraints
-            args = get_args(annotation)
-            non_none_args = tuple([arg for arg in args if arg is not type(None)])
-            if Union[unpacked_type] == Union[non_none_args]:
-                # meaning that the union is just a single type, e.g. Union[str]
-                min_card, max_card = 0, 1
-            else:
-               min_card, max_card = process_metadata(field_info.metadata)
-        else:
-            # this is a union of multiple types, e.g. Union[int, str]
-            min_card, max_card = 1, 1
-    else:
-        min_card, max_card = 1, 1
-
-    return unpacked_type, min_card, max_card
-
-
-from twa.data_model.utils import construct_namespace_iri, construct_rdf_type, init_instance_iri
-from twa.data_model.iris import TWA_BASE_URL, OWL_BASE_URL
-from twa.kg_operations import PySparqlClient
-
-
-T = TypeVar('T')
-""" A type variable to represent any type in Python. This is used as placeholder for any concept in the ontologies. """
-
 class KnowledgeGraph(BaseModel):
     """
     This class is used to represent a knowledge graph consists of Pydantic objects in the Python memory.
@@ -480,8 +282,8 @@ class KnowledgeGraph(BaseModel):
     # NOTE the ClassVar is initialised as None and assigned as empty dict when it is first used
     # this is to avoid the problem of mutable default arguments which is then shared across all subclasses
     ontology_lookup: ClassVar[Dict[str, BaseOntology]] = None
-    class_lookup: ClassVar[Dict[str, BaseClass]] = None
-    property_lookup: ClassVar[Dict[str, BaseProperty]] = None
+    class_lookup: ClassVar[Dict[str, GraphBaseModel]] = None
+    property_lookup: ClassVar[Dict[str, GraphBaseProperty]] = None
     iri_loading_in_progress: ClassVar[Set[str]] = None
 
     @classmethod
@@ -527,19 +329,19 @@ class KnowledgeGraph(BaseModel):
         return result_g
 
     @classmethod
-    def construct_object_lookup(cls) -> Dict[str, BaseClass]:
+    def construct_object_lookup(cls) -> Dict[str, GraphBaseModel]:
         """
-        This method is used to retrieve all BaseClass (pydantic) objects created in Python memory.
+        This method is used to retrieve all GraphBaseModel (pydantic) objects created in Python memory.
 
         Returns:
-            A dictionary of BaseClass (pydantic) objects with their IRIs as keys
+            A dictionary of GraphBaseModel (pydantic) objects with their IRIs as keys
         """
         if cls.class_lookup is None:
             return {}
         return {i: o for clz in cls.class_lookup.values() if bool(clz.object_lookup) for i, o in clz.object_lookup.items()}
 
     @classmethod
-    def get_object_from_lookup(cls, iri: str) -> Union[BaseClass, None]:
+    def get_object_from_lookup(cls, iri: str) -> Union[GraphBaseModel, None]:
         """
         This method is used to retrieve an object from Python memory given its IRI.
 
@@ -554,8 +356,6 @@ class KnowledgeGraph(BaseModel):
     @classmethod
     def clear_object_lookup(cls):
         """ This method is used to clear the object lookup dictionary in Python memory. """
-        if cls.class_lookup is None:
-            return
         for cls in cls.class_lookup.values():
             cls.clear_object_lookup()
 
@@ -613,12 +413,12 @@ class KnowledgeGraph(BaseModel):
         cls.ontology_lookup[ontology.namespace_iri] = ontology
 
     @classmethod
-    def _register_class(cls, ontology_class: BaseClass, dev_mode: bool = False):
+    def _register_class(cls, ontology_class: GraphBaseModel, dev_mode: bool = False):
         """
-        This method registers a BaseClass (the Pydantic class itself) to the knowledge graph in Python memory.
+        This method registers a GraphBaseModel (the Pydantic class itself) to the knowledge graph in Python memory.
 
         Args:
-            ontology_class (BaseClass): The class to be registered
+            ontology_class (GraphBaseModel): The class to be registered
         """
         if cls.class_lookup is None:
             cls.class_lookup = {}
@@ -628,12 +428,12 @@ class KnowledgeGraph(BaseModel):
         cls.class_lookup[ontology_class.rdf_type] = ontology_class
 
     @classmethod
-    def _register_property(cls, prop: BaseProperty, dev_mode: bool = False):
+    def _register_property(cls, prop: GraphBaseProperty, dev_mode: bool = False):
         """
-        This method registers a BaseProperty (the Pydantic class itself) to the knowledge graph in Python memory.
+        This method registers a GraphBaseProperty (the Pydantic class itself) to the knowledge graph in Python memory.
 
         Args:
-            prop (BaseProperty): The property to be registered
+            prop (GraphBaseProperty): The property to be registered
         """
         if cls.property_lookup is None:
             cls.property_lookup = {}
@@ -664,43 +464,31 @@ class KnowledgeGraph(BaseModel):
                 if p_iri not in property_domain_range_lookup:
                     property_domain_range_lookup[p_iri] = {'rdfs_domain': set(), 'rdfs_range': set()}
                 property_domain_range_lookup[p_iri]['rdfs_domain'].add(onto_cls.rdf_type)
+                tp, min_card, max_card = unpack_field_info(info['field'], onto_cls.model_fields[info['field']])
                 property_domain_range_lookup[p_iri]['rdfs_range'].add(
-                    get_args(info['type'])[0].rdf_type if issubclass(info['type'], ObjectProperty) else _castPythonToXSD(get_args(info['type'])[0])
+                    tp.rdf_type if issubclass(info['type'], ObjectProperty) else _castPythonToXSD(tp)
                 )
         return property_domain_range_lookup
 
 
-_list = copy.deepcopy(rdflib.term._GenericPythonToXSDRules)
-for pType, (castFunc, dType) in _list:
-    if pType == str:
-        _list.remove((pType, (castFunc, dType)))
-        _list.append((pType, (castFunc, XSD.string.toPython())))
-
-
-def _castPythonToXSD(python_clz):
-    for pType, (castFunc, dType) in _list:
-        if python_clz == pType:
-            return dType
-
-
 class BaseOntology(BaseModel):
     """
-    This class is used to represent an ontology which consists of a list of BaseClass and ObjectProperty/DatatypeProperty.
+    This class is used to represent an ontology which consists of a list of GraphBaseModel and ObjectProperty/DatatypeProperty.
 
     Attributes:
-        base_url: The base URL to be used to construct the namespace IRI, the default value is 'https://www.theworldavatar.com/kg/'
-        namespace: The namespace of the ontology, e.g. 'ontolab'
-        namespace_iri: The namespace IRI of the ontology, e.g. 'https://www.theworldavatar.com/kg/ontolab'
-        class_lookup: A dictionary of BaseClass classes with their rdf:type as keys
+        base_url: The base URL to be used to construct the namespace IRI, the default value is 'https://akg/'
+        namespace: The namespace of the ontology, e.g. 'ontopyscf'
+        namespace_iri: The namespace IRI of the ontology, e.g. 'https://akg/ontopyscf'
+        class_lookup: A dictionary of GraphBaseModel classes with their rdf:type as keys
         object_property_lookup: A dictionary of ObjectProperty classes with their predicate IRI as keys
         data_property_lookup: A dictionary of DatatypeProperty classes with their predicate IRI as keys
         rdfs_comment: The comment of the ontology
         owl_versionInfo: The version of the ontology
     """
-    base_url: ClassVar[str] = TWA_BASE_URL
+    base_url: ClassVar[str] = 'https://akg/'
     namespace: ClassVar[str] = None
     namespace_iri: ClassVar[str] = None
-    class_lookup: ClassVar[Dict[str, BaseClass]] = None
+    class_lookup: ClassVar[Dict[str, GraphBaseModel]] = None
     object_property_lookup: ClassVar[Dict[str, ObjectProperty]] = None
     data_property_lookup: ClassVar[Dict[str, DatatypeProperty]] = None
     rdfs_comment: ClassVar[Set[str]] = None
@@ -715,7 +503,7 @@ class BaseOntology(BaseModel):
         It registers the ontology to the KnowledgeGraph.
         """
         # set the namespace_iri
-        cls.namespace_iri = construct_namespace_iri(cls.base_url, cls.namespace)
+        cls.namespace_iri = _construct_namespace_iri(cls.base_url, cls.namespace)
 
         # register the ontology to the knowledge graph
         KnowledgeGraph._register_ontology(cls)
@@ -736,13 +524,13 @@ class BaseOntology(BaseModel):
         cls._dev_mode = False
 
     @classmethod
-    def _register_class(cls, ontolgy_class: BaseClass):
+    def _register_class(cls, ontolgy_class: GraphBaseModel):
         """
-        This method registers a BaseClass (the Pydantic class itself) to the BaseOntology class.
-        It also registers the BaseClass to the KnowledgeGraph class.
+        This method registers a GraphBaseModel (the Pydantic class itself) to the BaseOntology class.
+        It also registers the GraphBaseModel to the KnowledgeGraph class.
 
         Args:
-            ontolgy_class (BaseClass): The BaseClass class to be registered
+            ontolgy_class (GraphBaseModel): The GraphBaseModel class to be registered
         """
         # register with rdf:type as key
         if cls.class_lookup is None:
@@ -842,18 +630,18 @@ class BaseOntology(BaseModel):
         return g
 
     @classmethod
-    def export_to_triple_store(cls, sparql_client: PySparqlClient):
+    def export_to_triple_store(cls, query_client: QueryClient):
         """
         This method is used to export the ontology to a triplestore.
         It operates at the TBox level, i.e. it only exports the classes and properties of the ontology.
 
         Args:
-            sparql_client (PySparqlClient): The PySparqlClient object that connects to the triplestore
+            query_client (QueryClient): The QueryClient object that connects to the triplestore
         """
         g = cls.export_to_graph()
 
         # upload to triplestore
-        sparql_client.upload_graph(g)
+        query_client.upload(g)
 
     @classmethod
     def export_to_owl(cls, file_path: str, format: str = 'ttl'):
@@ -877,42 +665,174 @@ class Owl(BaseOntology):
     base_url: ClassVar[str] = OWL_BASE_URL
 
 
-class BaseProperty(set, Generic[T]):
-    """
-    Base class that is inherited by ObjectProperty and DatatypeProperty.
+class Cardinality(BaseModel):
+    domain: str
+    range: Union[str, tuple[str, ...]]
+    min_cardinality: int = 0
+    max_cardinality: Optional[int] = None
 
-    Attributes:
-        rdfs_isDefinedBy: The ontology that defines the property
-        predicate_iri: The predicate IRI of the property
-        owl_minQualifiedCardinality: The minimum qualified cardinality of the property (default is 0)
-        owl_maxQualifiedCardinality: The maximum qualified cardinality of the property (default is None, meaning infinite)
+
+def irirefs(**iri_mappings):
     """
+    Decorator to map fields to their corresponding property classes (IRIs).
+    
+    Args:
+        **iri_mappings: Mapping of field names to their property classes (IRIs)
+        
+    Example:
+        ```python
+        class MyObjectProperty(ObjectProperty):
+            rdfs_isDefinedBy = MyOntology
+
+        class MyDatatypeProperty(DatatypeProperty):
+            rdfs_isDefinedBy = MyOntology
+
+        @irirefs(
+            my_field=MyObjectProperty,
+            my_data=MyDatatypeProperty
+        )
+        class MyClass(GraphBaseModel):
+            my_field: MyOtherClass
+            my_data: str
+            my_pydantic_field: int # this field will be ignored when exporting to OWL
+        ```
+    """
+    def decorator(clz: Type[GraphBaseModel]):
+        # ensure the class is a subclass of GraphBaseModel
+        if not issubclass(clz, GraphBaseModel):
+            raise TypeError(f"Class {clz.__qualname__} {type(clz)} is not a subclass of GraphBaseModel. irirefs decorator can only be used on GraphBaseModel subclasses.")
+
+        # initialise iri mappings in class
+        if clz.__irirefs__ is None:
+            clz.__irirefs__ = {}
+
+        # also collect all its parent classes' iri mappings
+        idx = clz.__mro__.index(GraphBaseModel)
+        for i in range(1, idx):
+            clz.__irirefs__.update(copy.deepcopy(clz.__mro__[1].__irirefs__) if hasattr(clz.__mro__[1], '__irirefs__') and clz.__mro__[1].__irirefs__ is not None else {})
+
+        # process each field
+        for field_name, prop_class in iri_mappings.items():
+            # if the mapping is not a subclass of GraphBaseProperty, raise an error
+            if not issubclass(prop_class, GraphBaseProperty):
+                raise TypeError(f"Property class {prop_class.__qualname__} <{type(prop_class)}> is not a subclass of GraphBaseProperty.")
+
+            # if the field is not defined in the model_fields, raise an error
+            if field_name not in clz.model_fields:
+                raise ValueError(f"Field '{field_name}' is not defined in model_fields of {clz.__qualname__}, existing fields are: {list(clz.model_fields.keys())}.")
+
+            # store the mapping iri to clz for later adding cardinality
+            clz.__irirefs__[field_name] = prop_class.predicate_iri
+
+            # register the domain and range pair to the property class
+            # here we are only storing {iri: field_name} in the domain-range mapping
+            # the actual domain and range classes will be loaded when exporting to OWL
+            prop_class.add_to_rdfs_domain_range_pairs(rdfs_domain=clz.rdf_type, range_key=field_name)
+
+            # TODO move below to when exporting to OWL
+            # # reveal the cardinality of the field
+            # resolved_types, min_card, max_card = unpack_field_info(field_name, clz.model_fields[field_name])
+
+            # # register the domain-range mapping with cardinality
+            # prop_class.add_cardinality(Cardinality(
+            #     domain=clz.rdf_type,
+            #     range=iris_from_types(resolved_types),
+            #     min_cardinality=min_card,
+            #     max_cardinality=max_card if max_card != math.inf else None
+            # ))
+
+        return clz
+    return decorator
+
+
+class RelationshipMetaclass(type(BaseModel)):
+    """Metaclass for property definitions to handle class creation and registration."""
+    def __new__(mcs, name, bases, namespace, **kwargs):
+        print('-----------------------------------------------------------------------------')
+        print(name, bases, namespace, kwargs)
+        cls = super().__new__(mcs, name, bases, namespace, **kwargs)
+
+        # skip registration for base classes
+        if name in ('GraphBaseProperty', 'ObjectProperty', 'DatatypeProperty'):
+            return cls
+
+        # ensure ontology is defined
+        if not hasattr(cls, 'rdfs_isDefinedBy'):
+            raise ValueError(f"Property class {name} must define 'rdfs_isDefinedBy'")
+
+        # generate predicate IRI if not provided
+        if not hasattr(cls, 'predicate_iri'):
+            cls.predicate_iri = _construct_rdf_type(
+                cls.rdfs_isDefinedBy.namespace_iri,
+                name[:1].lower() + name[1:]
+            )
+
+        # initialize domain-range mappings
+        cls._domain_range_map = {}
+
+        # register with ontology
+        # cls._register_with_ontology()
+
+        return cls
+
+
+class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
+    """Base class that is inherited by ObjectProperty and DatatypeProperty."""
     rdfs_isDefinedBy: ClassVar[Type[BaseOntology]] = None
     predicate_iri: ClassVar[str] = None
     rdfs_comment_clz: ClassVar[Set[str]] = None
     rdfs_label_clz: ClassVar[Set[str]] = None
-    owl_minQualifiedCardinality: ClassVar[int] = 0
-    owl_maxQualifiedCardinality: ClassVar[int] = None
+    rdfs_domain_range_pairs: ClassVar[Dict[str, Set[str]]] = None
+    _domain_range_cardinality: ClassVar[Dict[Tuple[str, str], Tuple[int, Optional[int]]]] = None
 
-    # TODO [future] vanilla set operations in pydantic 2.6.1 still don't trigger the validation
-    # it also seems this will not be supported in the near future
-    # see https://github.com/pydantic/pydantic/issues/496
-    # for a workaround, see https://github.com/pydantic/pydantic/issues/8575
-    # and https://gist.github.com/geospackle/8f317fc19469b1e216edee3cc0f1c898
-    # in the future iteration, we will implement the workaround to trigger the validation
+    @classmethod
+    def add_to_rdfs_domain_range_pairs(cls, rdfs_domain: str, range_key: str):
+        """Add a domain-range mapping."""
+        if cls.rdfs_domain_range_pairs is None:
+            cls.rdfs_domain_range_pairs = {}
+        if rdfs_domain not in cls.rdfs_domain_range_pairs:
+            cls.rdfs_domain_range_pairs[rdfs_domain] = set()
+        cls.rdfs_domain_range_pairs[rdfs_domain].add(range_key)
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    @classmethod
+    def add_cardinality(cls, cardinality: Cardinality):
+        """Add a domain-range mapping with cardinality constraints."""
+        if cls._domain_range_cardinality is None:
+            cls._domain_range_cardinality = {}
+        if (cardinality.domain, cardinality.range) in cls._domain_range_cardinality \
+                and not cls._domain_range_cardinality[(cardinality.domain, cardinality.range)] == (cardinality.min_cardinality, cardinality.max_cardinality):
+            raise ValueError(f"Cardinality for domain {cardinality.domain} and range {cardinality.range} already exists with different values {cls._domain_range_cardinality[(cardinality.domain, cardinality.range)]}.")
+        cls._domain_range_cardinality[(cardinality.domain, cardinality.range)] = (
+            cardinality.min_cardinality,
+            cardinality.max_cardinality
+        )
 
-    def __hash__(self):
-        return hash((frozenset(self), self.predicate_iri))
+    @classmethod
+    def create_from_base(
+        cls,
+        property_name: str,
+        ontology: Type[BaseOntology],
+    ) -> Type['GraphBaseProperty']:
+        """
+        Create a new property class from the base class.
+        
+        Args:
+            property_name: Name of the property (will be used in the IRI)
+            ontology: Ontology that defines the property
+            
+        Returns:
+            A new property class
+        """
+        return create_model(property_name, __base__=cls, **{
+            'rdfs_isDefinedBy': (ClassVar[Type[BaseOntology]], ontology),
+        })
 
     @classmethod
     def _is_inherited(cls, prop: Any) -> bool:
         """
-        This method is used to check whether a property is a subclass of the BaseProperty class.
+        This method is used to check whether a property is a subclass of the GraphBaseProperty class.
         > Note this method is used to replace issubclass() as pydantic has its own special logic
-        most likely relates to how the abstract class is handled, e.g. issubclass(list[str], BaseProperty)
+        most likely relates to how the abstract class is handled, e.g. issubclass(list[str], GraphBaseProperty)
         throws `TypeError: issubclass() arg 1 must be a class`
 
         > For more details, see [this discussion](https://github.com/pydantic/pydantic/discussions/5970)
@@ -1017,46 +937,23 @@ class BaseProperty(set, Generic[T]):
             for r in rdfs_range:
                 g.add((URIRef(property_iri), RDFS.range, URIRef(r)))
         else:
-            raise NotImplementedError(f'Union of range is not supported yet! Property: {cls}. rdfs_domain: {rdfs_domain}. rdfs_range: {rdfs_range}')
+            # union of class as range
+            # TODO union of union won't work for now
+            bn = BNode()
+            bn_union = BNode()
+            g.add((bn, RDF.type, OWL.Class))
+            g.add((bn, OWL.unionOf, bn_union))
+            bn_union_lst = [bn_union]
+            for r in rdfs_range:
+                g.add((bn_union_lst[-1], RDF.first, URIRef(r)))
+                if len(bn_union_lst) < len(rdfs_range):
+                    bn_union_new = BNode()
+                    g.add((bn_union_lst[-1], RDF.rest, bn_union_new))
+                    bn_union_lst.append(bn_union_new)
+                else:
+                    g.add((bn_union_lst[-1], RDF.rest, RDF.nil))
+            g.add((URIRef(property_iri), RDFS.range, bn))
         return g
-
-    @classmethod
-    def retrieve_cardinality(cls) -> Tuple[int, int]:
-        """
-        This method is used to retrieve the cardinality of the property.
-
-        Returns:
-            Tuple[int, int]: The minimum and maximum cardinality of the property
-        """
-        return cls.owl_minQualifiedCardinality, cls.owl_maxQualifiedCardinality
-
-    @classmethod
-    def create_from_base(
-        cls,
-        class_name: str,
-        ontology: Type[BaseOntology],
-        min_cardinality: Optional[int] = 0,
-        max_cardinality: Optional[int] = None,
-    ) -> Type[BaseProperty]:
-        """
-        This method is used to create a new property class from the calling class.
-        The new property class will inherit the min and max cardinality from the calling class if not specified.
-
-        Args:
-            class_name (str): The name of the new property class
-            ontology (Type[BaseOntology]): The ontology that defines the property
-            min_cardinality (Optional[int], optional): The minimum qualified cardinality of the property (defaults to 0)
-            max_cardinality (Optional[int], optional): The maximum qualified cardinality of the property (defaults to None meaning infinite)
-
-        Returns:
-            Type[BaseProperty]: The new property class
-        """
-        # NOTE we inherit cardinality from the calling cls if not specified
-        return type(class_name, (cls,), {
-            'rdfs_isDefinedBy': ontology,
-            'owl_minQualifiedCardinality': min_cardinality if bool(min_cardinality) else cls.owl_minQualifiedCardinality,
-            'owl_maxQualifiedCardinality': max_cardinality if bool(max_cardinality) else cls.owl_maxQualifiedCardinality,
-        })
 
     @classmethod
     def _validate_before(cls, value: Any, info: ValidationInfo) -> Any:
@@ -1077,110 +974,179 @@ class BaseProperty(set, Generic[T]):
             value = [value]
         return value
 
-    @classmethod
-    def __get_pydantic_core_schema__(
-        cls, source_type: Any, handler: GetCoreSchemaHandler
-    ) -> CoreSchema:
+    # @classmethod
+    # def __get_pydantic_core_schema__(
+    #     cls, source_type: Any, handler: GetCoreSchemaHandler
+    # ) -> CoreSchema:
+    #     """
+    #     This method is used to generate the Pydantic core schema for the property.
+    #     It will allow the nested GraphBaseModel to validate the object/datatype properties.
+    #     The design of this class is inspired by the following links:
+
+    #     - https://github.com/pydantic/pydantic/issues/8575
+    #     - https://github.com/pydantic/pydantic/issues/496
+    #     - https://gist.github.com/geospackle/8f317fc19469b1e216edee3cc0f1c898?permalink_comment_id=4946720#gistcomment-4946720
+    #     - https://docs.pydantic.dev/latest/concepts/types/#handling-custom-generic-classes
+
+    #     Args:
+    #         source_type (Any): A wrapper around the `Generic[T]` so that one can call `typing.get_args`
+    #             (or `typing_extensions.get_args`) to extract the generic parameters
+    #         handler (GetCoreSchemaHandler): The handler that one can call with a type to either
+    #             call the next metadata in `Annotated` or call into Pydantic's internal schema generation
+
+    #     Raises:
+    #         ValueError: The error message when the field of object/datatype property is not set correctly,
+    #             i.e. missing range in the class definition, the correct example is:
+    #             - myObjectProperty: MyObjectProperty[MyClass]
+    #             - myDatatypeProperty: MyDatatypeProperty[str]
+
+    #     Returns:
+    #         CoreSchema: The Pydantic core schema for the property validation at instantiation
+    #     """
+    #     try:
+    #         print(source_type)
+    #         tp = get_args(source_type)[0]
+    #     except Exception as e:
+    #         raise ValueError(f"""Error: {e}. Type used as the field for object/data property: {source_type}.
+    #             Did you forget to include the range in the class definition?
+    #             E.g. `{source_type.__name__.lower()}: {source_type.__name__}[str]` for data property.
+    #             or `{source_type.__name__.lower()}: {source_type.__name__}[MyClass]` for object property.""")
+    #     if issubclass(tp, GraphBaseModel):
+    #         # the set can contain either actual objects of GraphBaseModel or string IRIs
+    #         tp_schema = core_schema.union_schema(choices=[handler.generate_schema(tp), core_schema.str_schema()])
+    #     else:
+    #         # the means datatype properties, therefore the set can only contain the data type
+    #         tp_schema = handler.generate_schema(tp)
+
+    #     return core_schema.chain_schema(
+    #         [
+    #             core_schema.with_info_before_validator_function(
+    #                 cls._validate_before,
+    #                 core_schema.set_schema(
+    #                     items_schema=tp_schema,
+    #                     # add validation for cardinality
+    #                     min_length=cls.owl_minQualifiedCardinality,
+    #                     max_length=cls.owl_maxQualifiedCardinality,
+    #                 ),
+    #                 field_name=handler.field_name,
+    #             ),
+    #         ]
+    #     )
+
+
+
+class GraphModelMetaclass(type(BaseModel)):
+    def __new__(mcs, name, bases, namespace, **kwargs):
+        # store original fields before class creation
+        original_fields = namespace.get('__annotations__', {})
+
+        # create the class
+        cls = super().__new__(mcs, name, bases, namespace, **kwargs)
+
+        # store original field definitions for later reference
+        cls._original_fields = original_fields
+
+        # initialize field validators dictionary
+        cls._field_validators = {}
+
+        # apply any existing validators from the namespace
+        for key, value in namespace.items():
+            if hasattr(value, '_is_field_validator'):
+                field_name = getattr(value, '_field_name', None)
+                if field_name:
+                    cls._field_validators[field_name] = value
+
+        return cls
+
+    @staticmethod
+    def field_validator(field_name: str):
         """
-        This method is used to generate the Pydantic core schema for the property.
-        It will allow the nested BaseClass to validate the object/datatype properties.
-        The design of this class is inspired by the following links:
-
-        - https://github.com/pydantic/pydantic/issues/8575
-        - https://github.com/pydantic/pydantic/issues/496
-        - https://gist.github.com/geospackle/8f317fc19469b1e216edee3cc0f1c898?permalink_comment_id=4946720#gistcomment-4946720
-        - https://docs.pydantic.dev/latest/concepts/types/#handling-custom-generic-classes
-
+        Decorator to mark a method as a field validator.
+        
         Args:
-            source_type (Any): A wrapper around the `Generic[T]` so that one can call `typing.get_args`
-                (or `typing_extensions.get_args`) to extract the generic parameters
-            handler (GetCoreSchemaHandler): The handler that one can call with a type to either
-                call the next metadata in `Annotated` or call into Pydantic's internal schema generation
-
-        Raises:
-            ValueError: The error message when the field of object/datatype property is not set correctly,
-                i.e. missing range in the class definition, the correct example is:
-                - myObjectProperty: MyObjectProperty[MyClass]
-                - myDatatypeProperty: MyDatatypeProperty[str]
-
+            field_name: Name of the field to validate
+            
         Returns:
-            CoreSchema: The Pydantic core schema for the property validation at instantiation
+            callable: Decorated validator function
         """
-        try:
-            tp = get_args(source_type)[0]
-        except Exception as e:
-            raise ValueError(f"""Error: {e}. Type used as the field for object/data property: {source_type}.
-                Did you forget to include the range in the class definition?
-                E.g. `{source_type.__name__.lower()}: {source_type.__name__}[str]` for data property.
-                or `{source_type.__name__.lower()}: {source_type.__name__}[MyClass]` for object property.""")
-        if issubclass(tp, BaseClass):
-            # the set can contain either actual objects of BaseClass or string IRIs
-            tp_schema = core_schema.union_schema(choices=[handler.generate_schema(tp), core_schema.str_schema()])
-        else:
-            # the means datatype properties, therefore the set can only contain the data type
-            tp_schema = handler.generate_schema(tp)
+        def decorator(func):
+            func._is_field_validator = True
+            func._field_name = field_name
+            return func
+        return decorator
 
-        return core_schema.chain_schema(
-            [
-                core_schema.with_info_before_validator_function(
-                    cls._validate_before,
-                    core_schema.set_schema(
-                        items_schema=tp_schema,
-                        # add validation for cardinality
-                        min_length=cls.owl_minQualifiedCardinality,
-                        max_length=cls.owl_maxQualifiedCardinality,
-                    ),
-                    field_name=handler.field_name,
-                ),
-            ]
-        )
+    @classmethod
+    def _validate_field_name(cls, name: str) -> bool:
+        """Validate field name according to Python identifier rules."""
+        if not name.isidentifier():
+            raise ValueError(f"Invalid field name '{name}'. Must be a valid Python identifier.")
+        if name.startswith('_'):
+            raise ValueError(f"Field name '{name}' cannot start with underscore.")
+        return True
+
+    @classmethod
+    def _validate_field_type(cls, field_type: Any) -> bool:
+        """Validate that the field type is supported."""
+
+        # check if it's a supported property type
+        if ObjectProperty._is_inherited(field_type) or DatatypeProperty._is_inherited(field_type):
+            return True
+            
+        # check if it's an Optional type
+        if get_origin(field_type) is Union:
+            args = get_args(field_type)
+            if len(args) == 2 and type(None) in args:
+                return cls._validate_field_type(args[0])
+                
+        raise ValueError(f"Unsupported field type: {field_type}")
 
 
-class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
+class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignment=True, validate_default=True):
     """
     Base class for all the Python classes that are used to define the classes in ontology.
 
     Attributes:
         rdfs_isDefinedBy (BaseOntology): The ontology that defines the class
         rdf_type (str): The rdf:type of the class
-        object_lookup (Dict[str, BaseClass]): A dictionary that maps the IRI of the object to the object
+        object_lookup (Dict[str, GraphBaseModel]): A dictionary that maps the IRI of the object to the object
         rdfs_comment (str): The comment of the instance
         rdfs_label (str): The label of the instance
         instance_iri (str): The IRI of the instance
 
     Example:
-    class MyClass(BaseClass):
-        myObjectProperty: MyObjectProperty[MyOtherClass]
-        myDatatypeProperty: MyDatatypeProperty[str]
+    class MyClass(GraphBaseModel):
+        myObjectProperty: MyOtherClass
+        myDatatypeProperty: str
     """
 
     # NOTE validate_assignment=True is to make sure the validation is triggered when range is updated
 
     # The initialisation and validator sequence:
-    # (I) start to run BaseClass.__init__(__pydantic_self__, **data) with **data as the raw input arguments;
-    # (II) run until super().__init__(**data), note data is updated within BaseClass before sending to super().init(**data);
+    # (I) start to run GraphBaseModel.__init__(__pydantic_self__, **data) with **data as the raw input arguments;
+    # (II) run until super().__init__(**data), note data is updated within GraphBaseModel before sending to super().init(**data);
     # (III) now within BaseModel __init__:
     #     (i) run root_validator (for those pre=True), in order of how the root_validators are listed in codes;
     #     (ii) in order of how the fields are listed in codes:
     #         (1) run validator (for those pre=True) in order of how the validators (for the same field) are listed in codes;
     #         (2) run validator (for those pre=False) in order of how the validators (for the same field) are listed in codes;
-    #     (iii) (if we are instantiating a child class of BaseClass) load default values in the child class (if they are provided)
+    #     (iii) (if we are instantiating a child class of GraphBaseModel) load default values in the child class (if they are provided)
     #             and run root_validator (for those pre=False) in order of how the root_validators are listed in codes,
     #             e.g. clz='clz provided in the child class' will be added to 'values' of the input argument of root_validator;
     # (IV) end BaseModel __init__;
-    # (V) end BaseClass __init__
+    # (V) end GraphBaseModel __init__
 
     rdfs_isDefinedBy: ClassVar[BaseOntology] = None
     """ > NOTE for all subclasses, one can just use `rdfs_isDefinedBy = MyOntology`,
         see [this discussion in Pydantic](https://github.com/pydantic/pydantic/issues/2061)"""
     rdf_type: ClassVar[str] = OWL_BASE_URL + 'Class'
     """ > NOTE rdf_type is the automatically generated IRI of the class which can also be accessed at the instance level. """
-    object_lookup: ClassVar[Dict[str, BaseClass]] = None
+    object_lookup: ClassVar[Dict[str, GraphBaseModel]] = None
     rdfs_comment_clz: ClassVar[Set[str]] = None
     rdfs_label_clz: ClassVar[Set[str]] = None
-    rdfs_comment: Optional[Set[str]] = Field(default_factory=set)
-    rdfs_label: Optional[Set[str]] = Field(default_factory=set)
-    instance_iri: str = Field(default='')
+    rdfs_comment: SkipJsonSchema[Optional[Set[str]]] = Field(default_factory=set)
+    rdfs_label: SkipJsonSchema[Optional[Set[str]]] = Field(default_factory=set)
+    instance_iri: SkipJsonSchema[str] = Field(default='')
+    __irirefs__: ClassVar[Dict[str, str]] = None
     # format of the cache for all properties: {property_name: property_object}
     _latest_cache: Dict[str, Any] = PrivateAttr(default_factory=dict)
     _exist_in_kg: bool = PrivateAttr(default=False)
@@ -1188,7 +1154,7 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs):
         """
-        This method is used to initialise the subclass of the BaseClass.
+        This method is used to initialise the subclass of the GraphBaseModel.
         It checks whether the `rdfs_isDefinedBy` is set for the subclass.
         It sets the `rdf_type` of the subclass based on the `rdfs_isDefinedBy`.
         It registers the subclass to the ontology.
@@ -1201,35 +1167,17 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
             raise AttributeError(f"Did you forget to specify `rdfs_isDefinedBy` for your class {cls}?")
 
         # set the rdf_type
-        cls.rdf_type = construct_rdf_type(cls.rdfs_isDefinedBy.namespace_iri, cls.__name__)
+        cls.rdf_type = _construct_rdf_type(cls.rdfs_isDefinedBy.namespace_iri, cls.__name__)
 
         # register the class to the ontology
         cls.rdfs_isDefinedBy._register_class(cls)
 
-    @classmethod
-    def init_instance_iri(cls) -> str:
-        return init_instance_iri(cls.rdfs_isDefinedBy.namespace_iri, cls.__name__)
+        # clear irirefs so that it does not inherit from the parent class
+        cls.__irirefs__ = copy.deepcopy(cls.__mro__[0].__irirefs__) if hasattr(cls.__mro__[0], '__irirefs__') and cls.__mro__[0].__irirefs__ is not None else {}
 
-    def __new__(cls, **data):
-        # this is to support loading the nested JSON while not throwing error for already registered objects when traversed again
-        iri = data.get("instance_iri")
-        if iri and cls.object_lookup and iri in KnowledgeGraph.construct_object_lookup():
-            if type(KnowledgeGraph.get_object_from_lookup(iri)) == cls:
-                # if an instance with this IRI is already created, bail out
-                # this shortcircuits the __init__ method
-                # and avoids the creation of a new object
-                # TODO [future work] do we want to check if the content is the same?
-                # TODO [future work] what about when self.__class__.rdfs_isDefinedBy.is_dev_mode()?
-                return cls.object_lookup[iri]
-            else:
-                # if an instance with this IRI is already created, but it is not the same class
-                # we need to remove the old instance from the lookup table
-                # so that this supports the case of multiple inheritance
-                warnings.warn(f"An object with the same IRI {iri} has already been instantiated and registered with type {type(KnowledgeGraph.get_object_from_lookup(iri))}. Replacing its regiatration now with type {cls}.")
-                del type(KnowledgeGraph.get_object_from_lookup(iri)).object_lookup[iri]
-        # otherwise allocate a brand-new object
-        # this applies to the case of multiple inheritance as well
-        return super().__new__(cls)
+    @classmethod
+    def _init_instance_iri(cls) -> str:
+        return _init_instance_iri(cls.rdfs_isDefinedBy.namespace_iri, cls.__name__)
 
     def __init__(self, **data):
         # handle the case when rdfs_comment and rdfs_label are provided as a non-set value
@@ -1253,7 +1201,7 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
 
     def model_post_init(self, __context: Any) -> None:
         """
-        The post init process of the BaseClass.
+        The post init process of the GraphBaseModel.
         It sets the instance_iri if it is not set.
         It also registers the object to the lookup dictionary of the class.
 
@@ -1263,20 +1211,34 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
         Returns:
             None: It calls the super().model_post_init(__context) to finish the post init process
         """
-        # at this point, `self` is either brand-new or the reused object
-        # still need to register the object to the lookup table
         if not bool(self.instance_iri):
-            self.instance_iri = self.__class__.init_instance_iri()
+            self.instance_iri = self.__class__._init_instance_iri()
         # set new instance to the global look up table, so that we can avoid creating the same instance multiple times
-        if self.__class__.object_lookup is None:
-            self.__class__.object_lookup = {}
-        # register the object to the lookup dictionary of the class
-        if self.instance_iri not in self.__class__.object_lookup:
-            self.__class__.object_lookup[self.instance_iri] = self
+        self._register_object()
         return super().model_post_init(__context)
 
+    def _register_object(self):
+        """
+        This function registers the object to the lookup dictionary of the class.
+        It should not be called by the user.
+
+        Raises:
+            ValueError: The object with the same IRI has already been registered
+        """
+        if self.__class__.object_lookup is None:
+            self.__class__.object_lookup = {}
+        if self.instance_iri in self.__class__.object_lookup:
+            if type(self.__class__.object_lookup[self.instance_iri]) == type(self):
+                # TODO and not self.__class__.rdfs_isDefinedBy.is_dev_mode()?
+                raise ValueError(
+                    f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with the same type {type(self)}.")
+            else:
+                warnings.warn(f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with type {type(self.__class__.object_lookup[self.instance_iri])}. Replacing its regiatration now with type {type(self)}.")
+                del self.__class__.object_lookup[self.instance_iri]
+        self.__class__.object_lookup[self.instance_iri] = self
+
     @classmethod
-    def retrieve_subclass(cls, iri: str) -> Type[BaseClass]:
+    def retrieve_subclass(cls, iri: str) -> Type[GraphBaseModel]:
         """
         This function retrieves the subclass of the current class based on the IRI.
         If the IRI is the same as the rdf:type of the current class, it will return the current class itself.
@@ -1285,19 +1247,19 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
             iri (str): The IRI of the subclass
 
         Returns:
-            Type[BaseClass]: The subclass of the BaseClass
+            Type[GraphBaseModel]: The subclass of the GraphBaseModel
         """
         if iri == cls.rdf_type:
             return cls
         return cls.construct_subclass_dictionary()[iri]
 
     @classmethod
-    def construct_subclass_dictionary(cls) -> Dict[str, Type[BaseClass]]:
+    def construct_subclass_dictionary(cls) -> Dict[str, Type[GraphBaseModel]]:
         """
-        This function constructs a dictionary that maps the rdf:type to the subclass of the BaseClass.
+        This function constructs a dictionary that maps the rdf:type to the subclass of the GraphBaseModel.
 
         Returns:
-            Dict[str, Type[BaseClass]]: The dictionary that maps the rdf:type to the subclass of the BaseClass
+            Dict[str, Type[GraphBaseModel]]: The dictionary that maps the rdf:type to the subclass of the GraphBaseModel
         """
         subclass_dict = {}
         for clz in cls.__subclasses__():
@@ -1309,7 +1271,7 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
     @classmethod
     def push_all_instances_to_kg(
         cls,
-        sparql_client: PySparqlClient,
+        query_client: QueryClient,
         recursive_depth: int = 0,
         force_overwrite_local: bool = False,
     ):
@@ -1317,16 +1279,16 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
         This function pushes all the instances of the class to the knowledge graph.
 
         Args:
-            sparql_client (PySparqlClient): The SPARQL client that is used to push the data to the KG
+            query_client (QueryClient): The SPARQL client that is used to push the data to the KG
             recursive_depth (int): The depth of the recursion, 0 means no recursion, -1 means infinite recursion, n means n-level recursion
             force_overwrite_local (bool): Whether to force overwrite the local values with the remote values
         """
         g_to_remove = Graph()
         g_to_add = Graph()
-        cls.pull_from_kg(cls.object_lookup.keys(), sparql_client, recursive_depth, force_overwrite_local)
+        cls.pull_from_kg(cls.object_lookup.keys(), query_client, recursive_depth, force_overwrite_local)
         for obj in cls.object_lookup.values():
             g_to_remove, g_to_add = obj._collect_diff_to_graph(g_to_remove, g_to_add, recursive_depth)
-        sparql_client.delete_and_insert_graphs(g_to_remove, g_to_add)
+        query_client.delete_and_insert_graphs(g_to_remove, g_to_add)
         return g_to_remove, g_to_add
 
     @classmethod
@@ -1343,16 +1305,16 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
     def pull_from_kg(
         cls,
         iris: List[str],
-        sparql_client: PySparqlClient,
+        query_client: QueryClient,
         recursive_depth: int = 0,
         force_overwrite_local: bool = False,
-    ) -> List[BaseClass]:
+    ) -> List[GraphBaseModel]:
         """
         This function pulls the objects from the KG based on the given IRIs.
 
         Args:
             iris (List[str]): The list of IRIs of the objects that one wants to pull from the KG
-            sparql_client (PySparqlClient): The SPARQL client that is used to pull the data from the KG
+            query_client (QueryClient): The SPARQL client that is used to pull the data from the KG
             recursive_depth (int): The depth of the recursion, 0 means no recursion, -1 means infinite recursion, n means n-level recursion
             force_overwrite_local (bool): Whether to force overwrite the local values with the remote values
 
@@ -1360,7 +1322,7 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
             ValueError: The rdf:type of the IRI provided does not match the calling class
 
         Returns:
-            List[BaseClass]: A list of objects that are pulled from the KG
+            List[GraphBaseModel]: A list of objects that are pulled from the KG
         """
         if isinstance(iris, str):
             iris = [iris]
@@ -1388,7 +1350,7 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
         recursive_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else max(recursive_depth - 1, -1)
         # TODO what do we do with undefined properties in python class? - write a warning message or we can add them to extra_fields https://docs.pydantic.dev/latest/concepts/models/#extra-fields
         # return format: {iri: {predicate: {object}}}
-        node_dct = sparql_client.get_outgoing_and_attributes(iris)
+        node_dct = query_client.get_outgoing_and_attributes(iris)
         for iri, props in node_dct.items():
             # TODO optimise the time complexity of the following code when the number of instances is large
             # check if the rdf:type of the instance matches the calling class or any of its subclasses
@@ -1420,8 +1382,8 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
                         KnowledgeGraph._remove_iri_from_loading(iri)
                         raise ValueError(
                             f"""The instance {iri} is of type {target_clz_rdf_types}.
-                            Amongst the pulling class {cls.__name__} ({cls.rdf_type})
-                            and its subclasses ({cls.construct_subclass_dictionary()}),
+                            Amongst the pulling class {cls.__name__} <{cls.rdf_type}>
+                            and its subclasses: {cls.construct_subclass_dictionary()},
                             there exist classes that are not in the same branch of the inheritance tree,
                             including {deepest_subclasses},
                             therefore it cannot be instantiated by pulling with class {cls.__name__}.
@@ -1435,7 +1397,7 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
                 KnowledgeGraph._remove_iri_from_loading(iri)
                 raise ValueError(
                     f"""The instance {iri} is of type {target_clz_rdf_types},
-                    it doesn't match the rdf:type of class {cls.__name__} ({cls.rdf_type}),
+                    it doesn't match the rdf:type of class {cls.__name__} <{cls.rdf_type}>,
                     nor any of its subclasses ({cls.construct_subclass_dictionary()}),
                     therefore it cannot be instantiated.""")
             inst = KnowledgeGraph.get_object_from_lookup(iri)
@@ -1454,23 +1416,63 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
             # here object_properties_dict is a fetch of the remote KG
             object_properties_dict = {}
             for op_iri, op_dct in ops.items():
-                _set = set()
+                # _op_field = None # TODO delete this line before push to GH
+                # TODO NOTE optimise below, it's very ugly now...
                 if op_iri in props:
+                    c_tp: GraphBaseModel = unpack_field_info(op_dct['type'], target_clz.model_fields[op_dct['field']])[0]
                     if flag_pull:
-                        c_tp: BaseClass = get_args(op_dct['type'])[0]
-                        _set = c_tp.pull_from_kg(props[op_iri], sparql_client, recursive_depth, force_overwrite_local)
+                        _op_field = c_tp.pull_from_kg(props[op_iri], query_client, recursive_depth, force_overwrite_local) # list of objects
                     else:
-                        _set = set(props[op_iri])
-                object_properties_dict[op_dct['field']] = _set
+                        _op_field = props[op_iri] # list of IRIs of objects
+                    if bool(get_origin(target_clz.model_fields[op_dct['field']].annotation)):
+                        if get_origin(target_clz.model_fields[op_dct['field']].annotation) is not Union:
+                            # meaning that the field is a complex type, e.g. list[MyClass], set[MyClass]
+                            # so we need to cast the list to the correct type
+                            _op_field = get_origin(target_clz.model_fields[op_dct['field']].annotation)(_op_field)
+                        else:
+                            _inner_type = get_args(target_clz.model_fields[op_dct['field']].annotation)[0]
+                            if bool(get_origin(_inner_type)):
+                                # the inner type is a complex type, e.g. list[str], set[str]
+                                _op_field = get_origin(_inner_type)(_op_field)
+                            else:
+                                if len(_op_field) == 1:
+                                    _op_field = _op_field[0]
+                                else:
+                                    raise ValueError(
+                                        f"Error: the object property {op_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[op_dct['field']]}.")
+                    object_properties_dict[op_dct['field']] = _op_field
             # here we handle data properties (data_properties_dict is a fetch of the remote KG)
             data_properties_dict = {}
             for dp_iri, dp_dct in dps.items():
                 if dp_iri in props:
                     # here we need to convert the data property to the correct type
-                    _dp_tp = get_args(dp_dct['type'])[0]
-                    data_properties_dict[dp_dct['field']] = set([_dp_tp(_) for _ in props[dp_iri]])
-                else:
-                    data_properties_dict[dp_dct['field']] = set()
+                    _dp_tp = unpack_field_info(dp_dct['type'], target_clz.model_fields[dp_dct['field']])[0]
+                    # TODO NOTE optimise below, it's very ugly now...
+                    _dp_field = [_dp_tp(_) for _ in props[dp_iri]]
+                    if bool(get_origin(target_clz.model_fields[dp_dct['field']].annotation)):
+                        # meaning that the field is a complex type, e.g. list[MyClass], set[MyClass], Union[str]
+                        if get_origin(target_clz.model_fields[dp_dct['field']].annotation) is not Union:
+                            # we need to further check the inner type as both would be possible: Union[List[str]] or Union[str]
+                            _dp_field = get_origin(target_clz.model_fields[dp_dct['field']].annotation)(_dp_field)
+                        else:
+                            _inner_type = get_args(target_clz.model_fields[dp_dct['field']].annotation)[0]
+                            if bool(get_origin(_inner_type)):
+                                # the inner type is a complex type, e.g. list[str], set[str]
+                                _dp_field = get_origin(_inner_type)(_dp_field)
+                            else:
+                                if len(_dp_field) == 1:
+                                    _dp_field = _dp_field[0]
+                                else:
+                                    raise ValueError(
+                                        f"Error: the data property {dp_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[dp_dct['field']]}.")
+                    else:
+                        # meaning that the field is simply the subclass of GraphBaseModel, e.g. MyClass
+                        if len(_dp_field) == 1:
+                            _dp_field = _dp_field[0]
+                        else:
+                            raise ValueError(
+                                f"Error: the data property {dp_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[dp_dct['field']]}.")
+                    data_properties_dict[dp_dct['field']] = _dp_field
             # handle rdfs:label and rdfs:comment (also fetch of the remote KG)
             rdfs_properties_dict = {}
             if RDFS.label.toPython() in props:
@@ -1487,17 +1489,22 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
                         # but triple <a> <to_b> <b> does not exist in the KG
                         # this code then ensures the cache of object `b` is accurate
                         # TODO [future] below query can be combined with those connected in the KG to save amount of queries
-                        c_tp: BaseClass = get_args(op_dct['type'])[0]
-                        _o = getattr(inst, op_dct['field']) if getattr(inst, op_dct['field']) is not None else set()
+                        c_tp: GraphBaseModel = unpack_field_info(op_dct['type'], target_clz.model_fields[op_dct['field']])[0]
+                        _o = getattr(inst, op_dct['field'])
+                        _o = _to_set(_o) if _o is not None else set()
                         c_tp.pull_from_kg(
-                            set([o.instance_iri if isinstance(o, BaseClass) else o for o in _o]) - set(props.get(op_iri, [])),
-                            sparql_client, recursive_depth, force_overwrite_local)
+                            set([o.instance_iri if isinstance(o, GraphBaseModel) else o for o in _o]) - set(props.get(op_iri, [])),
+                            query_client, recursive_depth, force_overwrite_local)
                 # now collect all featched values
-                fetched = {
-                    k: set([o.instance_iri if isinstance(o, BaseClass) else o for o in v])
-                    for k, v in object_properties_dict.items()
-                } # object properties
-                fetched.update({k: set(copy.deepcopy(v)) for k, v in data_properties_dict.items()}) # data properties
+                try:
+                    fetched = {
+                        k: _to_set([o.instance_iri if isinstance(o, GraphBaseModel) else o for o in v] if not isinstance(v, (GraphBaseModel, str)) else v)
+                        for k, v in object_properties_dict.items()
+                    } # object properties
+                except Exception as e:
+                    print('error')
+                    raise ValueError(f"Error while pulling object properties for {inst.instance_iri}: {e}")
+                fetched.update({k: _to_set(copy.deepcopy(v)) for k, v in data_properties_dict.items()}) # data properties
                 fetched.update(rdfs_properties_dict) # rdfs properties
                 # compare it with cached values and local values for all object/data/rdfs properties
                 # if the object is already in the lookup, then update the object for those fields that are not modified in the python
@@ -1528,34 +1535,34 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
     @classmethod
     def pull_all_instances_from_kg(
         cls,
-        sparql_client: PySparqlClient,
+        query_client: QueryClient,
         recursive_depth: int = 0,
         force_overwrite_local: bool = False,
-    ) -> Set[BaseClass]:
+    ) -> Set[GraphBaseModel]:
         """
         This function pulls all instances of the calling class from the knowledge graph (triplestore).
         It calls the pull_from_kg function with the IRIs of all instances of the calling class.
         By default, it pulls the instances with no recursion.
 
         Args:
-            sparql_client (PySparqlClient): The SPARQL client that is used to pull the data from the KG
+            query_client (QueryClient): The SPARQL client that is used to pull the data from the KG
             recursive_depth (int): The depth of the recursion, 0 means no recursion, -1 means infinite recursion, n means n-level recursion
             force_overwrite_local (bool): Whether to force overwrite the local values with the remote values
 
         Returns:
-            Set[BaseClass]: A set of objects that are pulled from the KG
+            Set[GraphBaseModel]: A set of objects that are pulled from the KG
         """
-        iris = sparql_client.get_all_instances_of_class(cls.rdf_type)
-        return cls.pull_from_kg(iris, sparql_client, recursive_depth, force_overwrite_local)
+        iris = query_client.get_all_instances_of_class(cls.rdf_type)
+        return cls.pull_from_kg(iris, query_client, recursive_depth, force_overwrite_local)
 
     @classmethod
-    def get_object_and_data_properties(cls) -> Dict[str, Dict[str, Union[str, Type[BaseProperty]]]]:
+    def get_object_and_data_properties(cls) -> Dict[str, Dict[str, Union[str, Type[GraphBaseProperty]]]]:
         """
         This function returns the object and data properties of the calling class.
         This method calls the get_object_properties and get_data_properties functions and returns the combined dictionary.
 
         Returns:
-            Dict[str, Dict[str, Union[str, Type[BaseProperty]]]]: A dictionary containing the object and data properties of the calling class
+            Dict[str, Dict[str, Union[str, Type[GraphBaseProperty]]]]: A dictionary containing the object and data properties of the calling class
         """
         return {**cls.get_object_properties(), **cls.get_data_properties()}
 
@@ -1570,10 +1577,12 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
                 e.g. {'https://twa.com/myObjectProperty': {'field': 'myObjectProperty', 'type': MyObjectProperty}}
         """
         dct_op = {}
-        for f, field_info in cls.model_fields.items():
-            op = get_args(field_info.annotation)[0] if type(field_info.annotation) == _UnionGenericAlias else field_info.annotation
-            if ObjectProperty._is_inherited(op):
-                dct_op[op.predicate_iri] = {'field': f, 'type': op}
+        if cls.__irirefs__ is None:
+            return dct_op
+        for f, prop_iri in cls.__irirefs__.items():
+            prop_clz = KnowledgeGraph.property_lookup[prop_iri]
+            if ObjectProperty._is_inherited(prop_clz):
+                dct_op[prop_iri] = {'field': f, 'type': prop_clz}
         return dct_op
 
     @classmethod
@@ -1587,10 +1596,12 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
                 e.g. {'https://twa.com/myDatatypeProperty': {'field': 'myDatatypeProperty', 'type': MyDatatypeProperty}}
         """
         dct_dp = {}
-        for f, field_info in cls.model_fields.items():
-            dp = get_args(field_info.annotation)[0] if type(field_info.annotation) == _UnionGenericAlias else field_info.annotation
-            if DatatypeProperty._is_inherited(dp):
-                dct_dp[dp.predicate_iri] = {'field': f, 'type': dp}
+        if cls.__irirefs__ is None:
+            return dct_dp
+        for f, prop_iri in cls.__irirefs__.items():
+            prop_clz = KnowledgeGraph.property_lookup[prop_iri]
+            if DatatypeProperty._is_inherited(prop_clz):
+                dct_dp[prop_clz.predicate_iri] = {'field': f, 'type': prop_clz}
         return dct_dp
 
     @classmethod
@@ -1621,14 +1632,14 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
             for label in cls.rdfs_label_clz:
                 g.add((URIRef(cls_iri), RDFS.label, Literal(label)))
         # add super classes
-        idx = cls.__mro__.index(BaseClass)
+        idx = cls.__mro__.index(GraphBaseModel)
         for i in range(1, idx):
             g.add((URIRef(cls_iri), RDFS.subClassOf, URIRef(cls.__mro__[i].rdf_type)))
         # add cardinality for object and data properties
         for prop_iri, prop_dct in cls.get_object_and_data_properties().items():
             prop = prop_dct['type']
-            min_car, max_car = prop.retrieve_cardinality()
-            if any([bool(min_car), bool(max_car)]):
+            tp, min_car, max_car = unpack_field_info(prop_dct['field'], cls.model_fields[prop_dct['field']])
+            if any([bool(min_car), max_car not in (None, math.inf, float('inf'))]):
                 restriction = BNode()
                 if bool(min_car):
                     if min_car == max_car:
@@ -1639,9 +1650,9 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
                     g.add((restriction, OWL.maxQualifiedCardinality, Literal(max_car, datatype=XSD.nonNegativeInteger)))
                 g.add((restriction, RDF.type, OWL.Restriction))
                 if issubclass(prop, ObjectProperty):
-                    g.add((restriction, OWL.onClass, URIRef(get_args(prop)[0].rdf_type)))
+                    g.add((restriction, OWL.onClass, URIRef(tp.rdf_type)))
                 else:
-                    g.add((restriction, OWL.onClass, URIRef(_castPythonToXSD(get_args(prop)[0]))))
+                    g.add((restriction, OWL.onClass, URIRef(_castPythonToXSD(tp))))
                 g.add((restriction, OWL.onProperty, URIRef(prop_iri)))
                 g.add((URIRef(cls_iri), RDFS.subClassOf, restriction))
         return g
@@ -1663,7 +1674,8 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
             return
         traversed_iris.add(self.instance_iri)
         for f, cached in self._latest_cache.items():
-            f_tp = get_args(self.__class__.model_fields[f].annotation)[0] if type(self.__class__.model_fields[f].annotation) == _UnionGenericAlias else self.__class__.model_fields[f].annotation
+            f_field_info = self.__class__.model_fields[f]
+            f_tp, _, _ = unpack_field_info(f, f_field_info)
             if ObjectProperty._is_inherited(f_tp):
                 _o = getattr(self, f) if getattr(self, f) is not None else set()
                 disconnected_object_properties = cached - _o
@@ -1674,14 +1686,14 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
         # secondly (and finally), create cache for all currently connected properties
         recursive_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else max(recursive_depth - 1, -1)
         for f, field_info in self.__class__.model_fields.items():
-            tp = get_args(field_info.annotation)[0] if type(field_info.annotation) == _UnionGenericAlias else field_info.annotation
+            tp, _, _ = unpack_field_info(f, field_info)
             if DatatypeProperty._is_inherited(tp):
                 self._latest_cache[f] = copy.deepcopy(getattr(self, f))
             elif ObjectProperty._is_inherited(tp):
                 _set_for_comparison = set()
                 _o = getattr(self, f) if getattr(self, f) is not None else set()
                 for o in _o:
-                    if isinstance(o, BaseClass):
+                    if isinstance(o, GraphBaseModel):
                         # this function will be useful when pushing a brand new (nested) object to knowledge graph
                         # so that the cache of those objects appeared at deeper recursive_depth are also updated
                         o._create_cache(recursive_depth, traversed_iris)
@@ -1700,11 +1712,9 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
 
     def revert_local_changes(self):
         """ This function reverts the local changes made to the python object to cached values. """
-        for f, field_info in self.__class__.model_fields.items():
-            if BaseProperty._is_inherited(field_info.annotation):
-                setattr(self, f, copy.deepcopy(self._latest_cache.get(f, field_info.annotation(set()))))
-            else:
-                setattr(self, f, copy.deepcopy(self._latest_cache.get(f, None)))
+        for f, prop_iri in self.__irirefs__.items():
+            field_info = self.__class__.model_fields[f]
+            setattr(self, f, copy.deepcopy(self._latest_cache.get(f, None)))
 
     def _update_according_to_fetch(self, fetched: dict, flag_connect_object: bool, force_overwrite_local: bool = False):
         """
@@ -1718,9 +1728,12 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
                 in memory or string IRIs when reconnecting the range of object properties
         """
         for p_iri, p_dct in self.__class__.get_object_and_data_properties().items():
-            fetched_value = fetched.get(p_dct['field']) if p_dct['field'] in fetched else set()
-            cached_value = self._latest_cache.get(p_dct['field']) if p_dct['field'] in self._latest_cache else set()
+            fetched_value = fetched.get(p_dct['field'])
+            fetched_value = _to_set(fetched_value) if fetched_value is not None else set()
+            cached_value = self._latest_cache.get(p_dct['field'])
+            cached_value = _to_set(cached_value) if cached_value is not None else set()
             local_value = getattr(self, p_dct['field'])
+            local_value = _to_set(local_value) if local_value is not None else set()
             # below code compare the three values, the expected behaviour elaborated:
             # if fetched == cached --> no remote changes, update cache, no need to worry about local changes
             # if fetched != cached --> remote changed, now should check if local has changed:
@@ -1790,7 +1803,7 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
                 if bool(_local_value_set):
                     if flag_connect_object and isinstance(next(iter(_local_value_set)), str):
                         setattr(self, p_dct['field'], set([KnowledgeGraph.get_object_from_lookup(o) for o in _local_value_set]))
-                    if not flag_connect_object and isinstance(next(iter(_local_value_set)), BaseClass):
+                    if not flag_connect_object and isinstance(next(iter(_local_value_set)), GraphBaseModel):
                         setattr(self, p_dct['field'], set([o.instance_iri for o in _local_value_set]))
 
         # compare rdfs_comment and rdfs_label
@@ -1825,13 +1838,13 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
         else:
             return None
 
-    def delete_in_kg(self, sparql_client: PySparqlClient):
+    def delete_in_kg(self, query_client: QueryClient):
         # TODO implement this method
         raise NotImplementedError
 
     def push_to_kg(
         self,
-        sparql_client: PySparqlClient,
+        query_client: QueryClient,
         recursive_depth: int = 0,
         pull_first: bool = False,
         maximum_retry: int = 0,
@@ -1841,7 +1854,7 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
         This function pushes the triples of the calling object to the knowledge graph (triplestore).
 
         Args:
-            sparql_client (PySparqlClient): The SPARQL client object to be used to push the triples
+            query_client (QueryClient): The SPARQL client object to be used to push the triples
             recursive_depth (int): The depth of the recursion, 0 means no recursion, -1 means infinite recursion, n means n-level recursion
             pull_first (bool): Whether to pull the latest triples from the KG before pushing the triples
             maximum_retry (int): The number of retries if any exception was raised during SPARQL update
@@ -1856,7 +1869,7 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
 
         # pull the latest triples from the KG if needed
         if pull_first:
-            self.__class__.pull_from_kg(self.instance_iri, sparql_client, recursive_depth, force_overwrite_if_pull_first)
+            self.__class__.pull_from_kg(self.instance_iri, query_client, recursive_depth, force_overwrite_if_pull_first)
         # type of changes: remove old triples, add new triples
         g_to_remove = Graph()
         g_to_add = Graph()
@@ -1866,7 +1879,7 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
         retry_delay = 2
         for attempt in range(0, maximum_retry +1):
             try:
-                sparql_client.delete_and_insert_graphs(g_to_remove, g_to_add)
+                query_client.delete_and_insert_graphs(g_to_remove, g_to_add)
                 # if no exception was thrown, update cache
                 self._create_cache(recursive_depth)
                 return g_to_remove, g_to_add
@@ -1895,69 +1908,64 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
         if self.instance_iri in traversed_iris:
             return g_to_remove, g_to_add
         traversed_iris.add(self.instance_iri)
-        for f, field_info in self.__class__.model_fields.items():
-            # enable handling Optional[]
-            tp: ObjectProperty | DatatypeProperty = get_args(field_info.annotation)[0] if type(field_info.annotation) == _UnionGenericAlias else field_info.annotation
-            if BaseProperty._is_inherited(tp):
-                # # TODO optimise the below codes
-                # behaviour of recursive_depth: 0 means no recursion, -1 means infinite recursion, n means n-level recursion
-                # NOTE this is only revelant for object properties
-                flag_collect = abs(recursive_depth) > 0
-                recursive_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else max(recursive_depth - 1, -1)
+        for f, prop_iri in self.__class__.__irirefs__.items():
+            field_info = self.__class__.model_fields[f]
+            # tp, _, _ = unpack_field_info(f, field_info)
+            # if GraphBaseProperty._is_inherited(tp): # TODO delete this line
+            prop = KnowledgeGraph.property_lookup[prop_iri]
+            # # TODO optimise the below codes
+            # behaviour of recursive_depth: 0 means no recursion, -1 means infinite recursion, n means n-level recursion
+            # NOTE this is only revelant for object properties
+            flag_collect = abs(recursive_depth) > 0
+            recursive_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else max(recursive_depth - 1, -1)
 
-                p_cache = self._latest_cache.get(f, set())
-                if p_cache is None:
-                    p_cache = set() # allows set operations
-                p_now = getattr(self, f)
-                if p_now is None:
-                    p_now = set() # allows set operations
+            p_cache = self._latest_cache.get(f, set())
+            p_cache = _to_set(p_cache)
+            p_now = getattr(self, f)
+            p_now = _to_set(p_now)
 
-                # compare the range and its cache to find out what to remove and what to add
-                # remove the objects that are in cache but not in local values
-                diff_to_remove = p_cache - p_now
-                for d in diff_to_remove:
-                    g_to_remove = tp._add_to_graph(g_to_remove, self.instance_iri, d)
+            # compare the range and its cache to find out what to remove and what to add
+            # remove the objects that are in cache but not in local values
+            diff_to_remove = p_cache - p_now
+            for d in diff_to_remove:
+                g_to_remove = prop._add_to_graph(g_to_remove, self.instance_iri, d)
 
-                # add the objects that are in local values but not in cache
-                diff_to_add = p_now - p_cache
-                for d in diff_to_add:
-                    g_to_add = tp._add_to_graph(g_to_add, self.instance_iri, d)
+            # add the objects that are in local values but not in cache
+            diff_to_add = p_now - p_cache
+            for d in diff_to_add:
+                g_to_add = prop._add_to_graph(g_to_add, self.instance_iri, d)
 
-                # besides the differences between the local values and cache
-                # also need to consider the intersection of the local values and cache when recursive for object property
-                # so here we just take the union and recursively collect the diff
-                _all = set.union(p_now, p_cache)
-                if flag_collect and issubclass(tp, ObjectProperty):
-                    for d in _all:
-                        d_py = d if isinstance(d, BaseClass) else KnowledgeGraph.get_object_from_lookup(d)
-                        # only collect the diff if the object exists in the memory, otherwise it's not necessary
-                        if d_py is not None:
-                            g_to_remove, g_to_add = d_py._collect_diff_to_graph(g_to_remove, g_to_add, recursive_depth, traversed_iris)
+            # besides the differences between the local values and cache
+            # also need to consider the intersection of the local values and cache when recursive for object property
+            # so here we just take the union and recursively collect the diff
+            _all = set.union(p_now, p_cache)
+            if flag_collect and issubclass(prop, ObjectProperty):
+                for d in _all:
+                    d_py = d if isinstance(d, GraphBaseModel) else KnowledgeGraph.get_object_from_lookup(d)
+                    # only collect the diff if the object exists in the memory, otherwise it's not necessary
+                    if d_py is not None:
+                        g_to_remove, g_to_add = d_py._collect_diff_to_graph(g_to_remove, g_to_add, recursive_depth, traversed_iris)
 
-            elif f == 'rdfs_comment':
-                rdfs_comment_cache = self._latest_cache.get(f, set())
-                rdfs_comment_now = self.rdfs_comment if self.rdfs_comment is not None else set()
-                for comment in rdfs_comment_cache - rdfs_comment_now:
-                    g_to_remove.add((URIRef(self.instance_iri), RDFS.comment, Literal(comment)))
-                for comment in rdfs_comment_now - rdfs_comment_cache:
-                    g_to_add.add((URIRef(self.instance_iri), RDFS.comment, Literal(comment)))
+        # handle rdfs:comment and rdfs:label
+        rdfs_comment_cache = self._latest_cache.get('rdfs_comment', set())
+        rdfs_comment_now = self.rdfs_comment if self.rdfs_comment is not None else set()
+        for comment in rdfs_comment_cache - rdfs_comment_now:
+            g_to_remove.add((URIRef(self.instance_iri), RDFS.comment, Literal(comment)))
+        for comment in rdfs_comment_now - rdfs_comment_cache:
+            g_to_add.add((URIRef(self.instance_iri), RDFS.comment, Literal(comment)))
 
-            elif f == 'rdfs_label':
-                rdfs_label_cache = self._latest_cache.get(f, set())
-                rdfs_label_now = self.rdfs_label if self.rdfs_label is not None else set()
-                for label in rdfs_label_cache - rdfs_label_now:
-                    g_to_remove.add((URIRef(self.instance_iri), RDFS.label, Literal(label)))
-                for label in rdfs_label_now - rdfs_label_cache:
-                    g_to_add.add((URIRef(self.instance_iri), RDFS.label, Literal(label)))
+        rdfs_label_cache = self._latest_cache.get('rdfs_label', set())
+        rdfs_label_now = self.rdfs_label if self.rdfs_label is not None else set()
+        for label in rdfs_label_cache - rdfs_label_now:
+            g_to_remove.add((URIRef(self.instance_iri), RDFS.label, Literal(label)))
+        for label in rdfs_label_now - rdfs_label_cache:
+            g_to_add.add((URIRef(self.instance_iri), RDFS.label, Literal(label)))
 
-        if not self._exist_in_kg:
-            g_to_add.add((URIRef(self.instance_iri), RDF.type, URIRef(self.rdf_type)))
-            # also add rdf_type for its parent classes
-            for i in range(1, self.__class__.__mro__.index(BaseClass)):
-                g_to_add.add((URIRef(self.instance_iri), RDF.type, URIRef(self.__class__.__mro__[i].rdf_type)))
+        # if not self._exist_in_kg:
+        g_to_add.add((URIRef(self.instance_iri), RDF.type, URIRef(self.rdf_type)))
             # assume that the instance is in KG once the triples are added
             # TODO [future] or need to a better way to represent this?
-            self._exist_in_kg = True
+            # self._exist_in_kg = True
 
         return g_to_remove, g_to_add
 
@@ -1974,24 +1982,23 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
         if g is None:
             g = Graph()
         g.add((URIRef(self.instance_iri), RDF.type, URIRef(self.rdf_type)))
-        for f, field_info in self.__class__.model_fields.items():
-            tp = get_args(field_info.annotation)[0] if type(field_info.annotation) == _UnionGenericAlias else field_info.annotation
-            if ObjectProperty._is_inherited(tp):
-                tp: ObjectProperty
-                prop = getattr(self, f) if getattr(self, f) is not None else set()
-                for o in prop:
-                    g.add((URIRef(self.instance_iri), URIRef(tp.predicate_iri), URIRef(o.instance_iri if isinstance(o, BaseClass) else o)))
-            elif DatatypeProperty._is_inherited(tp):
-                tp: DatatypeProperty
-                prop = getattr(self, f) if getattr(self, f) is not None else set()
-                for o in prop:
-                    g.add((URIRef(self.instance_iri), URIRef(tp.predicate_iri), Literal(o)))
-            elif f == 'rdfs_comment' and bool(self.rdfs_comment):
-                for comment in self.rdfs_comment:
-                    g.add((URIRef(self.instance_iri), RDFS.comment, Literal(comment)))
-            elif f == 'rdfs_label' and bool(self.rdfs_label):
-                for label in self.rdfs_label:
-                    g.add((URIRef(self.instance_iri), RDFS.label, Literal(label)))
+        for f, prop_iri in self.__class__.__irirefs__.items():
+            # field_info = self.__class__.model_fields[f] # TODO delete this line
+            prop = KnowledgeGraph.property_lookup.get(prop_iri)
+            if issubclass(prop, ObjectProperty):
+                prop_field = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
+                for o in prop_field:
+                    g.add((URIRef(self.instance_iri), URIRef(prop.predicate_iri), URIRef(o.instance_iri if isinstance(o, GraphBaseModel) else o)))
+            elif issubclass(prop, DatatypeProperty):
+                prop_field = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
+                for o in prop_field:
+                    g.add((URIRef(self.instance_iri), URIRef(prop.predicate_iri), Literal(o)))
+        if bool(self.rdfs_comment):
+            for comment in self.rdfs_comment:
+                g.add((URIRef(self.instance_iri), RDFS.comment, Literal(comment)))
+        if bool(self.rdfs_label):
+            for label in self.rdfs_label:
+                g.add((URIRef(self.instance_iri), RDFS.label, Literal(label)))
         return g
 
     def triples(self) -> str:
@@ -2049,7 +2056,27 @@ class BaseClass(BaseModel, validate_assignment=True, validate_default=True):
         return o
 
 
-class ObjectProperty(BaseProperty):
+# Example usage:
+"""
+class MyObjectProperty(ObjectProperty):
+    rdfs_isDefinedBy = MyOntology
+    rdfs_comment = {'A property connecting to another class'}
+
+class MyDatatypeProperty(DatatypeProperty):
+    rdfs_isDefinedBy = MyOntology
+    rdfs_comment = {'A property with string values'}
+
+@irirefs(
+    other_class=MyObjectProperty,
+    string_value=MyDatatypeProperty
+)
+class MyClass(GraphBaseModel):
+    other_class: OtherClass
+    string_value: str
+"""
+
+
+class ObjectProperty(GraphBaseProperty):
     """
     Base class for object properties. It inherits the BaseProperty class.
 
@@ -2075,7 +2102,7 @@ class ObjectProperty(BaseProperty):
             raise AttributeError(f"Did you forget to specify `rdfs_isDefinedBy` for your object property {cls}?")
 
         # set the predicate_iri
-        cls.predicate_iri = construct_rdf_type(
+        cls.predicate_iri = _construct_rdf_type(
             cls.rdfs_isDefinedBy.namespace_iri,
             cls.__name__[:1].lower() + cls.__name__[1:]
         )
@@ -2106,27 +2133,17 @@ class ObjectProperty(BaseProperty):
         Args:
             g (Graph): The rdflib.Graph object to which the property will be added
             s (str): The subject of the property
-            o (Any): The object of the property, in this case should be an IRI str or BaseClass
+            o (Any): The object of the property, in this case should be an IRI str or GraphBaseModel
 
         Returns:
             Graph: The rdflib.Graph object with the added property
         """
-        if isinstance(o, BaseClass):
+        if isinstance(o, GraphBaseModel):
             o_iri = o.instance_iri
         elif isinstance(o, str):
             o_iri = o
         g.add((URIRef(s), URIRef(cls.predicate_iri), URIRef(o_iri)))
         return g
-
-    @classmethod
-    def retrieve_cardinality(cls) -> Tuple[int, int]:
-        """
-        This method is used to retrieve the cardinality of the property.
-
-        Returns:
-            Tuple[int, int]: The minimum and maximum cardinality of the property
-        """
-        return super().retrieve_cardinality()
 
     @classmethod
     def create_from_base(
@@ -2150,7 +2167,7 @@ class ObjectProperty(BaseProperty):
             Type[ObjectProperty]: The new property class
         """
         # NOTE we inherit cardinality from the calling cls if not specified
-        return super().create_from_base(class_name, ontology, min_cardinality, max_cardinality)
+        return super().create_from_base(class_name, ontology)
 
 
 class TransitiveProperty(ObjectProperty):
@@ -2166,12 +2183,12 @@ class TransitiveProperty(ObjectProperty):
     rdfs_isDefinedBy = Owl
 
     @classmethod
-    def obtain_transitive_objects(cls, instance: Union[BaseClass, str]) -> Set:
+    def obtain_transitive_objects(cls, instance: Union[GraphBaseModel, str]) -> Set:
         """
         This function obtains the transitive objects of the instance for the transitive object property.
 
         Args:
-            instance (Union[BaseClass, str]): The instance for which the transitive objects are to be obtained
+            instance (Union[GraphBaseModel, str]): The instance for which the transitive objects are to be obtained
 
         Returns:
             Set: The set that contains the transitive objects
@@ -2204,7 +2221,7 @@ class TransitiveProperty(ObjectProperty):
         return transitive_objects
 
 
-class DatatypeProperty(BaseProperty):
+class DatatypeProperty(GraphBaseProperty):
     """
     Base class for data properties. It inherits the BaseProperty class.
 
@@ -2226,11 +2243,13 @@ class DatatypeProperty(BaseProperty):
             AttributeError: The `rdfs_isDefinedBy` is not set for the subclass
         """
         # ensure that the cls already has field rdfs_isDefinedBy
+        print('==================================================================')
+        print(cls.__dict__)
         if cls.rdfs_isDefinedBy is None:
             raise AttributeError(f"Did you forget to specify `rdfs_isDefinedBy` for your data property {cls}?")
 
         # set the predicate_iri
-        cls.predicate_iri = construct_rdf_type(
+        cls.predicate_iri = _construct_rdf_type(
             cls.rdfs_isDefinedBy.namespace_iri,
             cls.__name__[:1].lower() + cls.__name__[1:]
         )
@@ -2272,18 +2291,8 @@ class DatatypeProperty(BaseProperty):
         try:
             g.add((URIRef(s), URIRef(cls.predicate_iri), Literal(o)))
         except Exception as e:
-            raise TypeError(f'Type of {o} ({type(o)}) is not supported by rdflib as a data property for {cls.predicate_iri}.', e)
+            raise TypeError(f'Type of {o} {type(o)} is not supported by rdflib as a data property for {cls.predicate_iri}.', e)
         return g
-
-    @classmethod
-    def retrieve_cardinality(cls) -> Tuple[int, int]:
-        """
-        This method is used to retrieve the cardinality of the property.
-
-        Returns:
-            Tuple[int, int]: The minimum and maximum cardinality of the property
-        """
-        return super().retrieve_cardinality()
 
     @classmethod
     def create_from_base(
@@ -2307,4 +2316,4 @@ class DatatypeProperty(BaseProperty):
             Type[DatatypeProperty]: The new property class
         """
         # NOTE we inherit cardinality from the calling cls if not specified
-        return super().create_from_base(class_name, ontology, min_cardinality, max_cardinality)
+        return super().create_from_base(class_name, ontology)
