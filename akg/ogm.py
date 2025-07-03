@@ -308,7 +308,7 @@ class KnowledgeGraph(BaseModel):
     ontology_lookup: ClassVar[Dict[str, BaseOntology]] = None
     class_lookup: ClassVar[Dict[str, GraphBaseModel]] = None
     property_lookup: ClassVar[Dict[str, GraphBaseProperty]] = None
-    iri_loading_in_progress: ClassVar[Set[str]] = None
+    iri_loading_in_progress: ClassVar[Dict[str, GraphBaseModel]] = None
 
     @classmethod
     def graph(cls) -> Graph:
@@ -384,7 +384,7 @@ class KnowledgeGraph(BaseModel):
             cls.clear_object_lookup()
 
     @classmethod
-    def _add_iri_to_loading(cls, iri: str):
+    def _add_iri_to_loading(cls, iri_placeholder: GraphBaseModel):
         """
         This method temporarily stores the IRI of the object that is loading into Python.
         This is to prevent circular graph patterns causing infinite recursion when pulling from the knowledge graph.
@@ -393,8 +393,8 @@ class KnowledgeGraph(BaseModel):
             iri (str): The IRI of the object that is been loading into Python memory
         """
         if cls.iri_loading_in_progress is None:
-            cls.iri_loading_in_progress = set()
-        cls.iri_loading_in_progress.add(iri)
+            cls.iri_loading_in_progress = dict()
+        cls.iri_loading_in_progress[iri_placeholder.instance_iri] = iri_placeholder
 
     @classmethod
     def _is_iri_been_loading(cls, iri: str) -> bool:
@@ -408,7 +408,7 @@ class KnowledgeGraph(BaseModel):
             bool: Boolean value whether the given IRI is been loading
         """
         if cls.iri_loading_in_progress is None:
-            cls.iri_loading_in_progress = set()
+            cls.iri_loading_in_progress = dict()
         return iri in cls.iri_loading_in_progress
 
     @classmethod
@@ -420,9 +420,9 @@ class KnowledgeGraph(BaseModel):
             iri (str): The IRI of the object that is loaded into Python memory
         """
         if cls.iri_loading_in_progress is None:
-            cls.iri_loading_in_progress = set()
+            cls.iri_loading_in_progress = dict()
         else:
-            cls.iri_loading_in_progress.discard(iri)
+            cls.iri_loading_in_progress.pop(iri, None)
 
     @classmethod
     def _register_ontology(cls, ontology: BaseOntology):
@@ -1174,6 +1174,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
     # format of the cache for all properties: {property_name: property_object}
     _latest_cache: Dict[str, Any] = PrivateAttr(default_factory=dict)
     _exist_in_kg: bool = PrivateAttr(default=False)
+    _is_shallow: bool = PrivateAttr(default=True)
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs):
@@ -1216,6 +1217,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             else:
                 data['rdfs_label'] = {data['rdfs_label']}
         super().__init__(**data)
+        # self._is_shallow = False
 
     def __str__(self) -> str:
         return self.instance_iri
@@ -1238,7 +1240,9 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         if not bool(self.instance_iri):
             self.instance_iri = self.__class__._init_instance_iri()
         # set new instance to the global look up table, so that we can avoid creating the same instance multiple times
-        self._register_object()
+        if bool(self.model_fields_set):
+            self._register_object()
+            self._is_shallow = False
         return super().model_post_init(__context)
 
     def _register_object(self):
@@ -1260,6 +1264,23 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                 warnings.warn(f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with type {type(self.__class__.object_lookup[self.instance_iri])}. Replacing its regiatration now with type {type(self)}.")
                 del self.__class__.object_lookup[self.instance_iri]
         self.__class__.object_lookup[self.instance_iri] = self
+
+    @classmethod
+    def shallow_construct(cls, instance_iri: str) -> Type['GraphBaseModel']:
+        """
+        This function constructs a shallow instance of the class.
+        It is used to create a new instance of the class with IRI but without loading other data from the KG.
+        It calls the `model_construct` method to create a new instance with the given IRI.
+        NOTE that this function still calls the `model_post_init` method, see:
+        https://docs.pydantic.dev/latest/api/base_model/#pydantic.BaseModel.model_fields_set
+
+        Returns:
+            Type[GraphBaseModel]: A shallow instance of the class
+        """
+        # TODO make sure the object throw error when trying to access any properties or setting any properties
+        # the _fields_set is set to empty set to indicate that the instance is shallow
+        # TODO [future work] this could be optimised to be more robust
+        return cls.model_construct(_fields_set=set(), instance_iri=instance_iri)
 
     @classmethod
     def retrieve_subclass(cls, iri: str) -> Type[GraphBaseModel]:
@@ -1313,6 +1334,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         for obj in cls.object_lookup.values():
             g_to_remove, g_to_add = obj._collect_diff_to_graph(g_to_remove, g_to_add, recursive_depth)
         query_client.delete_and_insert_graphs(g_to_remove, g_to_add)
+        # TODO this doesn't update the cache
         return g_to_remove, g_to_add
 
     @classmethod
@@ -1362,11 +1384,11 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         for i in iris:
             if KnowledgeGraph._is_iri_been_loading(i):
                 # for those that are loading, use string here and remove it from query
-                instance_lst.append(i)
+                instance_lst.append(KnowledgeGraph.iri_loading_in_progress[i])
                 i_loading.add(i)
-            else:
-                # for those that are not loading, indicate they are to be loaded now
-                KnowledgeGraph._add_iri_to_loading(i)
+            # else:
+            #     # for those that are not loading, indicate they are to be loaded now
+            #     KnowledgeGraph._add_iri_to_loading(i)
         iris = iris - i_loading
 
         # behaviour of recursive_depth: 0 means no recursion, -1 means infinite recursion, n means n-level recursion
@@ -1403,7 +1425,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                     deepest_subclasses = intersection - parent_classes
                     if len(deepest_subclasses) > 1:
                         # TODO [future] add support for allowing users to specify the target class
-                        KnowledgeGraph._remove_iri_from_loading(iri)
+                        # KnowledgeGraph._remove_iri_from_loading(iri) # TODO remove this line
                         raise ValueError(
                             f"""The instance {iri} is of type {target_clz_rdf_types}.
                             Amongst the pulling class {cls.__name__} <{cls.rdf_type}>
@@ -1418,17 +1440,20 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             else:
                 # if there's any error, remove the iri from the loading status
                 # otherwise it will block any further pulling of the same object
-                KnowledgeGraph._remove_iri_from_loading(iri)
+                # KnowledgeGraph._remove_iri_from_loading(iri) # TODO remove this line
                 raise ValueError(
                     f"""The instance {iri} is of type {target_clz_rdf_types},
                     it doesn't match the rdf:type of class {cls.__name__} <{cls.rdf_type}>,
                     nor any of its subclasses ({cls.construct_subclass_dictionary()}),
                     therefore it cannot be instantiated.""")
+            if target_clz_rdf_type == 'https://example.org/example/C':
+                time.sleep(2)
             inst = KnowledgeGraph.get_object_from_lookup(iri)
             # obtain the target class in case it is a subclass
             target_clz = cls.retrieve_subclass(target_clz_rdf_type)
             # rebuild the model in case there're any ForwardRef that were not resolved previously
             target_clz.model_rebuild()
+            KnowledgeGraph._add_iri_to_loading(target_clz.shallow_construct(instance_iri=iri))
 
             # instead of calling cls.get_object_properties() and cls.get_data_properties()
             # calling methods of target_clz ensures that all properties are correctly inherited
@@ -1447,7 +1472,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                     if flag_pull:
                         _op_field = c_tp.pull_from_kg(props[op_iri], query_client, recursive_depth, force_overwrite_local) # list of objects
                     else:
-                        _op_field = props[op_iri] # list of IRIs of objects
+                        _op_field = [KnowledgeGraph.get_object_from_lookup(_o_i) if bool(KnowledgeGraph.get_object_from_lookup(_o_i)) else c_tp.shallow_construct(instance_iri=_o_i) for _o_i in props[op_iri]] # list of IRIs of objects
                     if bool(get_origin(target_clz.model_fields[op_dct['field']].annotation)):
                         if get_origin(target_clz.model_fields[op_dct['field']].annotation) is not Union:
                             # meaning that the field is a complex type, e.g. list[MyClass], set[MyClass]
@@ -1517,23 +1542,28 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                         _o = getattr(inst, op_dct['field'])
                         _o = _to_set(_o) if _o is not None else set()
                         c_tp.pull_from_kg(
-                            set([o.instance_iri if isinstance(o, GraphBaseModel) else o for o in _o]) - set(props.get(op_iri, [])),
+                            set([o.instance_iri for o in _o]) - set(props.get(op_iri, [])),
                             query_client, recursive_depth, force_overwrite_local)
                 # now collect all featched values
                 try:
                     fetched = {
-                        k: _to_set([o.instance_iri if isinstance(o, GraphBaseModel) else o for o in v] if not isinstance(v, (GraphBaseModel, str)) else v)
+                        k: _to_set([o.instance_iri for o in v] if not isinstance(v, GraphBaseModel) else v)
                         for k, v in object_properties_dict.items()
                     } # object properties
                 except Exception as e:
                     print('error')
-                    raise ValueError(f"Error while pulling object properties for {inst.instance_iri}: {e}")
+                    raise ValueError(f"Error while pulling object properties for {inst.instance_iri}: {e} \n Queried object properties: {object_properties_dict}")
                 fetched.update({k: _to_set(copy.deepcopy(v)) for k, v in data_properties_dict.items()}) # data properties
                 fetched.update(rdfs_properties_dict) # rdfs properties
                 # compare it with cached values and local values for all object/data/rdfs properties
                 # if the object is already in the lookup, then update the object for those fields that are not modified in the python
                 try:
+                    # TODO model update based on json?
+                    # TODO for diff between fetch and local etc. iterate over the triples' differences in graph, then assign setattr
+                    # TODO maybe can also add sync lock?
+                    # TODO after fetch, how to generate graph object? does rdflib sparqlstore able to do this?
                     inst._update_according_to_fetch(fetched, flag_pull, force_overwrite_local)
+                    inst._is_shallow = False
                 except Exception as e:
                     # if there's any error, remove the iri from the loading status
                     # otherwise it will block any further pulling of the same object
@@ -1548,6 +1578,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                     **data_properties_dict,
                 )
                 inst._create_cache()
+                inst._is_shallow = False
 
             inst._exist_in_kg = True
             # update cache here
@@ -1717,18 +1748,12 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                 _set_for_comparison = set()
                 _o = getattr(self, f) if getattr(self, f) is not None else set()
                 for o in _o:
-                    if isinstance(o, GraphBaseModel):
+                    o: GraphBaseModel
+                    if not o._is_shallow:
                         # this function will be useful when pushing a brand new (nested) object to knowledge graph
                         # so that the cache of those objects appeared at deeper recursive_depth are also updated
                         o._create_cache(recursive_depth, traversed_iris)
-                        _set_for_comparison.add(o.instance_iri)
-                    elif isinstance(o, str):
-                        obj = KnowledgeGraph.get_object_from_lookup(o)
-                        if obj is not None:
-                            obj._create_cache(recursive_depth, traversed_iris)
-                        _set_for_comparison.add(o)
-                    else:
-                        raise Exception(f"Unsupported datatype {type(o)} for range of object property {self}")
+                    _set_for_comparison.add(o.instance_iri)
                 # add the as the set that will actually be used for comparison when pulling/pushing to cache
                 self._latest_cache[f] = copy.deepcopy(_set_for_comparison)
             else:
@@ -1822,13 +1847,14 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
 
             # when pulling the same objects again but with different recursive_depth
             # below ensures python objects in memory / the IRIs are used correctly for range of object properties
+            # TODO rework
             if ObjectProperty._is_inherited(p_dct['type']):
                 _local_value_set = getattr(self, p_dct['field'])
                 if bool(_local_value_set):
                     if flag_connect_object and isinstance(next(iter(_local_value_set)), str):
                         setattr(self, p_dct['field'], set([KnowledgeGraph.get_object_from_lookup(o) for o in _local_value_set]))
                     if not flag_connect_object and isinstance(next(iter(_local_value_set)), GraphBaseModel):
-                        setattr(self, p_dct['field'], set([o.instance_iri for o in _local_value_set]))
+                        setattr(self, p_dct['field'], set([o for o in _local_value_set]))
 
         # compare rdfs_comment and rdfs_label
         for r in ['rdfs_comment', 'rdfs_label']:
@@ -1965,10 +1991,9 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             _all = set.union(p_now, p_cache)
             if flag_collect and issubclass(prop, ObjectProperty):
                 for d in _all:
-                    d_py = d if isinstance(d, GraphBaseModel) else KnowledgeGraph.get_object_from_lookup(d)
                     # only collect the diff if the object exists in the memory, otherwise it's not necessary
-                    if d_py is not None:
-                        g_to_remove, g_to_add = d_py._collect_diff_to_graph(g_to_remove, g_to_add, recursive_depth, traversed_iris)
+                    if not d._is_shallow:
+                        g_to_remove, g_to_add = d._collect_diff_to_graph(g_to_remove, g_to_add, recursive_depth, traversed_iris)
 
         # handle rdfs:comment and rdfs:label
         rdfs_comment_cache = self._latest_cache.get('rdfs_comment', set())
@@ -2012,7 +2037,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             if issubclass(prop, ObjectProperty):
                 prop_field = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
                 for o in prop_field:
-                    g.add((URIRef(self.instance_iri), URIRef(prop.predicate_iri), URIRef(o.instance_iri if isinstance(o, GraphBaseModel) else o)))
+                    g.add((URIRef(self.instance_iri), URIRef(prop.predicate_iri), URIRef(o.instance_iri)))
             elif issubclass(prop, DatatypeProperty):
                 prop_field = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
                 for o in prop_field:
@@ -2162,11 +2187,7 @@ class ObjectProperty(GraphBaseProperty):
         Returns:
             Graph: The rdflib.Graph object with the added property
         """
-        if isinstance(o, GraphBaseModel):
-            o_iri = o.instance_iri
-        elif isinstance(o, str):
-            o_iri = o
-        g.add((URIRef(s), URIRef(cls.predicate_iri), URIRef(o_iri)))
+        g.add((URIRef(s), URIRef(cls.predicate_iri), URIRef(o.instance_iri)))
         return g
 
     @classmethod
@@ -2218,16 +2239,12 @@ class TransitiveProperty(ObjectProperty):
             Set: The set that contains the transitive objects
         """
         # check if instance is a string and look it up in the knowledge graph
-        if isinstance(instance, str):
-            _inst = KnowledgeGraph.get_object_from_lookup(instance)
-            if _inst is None:
-                # warn if the instance is not found
-                # there could be further transitive objects in the remote knowledge graph
-                # but they are not looked up here
-                warnings.warn(f"Transitive objects for object property {cls.predicate_iri} not looked up beyond instance {instance} as it is not found in the Python memory.")
-                return set()
-            else:
-                instance = _inst
+        if instance._is_shallow:
+            # warn if the instance is not found
+            # there could be further transitive objects in the remote knowledge graph
+            # but they are not looked up here
+            warnings.warn(f"Transitive objects for object property {cls.predicate_iri} not looked up beyond instance {instance} as it is not found in the Python memory.")
+            return set()
 
         # get the transitive objects from the instance using the predicate IRI
         _transitive_objects = instance.get_object_property_by_iri(cls.predicate_iri)
