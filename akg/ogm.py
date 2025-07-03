@@ -28,6 +28,7 @@ from __future__ import annotations
 from typing import _UnionGenericAlias, _SpecialGenericAlias, _GenericAlias, _TupleType
 from typing import Any, Dict, List, Set, Generic, Optional, Tuple, Type, Union, TypeVar, ClassVar, ForwardRef
 from typing import get_args, get_origin
+from typing_inspection import typing_objects, introspection
 from annotated_types import Len, MinLen, MaxLen
 import types
 import collections
@@ -56,7 +57,7 @@ import math
 import enum
 
 from akg.query import QueryClient
-from akg.exceptions import FieldProcessingError
+from akg.exceptions import FieldProcessingError, UnsupportedFieldTypeError
 
 
 ###--- Common Base URL ---###
@@ -139,17 +140,19 @@ def iris_from_types(tps: Any):
         return _castPythonToXSD(tps)
 
 
-def unpack_field_info(field_name, field_info: FieldInfo):
+def unpack_field_info(field_name: str, field_info: FieldInfo):
     # TODO handle:
     # [] default values
     annotation = field_info.annotation
     def process_annotation(ann: Any) -> Type:
+        # here we are relying on the Annotated type being parsed by pydantic already
+        # i.e. my_field: Annotated[int, "some annotation"]
+        # is already unpacked to int in FieldInfo(annotation=int, required=True, metadata=['some annotation'])
+        # so we can just check the annotation type directly
+
+        # bare types: int, str, float, bool
         ann_type = type(ann)
         if ann_type is type:
-            # NOTE here we are relying on the Annotated type being parsed by pydantic already
-            # i.e. my_field: Annotated[int, "some annotation"]
-            # is already unpacked to int in FieldInfo(annotation=int, required=True, metadata=['some annotation'])
-            # so we can just return the type directly
             if ann in (int, str, float, bool):
                 return ann
             else:
@@ -158,12 +161,29 @@ def unpack_field_info(field_name, field_info: FieldInfo):
                     raise FieldProcessingError(f"Unparameterised container type for field (name: {field_name}, annotation: {ann}) in OGM. If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc.")
                 else:
                     raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers.")
-        elif ann_type in (type(GraphBaseModel), type(BaseModel)):
-            # this is a subclass of GraphBaseModel or native pydantic.BaseModel, so we can return it directly
+
+        # GraphBaseModel subclasses and pydantic.BaseModel subclasses
+        if ann_type in (type(GraphBaseModel), type(BaseModel)):
             return ann
-        elif ann_type in (_UnionGenericAlias, types.UnionType):
-            # this is a union type, e.g. Union[int, str], Optional[int], Union[int, str, None], etc.
-            # `Union[int, str, None]` is the same as `Optional[Union[int, str]]`
+
+        # enum.EnumType
+        if ann_type is enum.EnumType:
+            return ann
+
+        # special types: Any, Self, Literal
+        # TODO Any type, in theory should be handled as a Union of GraphBaseModel and primitive types
+        if typing_objects.is_any(ann):
+            raise UnsupportedFieldTypeError(field_name, ann, 'Any type')
+        # TODO Self type, which is a special case of ForwardRef
+        # it means that the field is a reference to the same class
+        if typing_objects.is_self(ann):
+            raise UnsupportedFieldTypeError(field_name, ann, 'Self type')
+
+        # generic types: Union, List, Set, Tuple, Dict, etc.
+        origin = get_origin(ann)
+        # Union type, e.g. Union[int, str], Optional[int], Union[int, str, None], etc.
+        # `Union[int, str, None]` is the same as `Optional[Union[int, str]]`
+        if introspection.is_union_origin(origin):
             args = get_args(ann)
             none_type = type(None)
             non_none_args = tuple([arg for arg in args if arg is not none_type])
@@ -175,29 +195,33 @@ def unpack_field_info(field_name, field_info: FieldInfo):
                 else:
                     # this is a union of multiple types, e.g. Union[int, str]
                     return Union[non_none_args]
-        elif ann_type is enum.EnumType:
-            # this is an Enum type, so we can return it directly
-            return ann
-        elif ann_type in (_GenericAlias, types.GenericAlias):
+
+        # TODO Literal type, e.g. Literal[1, 2, 3], Literal['a', 'b', 'c'], etc.
+        if typing_objects.is_literal(origin):
+            raise UnsupportedFieldTypeError(field_name, ann, 'Literal type')
+
+        # supposedly, we have a container type here
+        # types.GenericAlias: list[...], set[...], tuple[...], dict[...], collections.abc.Sequence[...], collections.abc.Set[...]
+        if ann_type in (_GenericAlias, types.GenericAlias):
             # they are all container types
-            # types.GenericAlias: list[...], set[...], tuple[...], dict[...], collections.abc.Sequence[...], collections.abc.Set[...]
             # typing._GenericAlias: List[...], Set[...], Tuple[...]
             # TODO handle dict and complex tuple
             # TODO handle non-set as rdf:List or rdf:Seq
             if get_origin(ann) in (dict, collections.abc.Mapping):
-                raise NotImplementedError(f"Dict type not implemented as annotation for field (name: {field_name}, annotation: {ann}) in OGM.")
+                raise UnsupportedFieldTypeError(field_name, ann, 'dict type')
             elif get_origin(ann) is tuple:
                 if len(get_args(ann)) > 2 or (len(get_args(ann)) == 2 and get_args(ann)[1] is not Ellipsis):
-                    raise NotImplementedError(f"NOT implemented complex tuple type as annotation for field (name: {field_name}, annotation: {ann}) in OGM.")
+                    raise UnsupportedFieldTypeError(field_name, ann, 'complex tuple type')
             # if no exceptions are raised, we can assume this is a container type that only has one type argument
             return process_annotation(get_args(ann)[0])
-        elif ann_type in (_SpecialGenericAlias, _TupleType):
+        if ann_type in (_SpecialGenericAlias, _TupleType):
             # this is also a container type, but it is not provided with a type hint
             # _SpecialGenericAlias: List, Set, Dict
             # _TupleType: Tuple
             raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. If it's a container type (e.g. `Tuple`, `List`, `Set`, `Dict`, etc.), please consider adding a type hint like `List[int]`, `Set[str]`, etc.")
-        else:
-            raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers.")
+
+        # if the code reaches here, it means that the annotation is not processed correctly
+        raise FieldProcessingError(f"Unsupported type as annotation for field (name: {field_name}, annotation: {ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers.")
 
     # parse the metadata for cardinality
     # example: FieldInfo(annotation=int, required=True, metadata=[MinLen(min_length=1), MaxLen(max_length=5), Len(min_length=0, max_length=6)])
@@ -238,10 +262,10 @@ def unpack_field_info(field_name, field_info: FieldInfo):
             elif len(get_args(annotation)) == 2 and get_args(annotation)[1] is Ellipsis:
                 min_card, max_card = 1, float("inf")
             else:
-                raise Exception(f"This is a bug, the code should not reach this point.")
+                raise FieldProcessingError(f"This is a bug, the code should not reach this point. Please create an issue at GitHub if you see this error. Field (name: {field_name}, annotation: {annotation}) in OGM.")
         elif get_origin(annotation) is dict:
             # TODO handle dict
-            raise NotImplementedError(f"NOT Implemented type as annotation for field (name: {field_name}, annotation: {annotation}) in OGM.")
+            raise UnsupportedFieldTypeError(field_name, annotation, 'dict type')
         else:
             # this is a container type with a single type argument, e.g. List[int], Set[str], etc.
             # so we process from the metadata
