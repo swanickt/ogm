@@ -772,8 +772,6 @@ def irirefs(**iri_mappings):
 class RelationshipMetaclass(type(BaseModel)):
     """Metaclass for property definitions to handle class creation and registration."""
     def __new__(mcs, name, bases, namespace, **kwargs):
-        print('-----------------------------------------------------------------------------')
-        print(name, bases, namespace, kwargs)
         cls = super().__new__(mcs, name, bases, namespace, **kwargs)
 
         # skip registration for base classes
@@ -851,26 +849,27 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
             'rdfs_isDefinedBy': (ClassVar[Type[BaseOntology]], ontology),
         })
 
-    @classmethod
-    def _is_inherited(cls, prop: Any) -> bool:
-        """
-        This method is used to check whether a property is a subclass of the GraphBaseProperty class.
-        > Note this method is used to replace issubclass() as pydantic has its own special logic
-        most likely relates to how the abstract class is handled, e.g. issubclass(list[str], GraphBaseProperty)
-        throws `TypeError: issubclass() arg 1 must be a class`
+    # TODO delete below
+    # @classmethod
+    # def _is_inherited(cls, prop: Any) -> bool:
+    #     """
+    #     This method is used to check whether a property is a subclass of the GraphBaseProperty class.
+    #     > Note this method is used to replace issubclass() as pydantic has its own special logic
+    #     most likely relates to how the abstract class is handled, e.g. issubclass(list[str], GraphBaseProperty)
+    #     throws `TypeError: issubclass() arg 1 must be a class`
 
-        > For more details, see [this discussion](https://github.com/pydantic/pydantic/discussions/5970)
+    #     > For more details, see [this discussion](https://github.com/pydantic/pydantic/discussions/5970)
 
-        Args:
-            prop (Any): The property to be checked
+    #     Args:
+    #         prop (Any): The property to be checked
 
-        Returns:
-            bool: Whether the property is a subclass
-        """
-        try:
-            return issubclass(prop, cls)
-        except TypeError:
-            return False
+    #     Returns:
+    #         bool: Whether the property is a subclass
+    #     """
+    #     try:
+    #         return issubclass(prop, cls)
+    #     except TypeError:
+    #         return False
 
     @classmethod
     def _add_to_graph(cls, g: Graph, s: str, o: Any) -> Graph:
@@ -1113,7 +1112,7 @@ class GraphModelMetaclass(type(BaseModel)):
         """Validate that the field type is supported."""
 
         # check if it's a supported property type
-        if ObjectProperty._is_inherited(field_type) or DatatypeProperty._is_inherited(field_type):
+        if issubclass(field_type, (ObjectProperty, DatatypeProperty)):
             return True
             
         # check if it's an Optional type
@@ -1198,11 +1197,37 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         cls.rdfs_isDefinedBy._register_class(cls)
 
         # clear irirefs so that it does not inherit from the parent class
-        cls.__irirefs__ = copy.deepcopy(cls.__mro__[0].__irirefs__) if hasattr(cls.__mro__[0], '__irirefs__') and cls.__mro__[0].__irirefs__ is not None else {}
+        idx = cls.__mro__.index(GraphBaseModel)
+        __irirefs__ = {}
+        for i in range(1, idx):
+            __irirefs__.update(cls.__mro__[i].__irirefs__ if hasattr(cls.__mro__[i], '__irirefs__') and cls.__mro__[i].__irirefs__ is not None else {})
+        cls.__irirefs__ = __irirefs__
 
     @classmethod
     def _init_instance_iri(cls) -> str:
         return _init_instance_iri(cls.rdfs_isDefinedBy.namespace_iri, cls.__name__)
+
+    def __new__(cls, **data):
+        # this is called before the __init__ method
+        # this is to support loading the nested JSON while not throwing error for already registered objects when traversed again
+        iri = data.get("instance_iri")
+        if iri and cls.object_lookup and iri in KnowledgeGraph.construct_object_lookup():
+            if type(KnowledgeGraph.get_object_from_lookup(iri)) == cls:
+                # if an instance with this IRI is already created, bail out
+                # this shortcircuits the __init__ method
+                # and avoids the creation of a new object
+                # TODO [future work] do we want to check if the content is the same?
+                # TODO [future work] what about when self.__class__.rdfs_isDefinedBy.is_dev_mode()?
+                return cls.object_lookup[iri]
+            else:
+                # if an instance with this IRI is already created, but it is not the same class
+                # we need to remove the old instance from the lookup table
+                # so that this supports the case of multiple inheritance
+                warnings.warn(f"An object with the same IRI {iri} has already been instantiated and registered with type {type(KnowledgeGraph.get_object_from_lookup(iri))}. Replacing its regiatration now with type {cls}.")
+                del type(KnowledgeGraph.get_object_from_lookup(iri)).object_lookup[iri]
+        # otherwise allocate a brand-new object
+        # this applies to the case of multiple inheritance as well
+        return super().__new__(cls)
 
     def __init__(self, **data):
         # handle the case when rdfs_comment and rdfs_label are provided as a non-set value
@@ -1216,8 +1241,11 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                 data['rdfs_label'] = set(data['rdfs_label'])
             else:
                 data['rdfs_label'] = {data['rdfs_label']}
-        super().__init__(**data)
-        # self._is_shallow = False
+        try:
+            super().__init__(**data)
+        except Exception as e:
+            print(f'Error occurred while initializing {self.__class__} with data:', data)
+            raise e
 
     def __str__(self) -> str:
         return self.instance_iri
@@ -1255,15 +1283,11 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         """
         if self.__class__.object_lookup is None:
             self.__class__.object_lookup = {}
-        if self.instance_iri in self.__class__.object_lookup:
-            if type(self.__class__.object_lookup[self.instance_iri]) == type(self):
-                # TODO and not self.__class__.rdfs_isDefinedBy.is_dev_mode()?
-                raise ValueError(
-                    f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with the same type {type(self)}.")
-            else:
-                warnings.warn(f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with type {type(self.__class__.object_lookup[self.instance_iri])}. Replacing its regiatration now with type {type(self)}.")
-                del self.__class__.object_lookup[self.instance_iri]
-        self.__class__.object_lookup[self.instance_iri] = self
+        # at this point, `self` is either brand-new or the reused object
+        # still need to register the object to the lookup table
+        # register the object to the lookup dictionary of the class
+        if self.instance_iri not in self.__class__.object_lookup:
+            self.__class__.object_lookup[self.instance_iri] = self
 
     @classmethod
     def shallow_construct(cls, instance_iri: str) -> Type['GraphBaseModel']:
@@ -1446,8 +1470,6 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                     it doesn't match the rdf:type of class {cls.__name__} <{cls.rdf_type}>,
                     nor any of its subclasses ({cls.construct_subclass_dictionary()}),
                     therefore it cannot be instantiated.""")
-            if target_clz_rdf_type == 'https://example.org/example/C':
-                time.sleep(2)
             inst = KnowledgeGraph.get_object_from_lookup(iri)
             # obtain the target class in case it is a subclass
             target_clz = cls.retrieve_subclass(target_clz_rdf_type)
@@ -1547,7 +1569,8 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                 # now collect all featched values
                 try:
                     fetched = {
-                        k: _to_set([o.instance_iri for o in v] if not isinstance(v, GraphBaseModel) else v)
+                        # k: _to_set([o.instance_iri for o in v] if not isinstance(v, GraphBaseModel) else v)
+                        k: v
                         for k, v in object_properties_dict.items()
                     } # object properties
                 except Exception as e:
@@ -1636,7 +1659,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             return dct_op
         for f, prop_iri in cls.__irirefs__.items():
             prop_clz = KnowledgeGraph.property_lookup[prop_iri]
-            if ObjectProperty._is_inherited(prop_clz):
+            if issubclass(prop_clz, ObjectProperty):
                 dct_op[prop_iri] = {'field': f, 'type': prop_clz}
         return dct_op
 
@@ -1655,7 +1678,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             return dct_dp
         for f, prop_iri in cls.__irirefs__.items():
             prop_clz = KnowledgeGraph.property_lookup[prop_iri]
-            if DatatypeProperty._is_inherited(prop_clz):
+            if issubclass(prop_clz, DatatypeProperty):
                 dct_dp[prop_clz.predicate_iri] = {'field': f, 'type': prop_clz}
         return dct_dp
 
@@ -1729,24 +1752,32 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             return
         traversed_iris.add(self.instance_iri)
         for f, cached in self._latest_cache.items():
-            f_field_info = self.__class__.model_fields[f]
-            f_tp, _, _ = unpack_field_info(f, f_field_info)
-            if ObjectProperty._is_inherited(f_tp):
-                _o = getattr(self, f) if getattr(self, f) is not None else set()
-                disconnected_object_properties = cached - _o
-                for o in disconnected_object_properties:
-                    obj = KnowledgeGraph.get_object_from_lookup(o)
-                    if obj is not None:
-                        obj._create_cache(recursive_depth, traversed_iris)
+            # f_field_info = self.__class__.model_fields[f]
+            # f_tp, _, _ = unpack_field_info(f, f_field_info)
+            prop_iri = self.__class__.__irirefs__.get(f, None)
+            if bool(prop_iri):
+                prop = KnowledgeGraph.property_lookup[prop_iri]
+                if issubclass(prop, ObjectProperty):
+                # if ObjectProperty._is_inherited(f_tp):
+                    _o = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
+                    disconnected_object_properties = cached - _o
+                    for o in disconnected_object_properties:
+                        obj = KnowledgeGraph.get_object_from_lookup(o)
+                        if obj is not None:
+                            obj._create_cache(recursive_depth, traversed_iris)
         # secondly (and finally), create cache for all currently connected properties
         recursive_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else max(recursive_depth - 1, -1)
-        for f, field_info in self.__class__.model_fields.items():
-            tp, _, _ = unpack_field_info(f, field_info)
-            if DatatypeProperty._is_inherited(tp):
-                self._latest_cache[f] = copy.deepcopy(getattr(self, f))
-            elif ObjectProperty._is_inherited(tp):
+        for f, prop_iri in self.__irirefs__.items():
+            # field_info = self.__class__.model_fields[f]
+            # tp, _, _ = unpack_field_info(f, field_info)
+            prop = KnowledgeGraph.property_lookup[prop_iri]
+            # if DatatypeProperty._is_inherited(tp):
+            if issubclass(prop, DatatypeProperty):
+                self._latest_cache[f] = _to_set(copy.deepcopy(getattr(self, f)))
+            # elif ObjectProperty._is_inherited(tp):
+            elif issubclass(prop, ObjectProperty):
                 _set_for_comparison = set()
-                _o = getattr(self, f) if getattr(self, f) is not None else set()
+                _o = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
                 for o in _o:
                     o: GraphBaseModel
                     if not o._is_shallow:
@@ -1802,7 +1833,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             if fetched_value != cached_value:
                 if local_value == cached_value:
                     # no local changes, therefore update both cached (delayed later) and local values to the fetched value
-                    setattr(self, p_dct['field'], copy.deepcopy(fetched_value))
+                    setattr(self, p_dct['field'], copy.deepcopy(fetched.get(p_dct['field'])))
                 else:
                     # there are both local and remote changes, now compare these two
                     # TODO [future work] the cardinality check should be done as part of native Pydantic validation for customised sets
@@ -1843,12 +1874,12 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                             # and update the cached values with fetched value (this is delayed to the end)
                             setattr(self, p_dct['field'], local_value.union(copy.deepcopy(fetched_value)))
             # the cache can be updated regardless as long as there are no exceptions
-            self._latest_cache[p_dct['field']] = copy.deepcopy(fetched_value)
+            self._latest_cache[p_dct['field']] = set([str(fv) for fv in fetched_value])
 
             # when pulling the same objects again but with different recursive_depth
             # below ensures python objects in memory / the IRIs are used correctly for range of object properties
             # TODO rework
-            if ObjectProperty._is_inherited(p_dct['type']):
+            if issubclass(KnowledgeGraph.property_lookup[p_iri], ObjectProperty):
                 _local_value_set = getattr(self, p_dct['field'])
                 if bool(_local_value_set):
                     if flag_connect_object and isinstance(next(iter(_local_value_set)), str):
@@ -1992,8 +2023,12 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             if flag_collect and issubclass(prop, ObjectProperty):
                 for d in _all:
                     # only collect the diff if the object exists in the memory, otherwise it's not necessary
-                    if not d._is_shallow:
-                        g_to_remove, g_to_add = d._collect_diff_to_graph(g_to_remove, g_to_add, recursive_depth, traversed_iris)
+                    if isinstance(d, str):
+                        d_py = KnowledgeGraph.get_object_from_lookup(d)
+                    else:
+                        d_py = d
+                    if d_py is not None and not d_py._is_shallow:
+                        g_to_remove, g_to_add = d_py._collect_diff_to_graph(g_to_remove, g_to_add, recursive_depth, traversed_iris)
 
         # handle rdfs:comment and rdfs:label
         rdfs_comment_cache = self._latest_cache.get('rdfs_comment', set())
@@ -2187,7 +2222,7 @@ class ObjectProperty(GraphBaseProperty):
         Returns:
             Graph: The rdflib.Graph object with the added property
         """
-        g.add((URIRef(s), URIRef(cls.predicate_iri), URIRef(o.instance_iri)))
+        g.add((URIRef(s), URIRef(cls.predicate_iri), URIRef(o.instance_iri if isinstance(o, GraphBaseModel) else o)))
         return g
 
     @classmethod
@@ -2284,8 +2319,6 @@ class DatatypeProperty(GraphBaseProperty):
             AttributeError: The `rdfs_isDefinedBy` is not set for the subclass
         """
         # ensure that the cls already has field rdfs_isDefinedBy
-        print('==================================================================')
-        print(cls.__dict__)
         if cls.rdfs_isDefinedBy is None:
             raise AttributeError(f"Did you forget to specify `rdfs_isDefinedBy` for your data property {cls}?")
 
