@@ -72,10 +72,6 @@ W3C_TIME = 'http://www.w3.org/2006/time#'
 T = TypeVar('T')
 """ A type variable to represent any type in Python. This is used as placeholder for any concept in the ontologies. """
 
-# TODO delete below
-# def unpack_field_info(field_info: FieldInfo) -> T:
-#     return get_args(field_info.annotation)[0] if type(field_info.annotation) == _UnionGenericAlias else field_info.annotation
-
 
 def _check_valid_url(url: str) -> str:
     if url.startswith('http://') or url.startswith('https://'):
@@ -773,18 +769,6 @@ def irirefs(**iri_mappings):
             # the actual domain and range classes will be loaded when exporting to OWL
             prop_class.add_to_rdfs_domain_range_pairs(rdfs_domain=clz.rdf_type, range_key=field_name)
 
-            # TODO move below to when exporting to OWL
-            # # reveal the cardinality of the field
-            # resolved_types, min_card, max_card = unpack_field_info(field_name, clz.model_fields[field_name])
-
-            # # register the domain-range mapping with cardinality
-            # prop_class.add_cardinality(Cardinality(
-            #     domain=clz.rdf_type,
-            #     range=iris_from_types(resolved_types),
-            #     min_cardinality=min_card,
-            #     max_cardinality=max_card if max_card != math.inf else None
-            # ))
-
         return clz
     return decorator
 
@@ -868,28 +852,6 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
         return create_model(property_name, __base__=cls, **{
             'rdfs_isDefinedBy': (ClassVar[Type[BaseOntology]], ontology),
         })
-
-    # TODO delete below
-    # @classmethod
-    # def _is_inherited(cls, prop: Any) -> bool:
-    #     """
-    #     This method is used to check whether a property is a subclass of the GraphBaseProperty class.
-    #     > Note this method is used to replace issubclass() as pydantic has its own special logic
-    #     most likely relates to how the abstract class is handled, e.g. issubclass(list[str], GraphBaseProperty)
-    #     throws `TypeError: issubclass() arg 1 must be a class`
-
-    #     > For more details, see [this discussion](https://github.com/pydantic/pydantic/discussions/5970)
-
-    #     Args:
-    #         prop (Any): The property to be checked
-
-    #     Returns:
-    #         bool: Whether the property is a subclass
-    #     """
-    #     try:
-    #         return issubclass(prop, cls)
-    #     except TypeError:
-    #         return False
 
     @classmethod
     def _add_to_graph(cls, g: Graph, s: str, o: Any) -> Graph:
@@ -1016,66 +978,6 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
         if not isinstance(value, set) and not isinstance(value, list):
             value = [value]
         return value
-
-    # @classmethod
-    # def __get_pydantic_core_schema__(
-    #     cls, source_type: Any, handler: GetCoreSchemaHandler
-    # ) -> CoreSchema:
-    #     """
-    #     This method is used to generate the Pydantic core schema for the property.
-    #     It will allow the nested GraphBaseModel to validate the object/datatype properties.
-    #     The design of this class is inspired by the following links:
-
-    #     - https://github.com/pydantic/pydantic/issues/8575
-    #     - https://github.com/pydantic/pydantic/issues/496
-    #     - https://gist.github.com/geospackle/8f317fc19469b1e216edee3cc0f1c898?permalink_comment_id=4946720#gistcomment-4946720
-    #     - https://docs.pydantic.dev/latest/concepts/types/#handling-custom-generic-classes
-
-    #     Args:
-    #         source_type (Any): A wrapper around the `Generic[T]` so that one can call `typing.get_args`
-    #             (or `typing_extensions.get_args`) to extract the generic parameters
-    #         handler (GetCoreSchemaHandler): The handler that one can call with a type to either
-    #             call the next metadata in `Annotated` or call into Pydantic's internal schema generation
-
-    #     Raises:
-    #         ValueError: The error message when the field of object/datatype property is not set correctly,
-    #             i.e. missing range in the class definition, the correct example is:
-    #             - myObjectProperty: MyObjectProperty[MyClass]
-    #             - myDatatypeProperty: MyDatatypeProperty[str]
-
-    #     Returns:
-    #         CoreSchema: The Pydantic core schema for the property validation at instantiation
-    #     """
-    #     try:
-    #         print(source_type)
-    #         tp = get_args(source_type)[0]
-    #     except Exception as e:
-    #         raise ValueError(f"""Error: {e}. Type used as the field for object/data property: {source_type}.
-    #             Did you forget to include the range in the class definition?
-    #             E.g. `{source_type.__name__.lower()}: {source_type.__name__}[str]` for data property.
-    #             or `{source_type.__name__.lower()}: {source_type.__name__}[MyClass]` for object property.""")
-    #     if issubclass(tp, GraphBaseModel):
-    #         # the set can contain either actual objects of GraphBaseModel or string IRIs
-    #         tp_schema = core_schema.union_schema(choices=[handler.generate_schema(tp), core_schema.str_schema()])
-    #     else:
-    #         # the means datatype properties, therefore the set can only contain the data type
-    #         tp_schema = handler.generate_schema(tp)
-
-    #     return core_schema.chain_schema(
-    #         [
-    #             core_schema.with_info_before_validator_function(
-    #                 cls._validate_before,
-    #                 core_schema.set_schema(
-    #                     items_schema=tp_schema,
-    #                     # add validation for cardinality
-    #                     min_length=cls.owl_minQualifiedCardinality,
-    #                     max_length=cls.owl_maxQualifiedCardinality,
-    #                 ),
-    #                 field_name=handler.field_name,
-    #             ),
-    #         ]
-    #     )
-
 
 
 class GraphModelMetaclass(type(BaseModel)):
@@ -1507,7 +1409,6 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             # here object_properties_dict is a fetch of the remote KG
             object_properties_dict = {}
             for op_iri, op_dct in ops.items():
-                # _op_field = None # TODO delete this line before push to GH
                 # TODO NOTE optimise below, it's very ugly now...
                 if op_iri in props:
                     c_tp: GraphBaseModel = unpack_field_info(op_dct['type'], target_clz.model_fields[op_dct['field']])[0]
@@ -2011,8 +1912,6 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         traversed_iris.add(self.instance_iri)
         for f, prop_iri in self.__class__.__irirefs__.items():
             field_info = self.__class__.model_fields[f]
-            # tp, _, _ = unpack_field_info(f, field_info)
-            # if GraphBaseProperty._is_inherited(tp): # TODO delete this line
             prop = KnowledgeGraph.property_lookup[prop_iri]
             # # TODO optimise the below codes
             # behaviour of recursive_depth: 0 means no recursion, -1 means infinite recursion, n means n-level recursion
@@ -2087,7 +1986,6 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             g = Graph()
         g.add((URIRef(self.instance_iri), RDF.type, URIRef(self.rdf_type)))
         for f, prop_iri in self.__class__.__irirefs__.items():
-            # field_info = self.__class__.model_fields[f] # TODO delete this line
             prop = KnowledgeGraph.property_lookup.get(prop_iri)
             if issubclass(prop, ObjectProperty):
                 prop_field = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
@@ -2250,8 +2148,6 @@ class ObjectProperty(GraphBaseProperty):
         cls,
         class_name: str,
         ontology: Type[BaseOntology],
-        min_cardinality: Optional[int] = 0,
-        max_cardinality: Optional[int] = None,
     ) -> Type[ObjectProperty]:
         """
         This method is used to create a new property class from the calling property class.
@@ -2260,8 +2156,6 @@ class ObjectProperty(GraphBaseProperty):
         Args:
             class_name (str): The name of the new property class
             ontology (Type[BaseOntology]): The ontology that defines the property
-            min_cardinality (Optional[int], optional): The minimum qualified cardinality of the property (defaults to 0)
-            max_cardinality (Optional[int], optional): The maximum qualified cardinality of the property (defaults to None meaning infinite)
 
         Returns:
             Type[ObjectProperty]: The new property class
@@ -2393,8 +2287,6 @@ class DatatypeProperty(GraphBaseProperty):
         cls,
         class_name: str,
         ontology: Type[BaseOntology],
-        min_cardinality: Optional[int] = 0,
-        max_cardinality: Optional[int] = None,
     ) -> Type[DatatypeProperty]:
         """
         This method is used to create a new property class from the calling property class.
@@ -2403,8 +2295,6 @@ class DatatypeProperty(GraphBaseProperty):
         Args:
             class_name (str): The name of the new property class
             ontology (Type[BaseOntology]): The ontology that defines the property
-            min_cardinality (Optional[int], optional): The minimum qualified cardinality of the property (defaults to 0)
-            max_cardinality (Optional[int], optional): The maximum qualified cardinality of the property (defaults to None meaning infinite)
 
         Returns:
             Type[DatatypeProperty]: The new property class
