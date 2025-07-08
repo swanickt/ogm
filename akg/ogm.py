@@ -682,6 +682,26 @@ class BaseOntology(BaseModel):
         # serialize
         g.serialize(destination=file_path, format=format)
 
+    @classmethod
+    def create_object_property(cls, property_name: str) -> Type[ObjectProperty]:
+        """
+        This method is used to create a new ObjectProperty class that is registered to the ontology.
+
+        Returns:
+            Type[ObjectProperty]: The newly created ObjectProperty class
+        """
+        return ObjectProperty.create_from_base(class_name=property_name, ontology=cls)
+
+    @classmethod
+    def create_datatype_property(cls, property_name: str) -> Type[DatatypeProperty]:
+        """
+        This method is used to create a new DatatypeProperty class that is registered to the ontology.
+
+        Returns:
+            Type[DatatypeProperty]: The newly created DatatypeProperty class
+        """
+        return DatatypeProperty.create_from_base(class_name=property_name, ontology=cls)
+
 
 class Owl(BaseOntology):
     # This is to enable TransitiveProperty so that it can be registered
