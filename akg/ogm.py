@@ -748,7 +748,7 @@ def irirefs(**iri_mappings):
 
         # also collect all its parent classes' iri mappings
         idx = clz.__mro__.index(GraphBaseModel)
-        for i in range(idx):
+        for i in range(1, idx):
             clz.__irirefs__.update(copy.deepcopy(clz.__mro__[i].__irirefs__) if hasattr(clz.__mro__[i], '__irirefs__') and clz.__mro__[i].__irirefs__ is not None else {})
 
         # process each field
