@@ -127,15 +127,6 @@ def _castPythonToXSD(python_clz):
             return dType
 
 
-def iris_from_types(tps: Any):
-    if type(tps) in (_UnionGenericAlias, types.UnionType):
-        return (iris_from_types(t) for t in get_args(tps))
-    elif issubclass(tps, GraphBaseModel):
-        return tps.rdf_type
-    else:
-        return _castPythonToXSD(tps)
-
-
 def unpack_field_info(field_name: str, field_info: FieldInfo):
     # TODO handle:
     # [] default values
@@ -301,9 +292,9 @@ class KnowledgeGraph(BaseModel):
     """
     # NOTE the ClassVar is initialised as None and assigned as empty dict when it is first used
     # this is to avoid the problem of mutable default arguments which is then shared across all subclasses
-    ontology_lookup: ClassVar[Dict[str, BaseOntology]] = None
-    class_lookup: ClassVar[Dict[str, GraphBaseModel]] = None
-    property_lookup: ClassVar[Dict[str, GraphBaseProperty]] = None
+    ontology_lookup: ClassVar[Dict[str, Type[BaseOntology]]] = None
+    class_lookup: ClassVar[Dict[str, Type[GraphBaseModel]]] = None
+    property_lookup: ClassVar[Dict[str, Type[GraphBaseProperty]]] = None
     iri_loading_in_progress: ClassVar[Dict[str, GraphBaseModel]] = None
 
     @classmethod
@@ -698,6 +689,72 @@ class BaseOntology(BaseModel):
         """
         return DatatypeProperty.create_from_base(class_name=property_name, ontology=cls)
 
+    @classmethod
+    def irirefs(cls, **iri_mappings):
+        """
+        Decorator to map fields to their corresponding property classes (IRIs).
+
+        Args:
+            **iri_mappings: Mapping of field names to their property classes (IRIs)
+
+        Example:
+            ```python
+            class MyObjectProperty(ObjectProperty):
+                rdfs_isDefinedBy = MyOntology
+
+            class MyDatatypeProperty(DatatypeProperty):
+                rdfs_isDefinedBy = MyOntology
+
+            @irirefs(
+                my_field=MyObjectProperty,
+                my_data=MyDatatypeProperty
+            )
+            class MyClass(GraphBaseModel):
+                my_field: MyOtherClass
+                my_data: str
+                my_pydantic_field: int # this field will be ignored when exporting to OWL
+            ```
+        """
+        def decorator(model_clz: Type[GraphBaseModel]):
+            # ensure the class is a subclass of GraphBaseModel
+            if not issubclass(model_clz, GraphBaseModel):
+                raise TypeError(f"Class {model_clz.__qualname__} {type(model_clz)} is not a subclass of GraphBaseModel. irirefs decorator can only be used on GraphBaseModel subclasses.")
+
+            # set the rdfs_isDefinedBy to the ontology class if not already set
+            # the assumption is that both decorator and the model_clz can register the class to the ontology
+            # but the model_clz itself takes precedence
+            if not hasattr(model_clz, 'rdfs_isDefinedBy') or model_clz.rdfs_isDefinedBy is None:
+                model_clz.rdfs_isDefinedBy = cls
+                # set the rdf_type
+                model_clz.rdf_type = _construct_rdf_type(cls.namespace_iri, model_clz.__name__)
+                # register the class to the ontology
+                cls._register_class(model_clz)
+
+            # initialise iri mappings in class
+            if model_clz.__irirefs__ is None:
+                model_clz.__irirefs__ = {}
+
+            # process each field
+            for field_name, prop_class in iri_mappings.items():
+                # if the mapping is not a subclass of GraphBaseProperty, raise an error
+                if not issubclass(prop_class, GraphBaseProperty):
+                    raise TypeError(f"Property class {prop_class.__qualname__} <{type(prop_class)}> is not a subclass of GraphBaseProperty.")
+
+                # if the field is not defined in the model_fields, raise an error
+                if field_name not in model_clz.model_fields:
+                    raise ValueError(f"Field '{field_name}' is not defined in model_fields of {model_clz.__qualname__}, existing fields are: {list(model_clz.model_fields.keys())}.")
+
+                # store the mapping iri to clz for later adding cardinality
+                model_clz.__irirefs__[field_name] = prop_class.predicate_iri
+
+                # register the domain and range pair to the property class
+                # here we are only storing {iri: field_name} in the domain-range mapping
+                # the actual domain and range classes will be loaded when exporting to OWL
+                prop_class.add_to_rdfs_domain_range_pairs(rdfs_domain=model_clz.rdf_type, range_key=field_name)
+
+            return model_clz
+        return decorator
+
 
 class Owl(BaseOntology):
     # This is to enable TransitiveProperty so that it can be registered
@@ -710,67 +767,6 @@ class Cardinality(BaseModel):
     range: Union[str, tuple[str, ...]]
     min_cardinality: int = 0
     max_cardinality: Optional[int] = None
-
-
-def irirefs(**iri_mappings):
-    """
-    Decorator to map fields to their corresponding property classes (IRIs).
-    
-    Args:
-        **iri_mappings: Mapping of field names to their property classes (IRIs)
-        
-    Example:
-        ```python
-        class MyObjectProperty(ObjectProperty):
-            rdfs_isDefinedBy = MyOntology
-
-        class MyDatatypeProperty(DatatypeProperty):
-            rdfs_isDefinedBy = MyOntology
-
-        @irirefs(
-            my_field=MyObjectProperty,
-            my_data=MyDatatypeProperty
-        )
-        class MyClass(GraphBaseModel):
-            my_field: MyOtherClass
-            my_data: str
-            my_pydantic_field: int # this field will be ignored when exporting to OWL
-        ```
-    """
-    def decorator(clz: Type[GraphBaseModel]):
-        # ensure the class is a subclass of GraphBaseModel
-        if not issubclass(clz, GraphBaseModel):
-            raise TypeError(f"Class {clz.__qualname__} {type(clz)} is not a subclass of GraphBaseModel. irirefs decorator can only be used on GraphBaseModel subclasses.")
-
-        # initialise iri mappings in class
-        if clz.__irirefs__ is None:
-            clz.__irirefs__ = {}
-
-        # also collect all its parent classes' iri mappings
-        idx = clz.__mro__.index(GraphBaseModel)
-        for i in range(1, idx):
-            clz.__irirefs__.update(copy.deepcopy(clz.__mro__[i].__irirefs__) if hasattr(clz.__mro__[i], '__irirefs__') and clz.__mro__[i].__irirefs__ is not None else {})
-
-        # process each field
-        for field_name, prop_class in iri_mappings.items():
-            # if the mapping is not a subclass of GraphBaseProperty, raise an error
-            if not issubclass(prop_class, GraphBaseProperty):
-                raise TypeError(f"Property class {prop_class.__qualname__} <{type(prop_class)}> is not a subclass of GraphBaseProperty.")
-
-            # if the field is not defined in the model_fields, raise an error
-            if field_name not in clz.model_fields:
-                raise ValueError(f"Field '{field_name}' is not defined in model_fields of {clz.__qualname__}, existing fields are: {list(clz.model_fields.keys())}.")
-
-            # store the mapping iri to clz for later adding cardinality
-            clz.__irirefs__[field_name] = prop_class.predicate_iri
-
-            # register the domain and range pair to the property class
-            # here we are only storing {iri: field_name} in the domain-range mapping
-            # the actual domain and range classes will be loaded when exporting to OWL
-            prop_class.add_to_rdfs_domain_range_pairs(rdfs_domain=clz.rdf_type, range_key=field_name)
-
-        return clz
-    return decorator
 
 
 class RelationshipMetaclass(type(BaseModel)):
@@ -1104,21 +1100,19 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         It checks whether the `rdfs_isDefinedBy` is set for the subclass.
         It sets the `rdf_type` of the subclass based on the `rdfs_isDefinedBy`.
         It registers the subclass to the ontology.
+        See https://github.com/pydantic/pydantic/blob/dac3c437870a056839c0a485ae3112c76d5e4a7f/pydantic/main.py#L818
 
         Raises:
             AttributeError: The `rdfs_isDefinedBy` is not set for the subclass
         """
-        # ensure that the cls already has field rdfs_isDefinedBy
-        if cls.rdfs_isDefinedBy is None:
-            raise AttributeError(f"Did you forget to specify `rdfs_isDefinedBy` for your class {cls}?")
+        # if the field rdfs_isDefinedBy is defined in the class already, do the registration here
+        if cls.rdfs_isDefinedBy is not None:
+            # set the rdf_type
+            cls.rdf_type = _construct_rdf_type(cls.rdfs_isDefinedBy.namespace_iri, cls.__name__)
+            # register the class to the ontology
+            cls.rdfs_isDefinedBy._register_class(cls)
 
-        # set the rdf_type
-        cls.rdf_type = _construct_rdf_type(cls.rdfs_isDefinedBy.namespace_iri, cls.__name__)
-
-        # register the class to the ontology
-        cls.rdfs_isDefinedBy._register_class(cls)
-
-        # clear irirefs so that it does not inherit from the parent class
+        # clear irirefs so that it does not directly inherit from the parent class (in the sense that it is not a shallow copy)
         idx = cls.__mro__.index(GraphBaseModel)
         __irirefs__ = {}
         for i in range(1, idx):
@@ -2058,26 +2052,6 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         return o
 
 
-# Example usage:
-"""
-class MyObjectProperty(ObjectProperty):
-    rdfs_isDefinedBy = MyOntology
-    rdfs_comment = {'A property connecting to another class'}
-
-class MyDatatypeProperty(DatatypeProperty):
-    rdfs_isDefinedBy = MyOntology
-    rdfs_comment = {'A property with string values'}
-
-@irirefs(
-    other_class=MyObjectProperty,
-    string_value=MyDatatypeProperty
-)
-class MyClass(GraphBaseModel):
-    other_class: OtherClass
-    string_value: str
-"""
-
-
 class ObjectProperty(GraphBaseProperty):
     """
     Base class for object properties. It inherits the BaseProperty class.
@@ -2085,8 +2059,6 @@ class ObjectProperty(GraphBaseProperty):
     Attributes:
         rdfs_isDefinedBy: The ontology that defines the property
         predicate_iri: The predicate IRI of the property
-        owl_minQualifiedCardinality: The minimum qualified cardinality of the property (default is 0)
-        owl_maxQualifiedCardinality: The maximum qualified cardinality of the property (default is None, meaning infinite)
     """
 
     @classmethod
@@ -2171,8 +2143,6 @@ class TransitiveProperty(ObjectProperty):
     Attributes:
         rdfs_isDefinedBy: The ontology that defines the property
         predicate_iri: The predicate IRI of the property
-        owl_minQualifiedCardinality: The minimum qualified cardinality of the property (default is 0)
-        owl_maxQualifiedCardinality: The maximum qualified cardinality of the property (default is None, meaning infinite)
     """
     rdfs_isDefinedBy = Owl
 
@@ -2218,8 +2188,6 @@ class DatatypeProperty(GraphBaseProperty):
     Attributes:
         rdfs_isDefinedBy: The ontology that defines the property
         predicate_iri: The predicate IRI of the property
-        owl_minQualifiedCardinality: The minimum qualified cardinality of the property (default is 0)
-        owl_maxQualifiedCardinality: The maximum qualified cardinality of the property (default is None, meaning infinite)
     """
 
     @classmethod
