@@ -680,6 +680,16 @@ class BaseOntology(BaseModel):
         return ObjectProperty.create_from_base(class_name=property_name, ontology=cls)
 
     @classmethod
+    def create_transitive_property(cls, property_name: str) -> Type[TransitiveProperty]:
+        """
+        This method is used to create a new TransitiveProperty class that is registered to the ontology.
+
+        Returns:
+            Type[TransitiveProperty]: The newly created TransitiveProperty class
+        """
+        return TransitiveProperty.create_from_base(class_name=property_name, ontology=cls)
+
+    @classmethod
     def create_datatype_property(cls, property_name: str) -> Type[DatatypeProperty]:
         """
         This method is used to create a new DatatypeProperty class that is registered to the ontology.
@@ -2062,6 +2072,7 @@ class ObjectProperty(GraphBaseProperty):
         rdfs_isDefinedBy: The ontology that defines the property
         predicate_iri: The predicate IRI of the property
     """
+    predicate_iri: ClassVar[str] = 'http://www.w3.org/2002/07/owl#ObjectProperty'
 
     @classmethod
     def __init_subclass__(cls, **kwargs):
@@ -2079,8 +2090,7 @@ class ObjectProperty(GraphBaseProperty):
 
         # set the predicate_iri
         cls.predicate_iri = _construct_rdf_type(
-            cls.rdfs_isDefinedBy.namespace_iri,
-            cls.__name__[:1].lower() + cls.__name__[1:]
+            cls.rdfs_isDefinedBy.namespace_iri, cls.__name__
         )
 
         # register the class to the ontology
@@ -2147,6 +2157,7 @@ class TransitiveProperty(ObjectProperty):
         predicate_iri: The predicate IRI of the property
     """
     rdfs_isDefinedBy = Owl
+    predicate_iri: ClassVar[str] = 'http://www.w3.org/2002/07/owl#TransitiveProperty'
 
     @classmethod
     def obtain_transitive_objects(cls, instance: Union[GraphBaseModel, str]) -> Set:
@@ -2191,6 +2202,7 @@ class DatatypeProperty(GraphBaseProperty):
         rdfs_isDefinedBy: The ontology that defines the property
         predicate_iri: The predicate IRI of the property
     """
+    predicate_iri: ClassVar[str] = 'http://www.w3.org/2002/07/owl#DatatypeProperty'
 
     @classmethod
     def __init_subclass__(cls, **kwargs):
