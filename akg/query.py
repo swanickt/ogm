@@ -25,7 +25,7 @@
 
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Set, Union
-# from SPARQLWrapper import SPARQLWrapper, JSON
+from SPARQLWrapper import SPARQLWrapper, JSON
 from rdflib import Graph, Literal
 
 

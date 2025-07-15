@@ -1634,12 +1634,14 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             tp, min_car, max_car = unpack_field_info(prop_dct['field'], cls.model_fields[prop_dct['field']])
             if any([bool(min_car), max_car not in (None, math.inf, float('inf'))]):
                 restriction = BNode()
+                flag_qualified_cardinality = False
                 if bool(min_car):
                     if min_car == max_car:
                         g.add((restriction, OWL.qualifiedCardinality, Literal(min_car, datatype=XSD.nonNegativeInteger)))
+                        flag_qualified_cardinality = True
                     else:
                         g.add((restriction, OWL.minQualifiedCardinality, Literal(min_car, datatype=XSD.nonNegativeInteger)))
-                if bool(max_car):
+                if bool(max_car) and not flag_qualified_cardinality:
                     g.add((restriction, OWL.maxQualifiedCardinality, Literal(max_car, datatype=XSD.nonNegativeInteger)))
                 g.add((restriction, RDF.type, OWL.Restriction))
                 if issubclass(prop, ObjectProperty):
