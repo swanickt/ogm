@@ -1651,7 +1651,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                         flag_qualified_cardinality = True
                     else:
                         g.add((restriction, OWL.minQualifiedCardinality, Literal(min_car, datatype=XSD.nonNegativeInteger)))
-                if bool(max_car) and not flag_qualified_cardinality:
+                if bool(max_car) and max_car not in (math.inf, float('inf')) and not flag_qualified_cardinality:
                     g.add((restriction, OWL.maxQualifiedCardinality, Literal(max_car, datatype=XSD.nonNegativeInteger)))
                 g.add((restriction, RDF.type, OWL.Restriction))
                 if issubclass(prop, ObjectProperty):
