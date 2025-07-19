@@ -1,0 +1,278 @@
+@prefix ex: <http://example.org/test#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+
+ex:Resource a owl:Class .
+
+ex:Person a owl:Class .
+
+ex:propString a owl:DatatypeProperty .
+ex:propNorm  a owl:DatatypeProperty .
+ex:propToken a owl:DatatypeProperty .
+ex:propLangEn  a owl:DatatypeProperty .
+ex:propLangFr  a owl:DatatypeProperty .
+ex:propURI   a owl:DatatypeProperty .
+
+# booleans
+ex:propBoolTrue          a owl:DatatypeProperty .
+ex:propBoolFalse       a owl:DatatypeProperty .
+
+# decimals & floats
+ex:propDecimal         a owl:DatatypeProperty .
+ex:propFloat        a owl:DatatypeProperty .
+ex:propDouble     a owl:DatatypeProperty .
+
+# integers (and subtypes)
+ex:propInteger   a owl:DatatypeProperty .
+ex:propInt       a owl:DatatypeProperty .
+ex:propLong    a owl:DatatypeProperty .
+ex:propShort  a owl:DatatypeProperty .
+ex:propByte     a owl:DatatypeProperty .
+
+ex:propUnsignedLong   a owl:DatatypeProperty .
+ex:propUnsignedInt    a owl:DatatypeProperty .
+ex:propUnsignedShort a owl:DatatypeProperty .
+ex:propUnsignedByte    a owl:DatatypeProperty .
+
+ex:propPositiveInteger  a owl:DatatypeProperty .
+ex:propNonNegativeInteger  a owl:DatatypeProperty .
+ex:propNegativeInteger  a owl:DatatypeProperty .
+ex:propNonPositiveInteger  a owl:DatatypeProperty .
+
+# date, time, dateTime
+ex:propDateTime  a owl:DatatypeProperty .
+ex:propDate   a owl:DatatypeProperty .
+ex:propTime    a owl:DatatypeProperty .
+
+# base64Binary
+ex:propBase64    a owl:DatatypeProperty .
+
+# RDF-specific literal types
+ex:propXMLLiteral   a owl:DatatypeProperty .
+ex:propHTMLFragment   a owl:DatatypeProperty .
+
+
+# A single subject with many properties of different datatypes
+
+ex:Resource1
+    a ex:Resource ;
+    # plain & language-tagged strings
+    ex:propString              "Hello, world!"^^xsd:string ;
+    ex:propNorm                "  trimmed  "^^xsd:normalizedString ;
+    ex:propToken               "token_value"^^xsd:token ;
+    ex:propLangEn              "colour"@en ;
+    ex:propLangFr              "couleur"@fr ;
+    ex:propURI                 "http://example.org/foobar"^^xsd:anyURI ;
+
+    # booleans
+    ex:propBoolTrue            "true"^^xsd:boolean ;
+    ex:propBoolFalse           "0"^^xsd:boolean ;
+
+    # decimals & floats
+    ex:propDecimal             "3.1415926535"^^xsd:decimal ;
+    ex:propFloat               "2.71828"^^xsd:float ;
+    ex:propDouble              "1.2345678901234567"^^xsd:double ;
+
+    # integers (and subtypes)
+    ex:propInteger             "42"^^xsd:integer ;
+    ex:propInt                 "-7"^^xsd:int ;
+    ex:propLong                "9000000000000000000"^^xsd:long ;
+    ex:propShort               "123"^^xsd:short ;
+    ex:propByte                "127"^^xsd:byte ;
+
+    ex:propUnsignedLong        "9000000000000000000"^^xsd:unsignedLong ;
+    ex:propUnsignedInt         "4294967295"^^xsd:unsignedInt ;
+    ex:propUnsignedShort       "65535"^^xsd:unsignedShort ;
+    ex:propUnsignedByte        "255"^^xsd:unsignedByte ;
+
+    ex:propPositiveInteger     "5"^^xsd:positiveInteger ;
+    ex:propNonNegativeInteger  "0"^^xsd:nonNegativeInteger ;
+    ex:propNegativeInteger     "-5"^^xsd:negativeInteger ;
+    ex:propNonPositiveInteger  "0"^^xsd:nonPositiveInteger ;
+
+    # date, time, dateTime
+    ex:propDateTime            "2025-06-16T19:20:30"^^xsd:dateTime ;
+    ex:propDate                "2025-06-16"^^xsd:date ;
+    ex:propTime                "19:20:30"^^xsd:time ;
+
+    # base64Binary
+    ex:propBase64              "SGVsbG8gd29ybGQ="^^xsd:base64Binary ;
+
+    # RDF-specific literal types
+    ex:propXMLLiteral          "<note><to>User</to><from>Bot</from></note>"^^rdf:XMLLiteral ;
+    ex:propHTMLFragment        "<p>Hello <b>world</b>!</p>"^^rdf:HTML .
+
+# You can also include a datatype restriction via owl:DatatypeProperty
+ex:hasAge a owl:DatatypeProperty ;
+    rdfs:domain ex:Person ;
+    rdfs:range [
+        a rdfs:Datatype, owl:Restriction ;
+        owl:onDatatype xsd:integer ;
+        owl:withRestrictions (
+            [ xsd:minInclusive  "0"^^xsd:integer ]
+            [ xsd:maxInclusive  "150"^^xsd:integer ]
+        )
+    ] .
+
+# And an object property to complete the picture
+ex:hasFriend a owl:ObjectProperty ;
+    rdfs:domain ex:Person ;
+    rdfs:range ex:Person .
+
+# A couple of sample individuals
+ex:Alice a ex:Person ;
+    ex:hasAge "30"^^xsd:integer ;
+    ex:propBoolTrue "false"^^xsd:boolean ;
+    ex:propString "Alice in Wonderland"@en .
+
+ex:Bob a ex:Person ;
+    ex:hasFriend ex:Alice ;
+    ex:hasAge "28"^^xsd:integer .
+
+ex:Adult a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:age ;
+        owl:someValuesFrom [
+            a rdfs:Datatype ;
+            owl:onDatatype xsd:integer ;
+            owl:withRestrictions (
+                [ xsd:minInclusive "18"^^xsd:integer ]
+            )
+        ]
+    ] .
+
+ex:ValidEmail a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:email ;
+        owl:allValuesFrom [
+            a rdfs:Datatype ;
+            owl:onDatatype xsd:string ;
+            owl:withRestrictions (
+                [ xsd:pattern "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$" ]
+            )
+        ]
+    ] .
+
+ex:age a owl:DatatypeProperty ;
+    rdfs:range xsd:integer .
+
+ex:email a owl:DatatypeProperty ;
+    rdfs:range xsd:string .
+
+################################################################################
+# 1) Class enumeration: Color ∈ {Red, Green, Blue}
+################################################################################
+
+ex:BaseColor a owl:Class .
+
+ex:Red a ex:BaseColor ; rdfs:label "Red"@en .
+ex:Green a ex:BaseColor ; rdfs:label "Green"@en .
+ex:Blue a ex:BaseColor ; rdfs:label "Blue"@en .
+
+ex:Color
+    a owl:Class ;
+    owl:oneOf ( ex:Red ex:Green ex:Blue ) ;
+    rdfs:label "Color"@en .
+
+################################################################################
+# 2) Datatype restriction with literal enumeration (blank node)
+#
+#    ex:hasPriority ∈ {1,2,3}
+################################################################################
+
+ex:hasPriority
+    a owl:DatatypeProperty ;
+    rdfs:domain ex:Task ;
+    rdfs:range [
+        a rdfs:Datatype, owl:Restriction ;
+        owl:onDatatype xsd:integer ;
+        owl:oneOf (
+            "1"^^xsd:integer
+            "2"^^xsd:integer
+            "3"^^xsd:integer
+        )
+    ] ;
+    rdfs:label "hasPriority"@en .
+
+################################################################################
+# 3) Named DataRange enumeration
+#
+#    ex:StatusDR = oneOf("new","in-progress","closed")
+################################################################################
+
+ex:StatusDR
+    a rdfs:Datatype, owl:DataRange ;
+    owl:oneOf (
+        "new"^^xsd:string
+        "in-progress"^^xsd:string
+        "closed"^^xsd:string
+    ) ;
+    rdfs:label "Status DataRange"@en .
+
+ex:Task a owl:Class .
+
+ex:hasStatus_2
+    a owl:DatatypeProperty ;
+    rdfs:domain ex:Task ;
+    rdfs:range ex:StatusDR ;
+    rdfs:label "hasStatus2"@en .
+
+ex:hasStatus_3
+    a owl:DatatypeProperty ;
+    rdfs:domain ex:Task ;
+    rdfs:range ex:OtherStatusDR ;
+    rdfs:label "hasStatus3"@en .
+
+ex:hasStatus
+    a owl:DatatypeProperty ;
+    rdfs:domain ex:Task ;
+    rdfs:range ex:NumericOrStringDR ;
+    rdfs:label "hasStatus"@en .
+
+################################################################################
+# 4) Mixed facet + enumeration on one restriction
+#
+#    ex:Rating ∈ {1,2,3}  AND  minExclusive 0, maxExclusive 5
+################################################################################
+
+ex:hasRating
+    a owl:DatatypeProperty ;
+    rdfs:domain ex:Review ;
+    rdfs:range [
+        a rdfs:Datatype, owl:Restriction ;
+        owl:onDatatype xsd:integer ;
+        # enumeration
+        owl:oneOf (
+            "1"^^xsd:integer
+            "2"^^xsd:integer
+            "3"^^xsd:integer
+        ) ;
+        # extra facets
+        owl:withRestrictions (
+            [ xsd:minExclusive "0"^^xsd:integer ]
+            [ xsd:maxExclusive "5"^^xsd:integer ]
+        )
+    ] ;
+    rdfs:label "hasRating"@en .
+
+
+################################################################################
+# 1) Named DataRange UNION
+################################################################################
+ex:NumericOrStringDR
+  a rdfs:Datatype ;
+  owl:unionOf ( xsd:integer xsd:string ) ;
+  rdfs:label "Integer or String"@en .
+
+
+################################################################################
+# 3) Enumeration declared only as rdfs:Datatype (no owl:DataRange)
+################################################################################
+ex:OtherStatusDR
+  a rdfs:Datatype ;
+  owl:oneOf ( "low" "medium" "high" ) ;
+  rdfs:label "Other Status"@en .
