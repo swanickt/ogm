@@ -586,7 +586,17 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
         # This shouldn't happen if parsing was done correctly, but just in case
         return ""
 
-    # Handle owl:oneOf literal enumeration first
+    all_values_from_type = []
+    for r in restrictions:
+        if r.all_values_from:
+            # Handle both single types and lists (unions)
+            if isinstance(r.all_values_from, list):
+                all_values_from_type = r.all_values_from
+            else:
+                all_values_from_type = [r.all_values_from]
+            break  # Use the first allValuesFrom found
+
+    # Handle owl:oneOf literal enumeration
     lit_enum = None
     for r in restrictions:
         dr = getattr(r, "datatype_restriction", None)
@@ -609,42 +619,7 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
         inner_type = f"Literal[{', '.join(repr(v) for v in lit_enum)}]"
 
     else:
-        # Detect unionOf facet on any restriction
-        union_vals = None
-        for r in restrictions:
-            dr = getattr(r, "datatype_restriction", None)
-            if dr:
-                for facet in dr.facets:
-                    if facet.facet == "unionOf" and isinstance(facet.value, list):
-                        union_vals = facet.value
-                        break
-            if union_vals:
-                break
-
-        # named DataRange level
-        if union_vals is None:
-            for rt in prop_info.ranges:
-                dr = rt.datatype_restriction
-                if dr:
-                    for f in dr.facets:
-                        if f.facet == "unionOf" and isinstance(f.value, list):
-                            union_vals = f.value
-                            break
-                if union_vals:
-                    break
-
-        # Check if there's an allValuesFrom restriction that should override the range
-        all_values_from_type = None
-        for r in restrictions:
-            if r.all_values_from:
-                # Handle both single types and lists (unions)
-                if isinstance(r.all_values_from, list):
-                    all_values_from_type = r.all_values_from
-                else:
-                    all_values_from_type = [r.all_values_from]
-                break  # Use the first allValuesFrom found
-
-        # Build base_types either from allValuesFrom
+        # If we have allValuesFrom, use it to override the range
         if all_values_from_type:
             # allValuesFrom overrides the property's declared range
             base_types = []
@@ -655,35 +630,59 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
                 else:
                     # Assume it's a datatype
                     base_types.append(_map_to_supported_datatypes(type_name))
-
-        # Build base_types either from unionOf or from ranges
-        elif union_vals is not None:
-            base_types = [_map_to_supported_datatypes(v) for v in union_vals]
-
-        # Get base element types
         else:
-            base_types = []
-            for range_type in prop_info.ranges:
-                if range_type.is_datatype:
-                    if range_type.datatype_restriction:
-                        base_types.append(_map_to_supported_datatypes(range_type.datatype_restriction.base))
+            # Detect unionOf facet on any restriction
+            union_vals = None
+            for r in restrictions:
+                dr = getattr(r, "datatype_restriction", None)
+                if dr:
+                    for facet in dr.facets:
+                        if facet.facet == "unionOf" and isinstance(facet.value, list):
+                            union_vals = facet.value
+                            break
+                if union_vals:
+                    break
+
+            # named DataRange level
+            if union_vals is None:
+                for rt in prop_info.ranges:
+                    dr = rt.datatype_restriction
+                    if dr:
+                        for f in dr.facets:
+                            if f.facet == "unionOf" and isinstance(f.value, list):
+                                union_vals = f.value
+                                break
+                    if union_vals:
+                        break
+
+            # Build base_types either from unionOf or from ranges
+            if union_vals is not None:
+                base_types = [_map_to_supported_datatypes(v) for v in union_vals]
+
+            # Get base element types
+            else:
+                base_types = []
+                for range_type in prop_info.ranges:
+                    if range_type.is_datatype:
+                        if range_type.datatype_restriction:
+                            base_types.append(_map_to_supported_datatypes(range_type.datatype_restriction.base))
+                        else:
+                            base_types.append(_map_to_supported_datatypes(range_type.name))
                     else:
-                        base_types.append(_map_to_supported_datatypes(range_type.name))
-                else:
-                    if range_type.name == 'Class':
-                        base_types.append("GraphBaseModel")
+                        if range_type.name == 'Class':
+                            base_types.append("GraphBaseModel")
+                            if "GraphBaseModel" not in ctx.ogm_imports:
+                                ctx.ogm_imports.append("GraphBaseModel")
+                        else:
+                            base_types.append(range_type.name)
+
+                if not base_types or base_types == ["Any"]:
+                    if prop_info.is_datatype_property:
+                        base_types = ["str"]
+                    else:
+                        base_types = ["GraphBaseModel"]
                         if "GraphBaseModel" not in ctx.ogm_imports:
                             ctx.ogm_imports.append("GraphBaseModel")
-                    else:
-                        base_types.append(range_type.name)
-
-            if not base_types or base_types == ["Any"]:
-                if prop_info.is_datatype_property:
-                    base_types = ["str"]
-                else:
-                    base_types = ["GraphBaseModel"]
-                    if "GraphBaseModel" not in ctx.ogm_imports:
-                        ctx.ogm_imports.append("GraphBaseModel")
 
         if len(base_types) == 1:
             inner_type = base_types[0]

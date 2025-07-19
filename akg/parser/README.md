@@ -1,0 +1,421 @@
+# Ontology to OGM Mapper
+
+A comprehensive Python pipeline for converting OWL/RDF ontologies into executable Python classes using the OGM (Ontology Graph Mapper) framework built on Pydantic.
+
+For more details on the OGM, please see akg/ogm.py
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Quick Start](#quick-start)
+- [Architecture](#architecture)
+- [OWL to Python Mapping Samples](#owl-to-python-mapping-samples)
+- [Supported Features](#supported-features)
+- [Unsupported Features](#unsupported-features)
+- [Usage Guide](#usage-guide)
+- [Examples](#examples)
+
+## Overview
+
+This pipeline transforms OWL ontologies and RDF knowledge graphs into Python classes that leverage the OGM framework (a Pydantic-based object-graph mapper). The generated code provides:
+
+- **Type-safe Python classes** for ontology concepts.
+- **Automatic validation** through Pydantic.
+- **Bidirectional synchronization** with RDF triplestores.
+- **Rich metadata preservation** in docstrings and class attributes.
+- **Semantically rich structured reasoning environments** for AI agents built on top of PydanticAI. By using the generated classes as structured output prompts, 
+we can greatly reduce the risk of hallucinations and the ability to automatically validate agentic outputs.
+
+### Key Design Principles
+
+1. **OGM Compatibility First**: We only guarantee support for OWL features that can be meaningfully represented in the OGM framework (see akg/ogm.py).
+2. **Practical Code Generation**: Generated code prioritizes usability and Python idioms over complete OWL compliance.
+3. **Well Defined Input Ontologies**: The pipeline includes many checks for structural consistency (e.g. lack of inheritance cycles among classes). 
+However, for now we assume as a pre-requisite that the inputted ontologies are logically and semantically consistent. We make no guarantees as to the quality of the generated scripts for mal-formed ontologies (e.g., semantic incorrectness of restrictions, non-valid property assertions on individuals, etc.).
+For details relating to the standards expected by RDF/OWL ontologies, please see the following documentation: https://www.w3.org/TR/owl-ref/. 
+
+### Prerequisites
+
+- Python 3.10+  
+- `rdflib`  
+- `pydantic`  
+
+## Quick Start
+
+The main entry point for the pipeline is accessed through the `convert_ontology_to_ogm` function.
+```python
+from akg.parser.ontology_to_ogm import convert_ontology_to_ogm
+
+# Convert an ontology file to Python code
+convert_ontology_to_ogm(
+    input_file="my_ontology.ttl",
+    output_file="my_ontology.py"  # Optional, defaults to input_file.py
+)
+```
+The `convert_ontology_to_ogm` function accepts the following parameters:
+```
+- input_file: Path to input ontology file
+- output_file: Path to output Python file (defaults to input_file.py)
+- rdf_format: RDF format (auto-detected if None)
+- property_style: "explicit" (classes) or "compact" (factory methods)
+    - "explicit" example:
+        class MyObjectProperty(ObjectProperty):
+            rdfs_isDefinedBy = MyOntology
+            rdfs_label_clz = {'uses unit'}
+    - "compact" example:
+        MyObjectProperty = MyOntology.create_object_property('MyObjectProperty')
+        MyObjectProperty.rdfs_label_clz = {'uses unit'}
+- print_process: Whether to print the statements describing the execution of the pipeline
+```
+
+## Architecture
+
+The pipeline consists of four main stages:
+
+### 1. Loading (load_ontology.py)
+- Loads OWL/RDF files into an RDFLib graph.
+- Auto-detects file format by extension.
+- Supports multiple formats: Turtle (.ttl), RDF/XML (.rdf, .owl), N-Triples (.nt), JSON-LD (.jsonld).
+
+### 2. Parsing (parsing_helpers.py)
+- Extracts ontology components into structured metamodel classes (see `metamodels.py`).
+- Handles complex OWL expressions and property restrictions.
+- Flattens blank node expressions into relevant metamodel class definitions and restrictions.
+- Flattens collections and nested expressions (e.g. Unions for property domains) into native Python collection types.
+
+### 3. Post-Processing (metamodel_post_processor.py)
+- Cleans redundant properties and restrictions.
+- Resolves inheritance hierarchies.
+- Detects and reports circular dependencies.
+- Topologically sorts entities (classes and instances) based on their reference dependencies for valid code generation.
+
+### 4. Code Generation (dump_metamodel_to_ogm_classes.py)
+- Generates executable Python code from the data stored in the metamodels.
+- Maps OWL constructs to OGM/Pydantic patterns.
+- Preserves metadata currently unsupported by the OGM in docstrings.
+- Dynamically determines needed imports and script sections (e.g. whether an ontology needs a section for Object Properties).
+
+## OWL to Python Mapping Samples
+In this section we outline some of the most common examples of mappings from OWL constructs to OGM/Python code. The list is not an exhaustive outline of the pipeline's capabilities.
+
+### Classes
+| **OWL Construct**   | **Python/OGM Representation**                 | **Example**                                  |
+|---------------------|-----------------------------------------------|----------------------------------------------|
+| `owl:Class`         | Python class inheriting from `GraphBaseModel` | `class Person(GraphBaseModel):`              |
+| `rdfs:subClassOf`   | Python class inheritance                      | `class Employee(Person):`                    |
+| Class IRI           | Stored in `rdf_type` class variable           | `rdf_type = "http://example.org/Employee"`   |
+| `rdfs:label`        | Class variable `rdfs_label_clz`               | `rdfs_label_clz = {"Person", "Human"}`       |
+| `rdfs:comment`      | Class variable `rdfs_comment_clz`             | `rdfs_comment_clz = {"Represents a person"}` |
+
+### Properties
+| **OWL Construct**                                                              | **Python/OGM Representation**                                 | **Example**                                    |
+|--------------------------------------------------------------------------------|---------------------------------------------------------------|------------------------------------------------|
+| `owl:ObjectProperty`                                                           | Class inheriting from `ObjectProperty` + field annotations    | `class hasChild(ObjectProperty):`              |
+| `owl:DatatypeProperty`                                                         | Class inheriting from `DatatypeProperty` + field annotations  | `class hasAge(DatatypeProperty):`              |
+| `owl:FunctionalProperty` (or implicitly infered from cardinality restrictions) | Single-valued field (no list)                                 | `age: int`                  |
+| Non-functional property                                                        | list field                                                    | `children: list[Person] = []`         |
+| `rdfs:domain`                                                                  | Property appears as field in domain class                     | Field added to `Person` class                  |
+| `rdfs:range`                                                                   | Field type annotation                                         | `hasAge: int`, `hasChild: Person`              |
+| Property IRI                                                                   | Stored in `predicate_iri` class variable                      | `predicate_iri = "http://example.org/hasAge"`  |
+| Linking defined properties to class fields                                     | Linked via `@irirefs` decorator                               | `@MyOntology.irirefs(hasAge=hasAge)`           |
+
+### Cardinality Restrictions
+| **OWL Construct**                                                                         | **Python/OGM Representation**                                  | **Example**                                                  |
+|-------------------------------------------------------------------------------------------|----------------------------------------------------------------|--------------------------------------------------------------|
+| `owl:minCardinality`                                                                      | `Annotated` with `Field(min_length=n)`                         | `Annotated[list[Person], Field(min_length=1)]`               |
+| `owl:maxCardinality`                                                                      | `Annotated` with `Field(max_length=n)`                         | `Annotated[list[Person], Field(max_length=5)]`               |
+| `owl:cardinality`                                                                         | Both min and max length                                        | `Annotated[list[Person], Field(min_length=2, max_length=2)]` |
+| `owl:minQualifiedCardinality`, `owl:maxQualifiedCardinality`, `owl:qualifiedCardinality`  | Same as above with type constraint                             | Applied when `owl:onClass` matches range                     |
+| Required property (min ≥ 1)                                                               | Non-optional field                                             | `name: str` (no `Optional`)                                  |
+
+### Datatype Restrictions
+| **OWL Construct**                           | **Python/OGM Representation**             | **Example**                                        |
+|---------------------------------------------|-------------------------------------------|----------------------------------------------------|
+| `xsd:minInclusive`                          | `Field(ge=value)`                         | `age: Annotated[int, Field(ge=0)]`                 |
+| `xsd:maxInclusive`                          | `Field(le=value)`                         | `age: Annotated[int, Field(le=150)]`               |
+| `xsd:minExclusive`                          | `Field(gt=value)`                         | `temperature: Annotated[float, Field(gt=-273.15)]` |
+| `xsd:maxExclusive`                          | `Field(lt=value)`                         | `probability: Annotated[float, Field(lt=1.0)]`     |
+| `xsd:minLength`                             | `Field(min_length=n)`                     | `name: Annotated[str, Field(min_length=1)]`        |
+| `xsd:maxLength`                             | `Field(max_length=n)`                     | `code: Annotated[str, Field(max_length=10)]`       |
+| `xsd:pattern`                               | `Field(pattern="regex")`                  | `email: Annotated[str, Field(pattern=r".*@.*")]`   |
+
+### Value Restrictions
+| **OWL Construct**                | **Python/OGM Representation**               | **Example**                                          |
+|----------------------------------|---------------------------------------------|------------------------------------------------------|
+| `owl:hasValue`                   | Default value                               | `status: str = "active"`                             |
+| Multiple `owl:hasValue` (lists)  | List with default values                    | `colors: list[str] = ["red", "blue"]`                |
+| `owl:oneOf` (datatypes)          | `Literal` type                              | `size: Literal["S", "M", "L"]`                       |
+| `owl:someValuesFrom`             | Type constraint (documented)                | Preserved in docstring only                          |
+| `owl:allValuesFrom`              | Overrides property range                    | `hasParent: list[Adult] = []`                        |
+
+### Datatypes
+| **XSD/RDF Datatype**                   | **Python Type**           | **Notes**                                         |
+|----------------------------------------|---------------------------|---------------------------------------------------|
+| `xsd:string`                           | `str`                     | Default for unknown types                         |
+| `xsd:integer`                          | `int`                     |                                                   |
+| `xsd:float`, `xsd:double`              | `float`                   |                                                   |
+| `xsd:boolean`                          | `bool`                    |                                                   |
+| `xsd:decimal`                          | `float`                   | Precision loss possible                           |
+| `xsd:date`, `xsd:dateTime`, `xsd:time` | `str`                     | ISO format strings                                |
+| `rdfs:Literal`                         | `str`                     |                                                   |
+| Union types                            | `Union[...]`              | Example: `Union[str, int]`                        |
+
+### Instances (Individuals)
+| **OWL Construct**        | **Python/OGM Representation**               | **Example**                                          |
+|--------------------------|---------------------------------------------|------------------------------------------------------|
+| `rdf:type`               | Class used for instantiation                | `john = Employee(...)`                               |
+| Property assertions      | Constructor arguments                       | `Person(hasAge=30, hasChild=[jane])`                 |
+
+## Supported Features
+
+### Fully Supported
+
+#### Class Hierarchy
+- Simple and multiple inheritance
+- Deep inheritance chains
+- Property inheritance and override
+
+#### Properties
+- Object and datatype properties
+- Functional properties
+- Property hierarchies (`rdfs:subPropertyOf`)
+- Property domains and ranges (including simple unions)
+
+#### Cardinality
+- Min, max, and exact cardinality
+- Qualified cardinality restrictions
+- Implicit Functional property inference
+
+#### Datatypes
+- All common XSD datatypes
+- Datatype restrictions (facets)
+- Literal enumerations
+- Union types for ranges
+
+#### Metadata
+- Labels, comments, and version info
+- Custom annotation properties
+- Dublin Core metadata
+- Ontology-level metadata
+
+#### Individuals
+- Named individuals with property values
+- Instance-to-instance relationships
+
+### Partially Supported
+
+#### Property Characteristics
+- `TransitiveProperty` - Supported with special base class
+- `FunctionalProperty` - Fully supported
+- `InverseFunctionalProperty` - Documented only
+- `SymmetricProperty` - Documented only
+- `AsymmetricProperty` - Documented only
+- `ReflexiveProperty` - Documented only
+- `IrreflexiveProperty` - Documented only
+
+#### Class Expressions
+- Simple intersections (converted to multiple inheritance)
+- Named class unions (for domains/ranges)
+- Other complex expressions preserved in docstrings
+
+#### Restrictions
+- Property restrictions on classes
+- `hasValue` restrictions (as defaults)
+- `allValuesFrom` restrictions override property range
+- `someValuesFrom` (documented in doscstring only)
+
+## Unsupported Features
+
+### Advanced OWL Constructs
+- Property chains
+- Equivalent classes (beyond simple cases)
+- Disjoint classes
+- Class complements
+- Complex intersections/unions
+
+### Advanced Property Features
+- Inverse properties (no automatic bidirectional sync)
+- Property keys
+- Negative property assertions
+- Property chain axioms
+
+### Ontology Management
+- owl:imports (parsed but not dereferenced)
+
+## Usage Guide
+
+### Basic Usage
+```python
+from akg.parser.ontology_to_ogm import convert_ontology_to_ogm
+
+# Simple conversion
+convert_ontology_to_ogm("ontology.ttl")
+
+# With options
+convert_ontology_to_ogm(
+    input_file="ontology.rdf",
+    output_file="generated_code.py",
+    rdf_format="xml",  # Force format (usually auto-detected)
+    property_style="explicit",  # or "compact"
+    print_process=True  # Show progress
+)
+```
+### Property Generation Styles
+#### Explicit Style (default):
+```python
+class hasAge(DatatypeProperty):
+    rdfs_isDefinedBy = MyOntology
+    rdfs_label_clz = {"has age"}
+```
+#### Compact Style:
+```python
+hasAge = MyOntology.create_datatype_property('hasAge')
+hasAge.rdfs_label_clz = {"has age"}
+```
+
+## Examples
+
+### Simple Ontology Input (Turtle/ttl):
+```
+@prefix : <http://example.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+:MyOntology a owl:Ontology ;
+    rdfs:label "My Ontology" .
+
+:Person a owl:Class ;
+    rdfs:label "Person" ;
+    rdfs:comment "Represents a human being" ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> .
+
+:hasAge a owl:DatatypeProperty ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> ;
+    rdfs:domain :Person ;
+    rdfs:range xsd:integer ;
+    rdfs:label "has age" .
+
+:hasChild a owl:ObjectProperty ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> ;
+    rdfs:domain :Person ;
+    rdfs:range :Person ;
+    rdfs:label "has child" .
+
+:Employee a owl:Class ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> ;
+    rdfs:subClassOf :Person ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty :hasAge ;
+        owl:minCardinality 18
+    ] .
+```
+### Output (Python):
+```python
+"""
+Auto-generated Pydantic/OGM models from OWL ontologies or RDF Knowledge Graph
+Generated from input file: simple_test.ttl
+Generated (UTC): 2025-07-19T14:58:54.639570+00:00
+
+Ontologies:
+  - MyOntology: http://example.org/MyOntology
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+from pydantic import Field
+from akg.ogm import BaseOntology, DatatypeProperty, GraphBaseModel, ObjectProperty
+
+
+# ==========================================================================================
+#                                       ONTOLOGIES
+# ==========================================================================================
+
+class MyOntology(BaseOntology):
+    """
+    Label(s): My Ontology
+    """
+    base_url = "http://example.org/"
+    namespace = "MyOntology"
+
+
+# ==========================================================================================
+#                                OBJECT PROPERTIES
+# ==========================================================================================
+
+class hasChild(ObjectProperty):
+    rdfs_isDefinedBy = MyOntology
+    rdfs_label_clz = {'has child'}
+
+
+# ==========================================================================================
+#                               DATATYPE PROPERTIES
+# ==========================================================================================
+
+class hasAge(DatatypeProperty):
+    rdfs_isDefinedBy = MyOntology
+    rdfs_label_clz = {'has age'}
+
+
+# ==========================================================================================
+#                                  CLASSES AND INSTANCES
+# ==========================================================================================
+
+@MyOntology.irirefs(
+    hasChild=hasChild,
+    hasAge=hasAge,
+)
+class Person(GraphBaseModel):
+    rdfs_label_clz = {'Person'}
+    rdfs_comment_clz = {'Represents a human being'}
+    hasChild: list[Person] = []
+    hasAge: list[int] = []
+
+@MyOntology.irirefs(hasAge=hasAge)
+class Employee(Person):
+    hasAge: Annotated[list[int], Field(min_length=18)]
+```
+### Complex Restrictions Input:
+```
+:hasColor a owl:DatatypeProperty ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> .
+
+:hasPrice a owl:DatatypeProperty ;
+    a owl:FunctionalProperty ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> .
+
+:Product a owl:Class ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty :hasColor ;
+        owl:hasValue "red"
+    ], [
+        a owl:Restriction ;
+        owl:onProperty :hasColor ;
+        owl:hasValue "blue"
+    ], [
+        a owl:Restriction ;
+        owl:onProperty :hasPrice ;
+        owl:allValuesFrom [
+            a rdfs:Datatype ;
+            owl:onDatatype xsd:decimal ;
+            owl:withRestrictions (
+                [ xsd:minInclusive 0 ]
+                [ xsd:maxInclusive 1000 ]
+            )
+        ]
+    ] .
+```
+### Output (Python):
+```python
+@MyOntology.irirefs(
+    hasColor=hasColor,
+    hasPrice=hasPrice,
+)
+class Product(GraphBaseModel):
+    hasColor: list[str] = ['red', 'blue']
+    hasPrice: Optional[float] = Field(default=None, ge=0, le=1000)
+```
