@@ -1,5 +1,7 @@
 """
-End-to-end round-trip test which checks whether
+End-to-end round-trip test that verifies exporting an OGM/Python module to OWL and
+then re-parsing that OWL through the akg.parser pipeline produces a regenerated Python module which,
+when re-exported to OWL, yields an RDF graph isomorphic to the original.
 
 Steps:
 1) import the OGM module and call export_to_owl() on the relevant ontology → first .ttl file
@@ -72,7 +74,7 @@ def import_module_isolated(path: Path):
     spec = importlib.util.spec_from_file_location(name, str(path))
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
-    spec.loader.exec_module(module)  # type: ignore
+    spec.loader.exec_module(module)
     return module
 
 def infer_ontology_cls_name(py_path: Path) -> str:
