@@ -1,0 +1,111 @@
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://www.theworldavatar.com/kg/ontofruit/acidityLevel> a owl:DatatypeProperty ;
+    rdfs:domain [ a owl:Class ;
+            owl:unionOf ( <https://www.theworldavatar.com/kg/ontofruit/Orange> <https://www.theworldavatar.com/kg/ontofruit/Citrus> ) ] ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:range xsd:double .
+
+<https://www.theworldavatar.com/kg/ontofruit/averageWeight> a owl:DatatypeProperty ;
+    rdfs:domain [ a owl:Class ;
+            owl:unionOf ( <https://www.theworldavatar.com/kg/ontofruit/Strawberry> <https://www.theworldavatar.com/kg/ontofruit/Apple> <https://www.theworldavatar.com/kg/ontofruit/Berry> <https://www.theworldavatar.com/kg/ontofruit/Citrus> <https://www.theworldavatar.com/kg/ontofruit/Orange> <https://www.theworldavatar.com/kg/ontofruit/Fruit> ) ] ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:range xsd:double .
+
+<https://www.theworldavatar.com/kg/ontofruit/isEdible> a owl:DatatypeProperty ;
+    rdfs:domain [ a owl:Class ;
+            owl:unionOf ( <https://www.theworldavatar.com/kg/ontofruit/Strawberry> <https://www.theworldavatar.com/kg/ontofruit/Berry> ) ] ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:range xsd:boolean .
+
+<https://www.theworldavatar.com/kg/ontofruit/seedCount> a owl:DatatypeProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontofruit/Strawberry> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:range xsd:integer .
+
+<https://www.theworldavatar.com/kg/ontofruit/segmentCount> a owl:DatatypeProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontofruit/Orange> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:range xsd:integer .
+
+<https://www.theworldavatar.com/kg/ontofruit/variety> a owl:DatatypeProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontofruit/Apple> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:range xsd:string .
+
+<https://www.theworldavatar.com/kg/ontofruit/Apple> a owl:Class ;
+    rdfs:comment "A subclass of Fruit representing apples." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:maxQualifiedCardinality "2"^^xsd:nonNegativeInteger ;
+            owl:minQualifiedCardinality "1"^^xsd:nonNegativeInteger ;
+            owl:onClass xsd:string ;
+            owl:onProperty <https://www.theworldavatar.com/kg/ontofruit/color> ],
+        <https://www.theworldavatar.com/kg/ontofruit/Fruit> .
+
+<https://www.theworldavatar.com/kg/ontofruit/Berry> a owl:Class ;
+    rdfs:comment "A subclass of Fruit representing berries." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:maxQualifiedCardinality "2"^^xsd:nonNegativeInteger ;
+            owl:minQualifiedCardinality "1"^^xsd:nonNegativeInteger ;
+            owl:onClass xsd:string ;
+            owl:onProperty <https://www.theworldavatar.com/kg/ontofruit/color> ],
+        <https://www.theworldavatar.com/kg/ontofruit/Fruit> .
+
+<https://www.theworldavatar.com/kg/ontofruit/Citrus> a owl:Class ;
+    rdfs:comment "A subclass of Fruit representing citrus fruits." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:maxQualifiedCardinality "2"^^xsd:nonNegativeInteger ;
+            owl:minQualifiedCardinality "1"^^xsd:nonNegativeInteger ;
+            owl:onClass xsd:string ;
+            owl:onProperty <https://www.theworldavatar.com/kg/ontofruit/color> ],
+        <https://www.theworldavatar.com/kg/ontofruit/Fruit> .
+
+<https://www.theworldavatar.com/kg/ontofruit/Orange> a owl:Class ;
+    rdfs:comment "A subclass of Citrus representing oranges." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:maxQualifiedCardinality "2"^^xsd:nonNegativeInteger ;
+            owl:minQualifiedCardinality "1"^^xsd:nonNegativeInteger ;
+            owl:onClass xsd:string ;
+            owl:onProperty <https://www.theworldavatar.com/kg/ontofruit/color> ],
+        <https://www.theworldavatar.com/kg/ontofruit/Citrus>,
+        <https://www.theworldavatar.com/kg/ontofruit/Fruit> .
+
+<https://www.theworldavatar.com/kg/ontofruit/Strawberry> a owl:Class ;
+    rdfs:comment "A subclass of Berry representing strawberries." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:maxQualifiedCardinality "2"^^xsd:nonNegativeInteger ;
+            owl:minQualifiedCardinality "1"^^xsd:nonNegativeInteger ;
+            owl:onClass xsd:string ;
+            owl:onProperty <https://www.theworldavatar.com/kg/ontofruit/color> ],
+        <https://www.theworldavatar.com/kg/ontofruit/Berry>,
+        <https://www.theworldavatar.com/kg/ontofruit/Fruit> .
+
+<https://www.theworldavatar.com/kg/ontofruit/color> a owl:DatatypeProperty ;
+    rdfs:domain [ a owl:Class ;
+            owl:unionOf ( <https://www.theworldavatar.com/kg/ontofruit/Strawberry> <https://www.theworldavatar.com/kg/ontofruit/Apple> <https://www.theworldavatar.com/kg/ontofruit/Berry> <https://www.theworldavatar.com/kg/ontofruit/Citrus> <https://www.theworldavatar.com/kg/ontofruit/Orange> <https://www.theworldavatar.com/kg/ontofruit/Fruit> ) ] ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:range xsd:string .
+
+<https://www.theworldavatar.com/kg/ontofruit/Fruit> a owl:Class ;
+    rdfs:comment "A class representing all types of fruits." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontofruit> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:maxQualifiedCardinality "2"^^xsd:nonNegativeInteger ;
+            owl:minQualifiedCardinality "1"^^xsd:nonNegativeInteger ;
+            owl:onClass xsd:string ;
+            owl:onProperty <https://www.theworldavatar.com/kg/ontofruit/color> ] .
+
+<https://www.theworldavatar.com/kg/ontofruit> a owl:Ontology ;
+    dc:date "2025-06-10T11:07:07.534429" ;
+    rdfs:comment "An ontology to represent fruits." ;
+    owl:versionInfo "1.0.0" .
+

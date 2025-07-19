@@ -1,0 +1,61 @@
+@prefix : <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl#> .
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+dc:date a owl:AnnotationProperty .
+
+:C a owl:Class ;
+    rdfs:label "C" ;
+    rdfs:comment "Comment for C" ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:allValuesFrom :Z ;
+            owl:onProperty :has ],
+        :B .
+
+:gitCommitHash a owl:AnnotationProperty .
+
+:B a owl:Class ;
+    rdfs:label "B" ;
+    rdfs:comment "Comment for B" ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:onProperty :has ;
+            owl:someValuesFrom :Y ],
+        :A .
+
+:Z a owl:Class ;
+    rdfs:label "Z" ;
+    rdfs:comment "Comment for Z" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf :Y .
+
+:A a owl:Class ;
+    rdfs:label "A" ;
+    rdfs:comment "Comment for A" .
+
+:X a owl:Class ;
+    rdfs:label "X" ;
+    rdfs:comment "Comment for X" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:Y a owl:Class ;
+    rdfs:label "Y" ;
+    rdfs:comment "Comment for Y" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf :X .
+
+:has a owl:ObjectProperty ;
+    rdfs:label "has" ;
+    rdfs:comment "Comment for A has X",
+        "Comment for B has Y",
+        "Comment for C has Z" ;
+    rdfs:domain :A ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:range :X .
+
+<http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> a owl:Ontology ;
+    dc:date "09 November 2023" ;
+    :gitCommitHash "c0599beca8df55873a1ab061dee64e52c510c6a0" ;
+    rdfs:comment "OntoKin is an ontology developed for representing chemical kinetic reaction mechanisms." ;
+    owl:versionInfo "1" .
+

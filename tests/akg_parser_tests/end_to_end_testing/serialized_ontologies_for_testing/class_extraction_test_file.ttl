@@ -1,0 +1,381 @@
+@prefix ex:     <http://example.org/test#> .
+@prefix owl:    <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .
+
+# Declare the ontology
+<http://example.org/test> a owl:Ontology ;
+    rdfs:label "Test Ontology for Class Definitions" ;
+    rdfs:comment "Tests various OWL class definition patterns" .
+
+############################
+# 1. BASIC CLASS DEFINITIONS
+############################
+
+# Simplest possible class
+ex:SimpleClass a owl:Class .
+
+# Class with basic annotations
+ex:AnnotatedClass
+    a               owl:Class ;
+    rdfs:label      "Annotated Class"@en ;
+    rdfs:label      "Classe Annotée"@fr ;
+    rdfs:comment    "A class with multiple annotations"@en ;
+    rdfs:seeAlso    ex:SimpleClass ;
+    rdfs:isDefinedBy <http://example.org/test> ;
+    owl:deprecated  "true"^^xsd:boolean .
+
+############################
+# 2. CLASS HIERARCHIES
+############################
+
+# Simple subclass
+ex:Animal a owl:Class ;
+    rdfs:label "Animal" .
+
+ex:Mammal a owl:Class ;
+    rdfs:subClassOf ex:Animal ;
+    rdfs:label "Mammal" .
+
+ex:Dog a owl:Class ;
+    rdfs:subClassOf ex:Mammal ;
+    rdfs:label "Dog" .
+
+# Multiple inheritance
+ex:FlyingObject a owl:Class .
+ex:Vehicle a owl:Class .
+
+ex:Airplane a owl:Class ;
+    rdfs:subClassOf ex:FlyingObject ;
+    rdfs:subClassOf ex:Vehicle ;
+    rdfs:label "Airplane" .
+
+############################
+# 3. SIMPLE RESTRICTIONS
+############################
+
+# Class with someValuesFrom restriction
+ex:Parent a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:hasChild ;
+        owl:someValuesFrom ex:Person
+    ] .
+
+# Class with allValuesFrom restriction
+ex:Vegetarian a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:eats ;
+        owl:allValuesFrom ex:Plant
+    ] .
+
+# Class with hasValue restriction
+ex:Canadian a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:nationality ;
+        owl:hasValue "Canada"
+    ] .
+
+# Class with cardinality restrictions
+ex:Bicycle a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:hasWheel ;
+        owl:cardinality "2"^^xsd:nonNegativeInteger
+    ] .
+
+ex:Family a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:hasMember ;
+        owl:minCardinality "2"^^xsd:nonNegativeInteger
+    ] ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:hasPet ;
+        owl:maxCardinality "3"^^xsd:nonNegativeInteger
+    ] .
+
+############################
+# 4. QUALIFIED CARDINALITY
+############################
+
+ex:DogOwner a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:hasPet ;
+        owl:minQualifiedCardinality "1"^^xsd:nonNegativeInteger ;
+        owl:onClass ex:Dog
+    ] .
+
+ex:CatLover a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:hasPet ;
+        owl:qualifiedCardinality "2"^^xsd:nonNegativeInteger ;
+        owl:onClass ex:Cat
+    ] .
+
+############################
+# 5. COMPLEX CLASS EXPRESSIONS
+############################
+
+# Intersection (AND)
+ex:Mother a owl:Class ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:intersectionOf (
+            ex:Woman
+            ex:Parent
+        )
+    ] .
+
+# More complex intersection with restriction
+ex:WorkingMother a owl:Class ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:intersectionOf (
+            ex:Woman
+            ex:Parent
+            [
+                a owl:Restriction ;
+                owl:onProperty ex:hasJob ;
+                owl:someValuesFrom ex:Job
+            ]
+        )
+    ] .
+
+# Union (OR)
+ex:ParentOrGuardian a owl:Class ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:unionOf (
+            ex:Parent
+            ex:LegalGuardian
+        )
+    ] .
+
+# Complement (NOT)
+ex:NonHuman a owl:Class ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:complementOf ex:Human
+    ] .
+
+# Enumeration (oneOf)
+ex:PrimaryColor a owl:Class ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:oneOf (
+            ex:Red
+            ex:Blue
+            ex:Yellow
+        )
+    ] .
+
+############################
+# 6. NESTED EXPRESSIONS
+############################
+
+# Complex nested expression
+ex:RetiredEmployee a owl:Class ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:intersectionOf (
+            ex:Person
+            [
+                a owl:Class ;
+                owl:unionOf (
+                    ex:FormerEmployee
+                    ex:Pensioner
+                )
+            ]
+            [
+                a owl:Restriction ;
+                owl:onProperty ex:age ;
+                owl:someValuesFrom [
+                    a rdfs:Datatype ;
+                    owl:onDatatype xsd:integer ;
+                    owl:withRestrictions (
+                        [ xsd:minInclusive "65"^^xsd:integer ]
+                    )
+                ]
+            ]
+        )
+    ] .
+
+############################
+# 7. DATATYPE RESTRICTIONS
+############################
+
+ex:Adult a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:age ;
+        owl:someValuesFrom [
+            a rdfs:Datatype ;
+            owl:onDatatype xsd:integer ;
+            owl:withRestrictions (
+                [ xsd:minInclusive "18"^^xsd:integer ]
+            )
+        ]
+    ] .
+
+ex:MiddleAged a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:age ;
+        owl:allValuesFrom [
+            a rdfs:Datatype ;
+            owl:onDatatype xsd:integer ;
+            owl:withRestrictions (
+                [ xsd:minInclusive "40"^^xsd:integer ]
+                [ xsd:maxInclusive "60"^^xsd:integer ]
+            )
+        ]
+    ] .
+
+############################
+# 8. MULTIPLE RESTRICTIONS
+############################
+
+ex:ValidPassport a owl:Class ;
+    rdfs:subClassOf ex:Document ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:hasPhoto ;
+        owl:cardinality "1"^^xsd:nonNegativeInteger
+    ] ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:hasExpiryDate ;
+        owl:cardinality "1"^^xsd:nonNegativeInteger
+    ] ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:belongsTo ;
+        owl:cardinality "1"^^xsd:nonNegativeInteger
+    ] .
+
+############################
+# 9. EQUIVALENT CLASS PATTERNS
+############################
+
+# Simple equivalence
+ex:Human a owl:Class ;
+    owl:equivalentClass ex:HomoSapiens .
+
+# Multiple equivalent classes
+ex:Automobile a owl:Class ;
+    owl:equivalentClass ex:Car ;
+    owl:equivalentClass ex:MotorVehicle .
+
+# Equivalent to restriction
+ex:Orphan a owl:Class ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:intersectionOf (
+            ex:Child
+            [
+                a owl:Restriction ;
+                owl:onProperty ex:hasParent ;
+                owl:cardinality "0"^^xsd:nonNegativeInteger
+            ]
+        )
+    ] .
+
+############################
+# 10. DISJOINT CLASSES
+############################
+
+ex:Male a owl:Class ;
+    owl:disjointWith ex:Female .
+
+ex:Living a owl:Class ;
+    owl:disjointWith ex:Dead ;
+    owl:disjointWith ex:Inanimate .
+
+############################
+# 11. PROPERTY DEFINITIONS FOR TESTING
+############################
+
+# Define properties used in restrictions
+ex:hasChild a owl:ObjectProperty .
+ex:eats a owl:ObjectProperty .
+ex:nationality a owl:DatatypeProperty .
+ex:hasWheel a owl:ObjectProperty .
+ex:hasMember a owl:ObjectProperty .
+ex:hasPet a owl:ObjectProperty .
+ex:hasJob a owl:ObjectProperty .
+ex:age a owl:DatatypeProperty ;
+    rdfs:range xsd:integer .
+ex:hasPhoto a owl:ObjectProperty .
+ex:hasExpiryDate a owl:DatatypeProperty .
+ex:belongsTo a owl:ObjectProperty .
+ex:hasParent a owl:ObjectProperty .
+
+# Define some classes referenced but not fully defined
+ex:Person a owl:Class .
+ex:Plant a owl:Class .
+ex:Cat a owl:Class .
+ex:Woman a owl:Class .
+ex:LegalGuardian a owl:Class .
+ex:Human a owl:Class .
+ex:HomoSapiens a owl:Class .
+ex:Job a owl:Class .
+ex:FormerEmployee a owl:Class .
+ex:Pensioner a owl:Class .
+ex:Document a owl:Class .
+ex:Child a owl:Class .
+ex:Female a owl:Class .
+ex:Dead a owl:Class .
+ex:Inanimate a owl:Class .
+ex:Car a owl:Class .
+ex:MotorVehicle a owl:Class .
+
+# Define individuals for enumeration
+ex:Red a owl:NamedIndividual .
+ex:Blue a owl:NamedIndividual .
+ex:Yellow a owl:NamedIndividual .
+
+############################
+# 12. EDGE CASES
+############################
+
+# Empty class (no restrictions, no superclasses)
+ex:EmptyClass a owl:Class .
+
+# Class that is both deprecated and has complex definition
+ex:DeprecatedComplex a owl:Class ;
+    owl:deprecated "true"^^xsd:boolean ;
+    rdfs:comment "This class is deprecated but still has a complex definition" ;
+    owl:equivalentClass [
+        a owl:Class ;
+        owl:intersectionOf (
+            ex:OldConcept
+            [
+                a owl:Restriction ;
+                owl:onProperty ex:outdatedProperty ;
+                owl:hasValue "legacy"
+            ]
+        )
+    ] .
+
+ex:OldConcept a owl:Class .
+ex:outdatedProperty a owl:DatatypeProperty .
+
+# Class with hasSelf restriction (rare but valid)
+ex:SelfAware a owl:Class ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty ex:knows ;
+        owl:hasSelf "true"^^xsd:boolean
+    ] .
+
+ex:knows a owl:ObjectProperty .
+
+############################
+# End of Test Ontology
+############################

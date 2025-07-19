@@ -1,0 +1,361 @@
+@prefix : <http://example.org/test-metadata#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xml: <http://www.w3.org/XML/1998/namespace> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix ex: <http://example.org/custom-annotations#> .
+@base <http://example.org/test-metadata#> .
+
+# ==============================================================================
+# ONTOLOGY METADATA
+# ==============================================================================
+
+<http://example.org/test-metadata#> rdf:type owl:Ontology ;
+    owl:versionIRI <http://example.org/test-metadata/v2.0#> ;
+    owl:imports <http://example.org/imported-ontology#> ,
+                <http://example.org/another-import#> ;
+    owl:priorVersion <http://example.org/test-metadata/v1.0#> ,
+                     <http://example.org/test-metadata/v1.5#> ;
+    owl:backwardCompatibleWith <http://example.org/test-metadata/v1.5#> ;
+    owl:incompatibleWith <http://example.org/test-metadata/v0.5#> ;
+    owl:deprecated "false"^^xsd:boolean ;
+
+    # Standard annotations
+    rdfs:label "Test Metadata Ontology"@en ;
+    rdfs:label "Ontologie de Test des Métadonnées"@fr ;
+    rdfs:comment "An ontology designed to test metadata extraction"@en ;
+    dcterms:title "Comprehensive Metadata Test Ontology" ;
+    dcterms:description "Tests all OWL metadata features" ;
+    dcterms:date "2024-01-15" ;
+    dcterms:creator "John Doe", "Jane Smith" ;
+    dcterms:identifier "TMO-2024" ;
+
+    # Custom annotation properties (must be declared first)
+    ex:status "active" ;
+    ex:reviewedBy "Dr. Alice Brown" ;
+    ex:keywords "test", "metadata", "owl" .
+
+# ==============================================================================
+# CUSTOM ANNOTATION PROPERTIES
+# ==============================================================================
+
+ex:status rdf:type owl:AnnotationProperty ;
+    rdfs:label "Status" ;
+    rdfs:comment "Current status of the ontology element" .
+
+ex:reviewedBy rdf:type owl:AnnotationProperty ;
+    rdfs:label "Reviewed By" ;
+    rdfs:comment "Person who reviewed this element" .
+
+ex:keywords rdf:type owl:AnnotationProperty ;
+    rdfs:label "Keywords" ;
+    rdfs:comment "Keywords associated with this element" .
+
+ex:internalNote rdf:type owl:AnnotationProperty ;
+    rdfs:label "Internal Note" ;
+    rdfs:comment "Internal development notes" .
+
+# ==============================================================================
+# CLASSES WITH COMPLEX METADATA
+# ==============================================================================
+
+# Basic disjoint classes
+:Animal rdf:type owl:Class ;
+    rdfs:label "Animal"@en ;
+    rdfs:comment "Any living creature"@en ;
+    owl:disjointWith :Plant, :Mineral ;
+    ex:status "stable" ;
+    ex:internalNote "Base class for taxonomy" .
+
+:Plant rdf:type owl:Class ;
+    rdfs:label "Plant"@en ;
+    owl:disjointWith :Animal, :Mineral .
+
+:Mineral rdf:type owl:Class ;
+    rdfs:label "Mineral"@en .
+
+# Class with union in disjointWith
+:Human rdf:type owl:Class ;
+    rdfs:subClassOf :Animal ;
+    rdfs:label "Human"@en ;
+    owl:disjointWith [
+        rdf:type owl:Class ;
+        owl:unionOf ( :Robot :AI )
+    ] ;
+    ex:reviewedBy "Prof. Smith" .
+
+:Robot rdf:type owl:Class ;
+    rdfs:label "Robot"@en .
+
+:AI rdf:type owl:Class ;
+    rdfs:label "Artificial Intelligence"@en .
+
+# Class with intersection in disjointWith
+:NaturalEntity rdf:type owl:Class ;
+    owl:disjointWith [
+        rdf:type owl:Class ;
+        owl:intersectionOf ( :Artificial :Electronic )
+    ] .
+
+:Artificial rdf:type owl:Class .
+:Electronic rdf:type owl:Class .
+
+# Class with complement
+:Living rdf:type owl:Class ;
+    rdfs:label "Living Thing"@en ;
+    owl:complementOf :NonLiving ;
+    ex:status "experimental" .
+
+:NonLiving rdf:type owl:Class ;
+    rdfs:label "Non-Living Thing"@en .
+
+# Deprecated class
+:OldClass rdf:type owl:Class ;
+    rdfs:label "Deprecated Class"@en ;
+    owl:deprecated "true"^^xsd:boolean ;
+    rdfs:comment "This class is deprecated, use NewClass instead"@en ;
+    ex:internalNote "Deprecated as of v2.0" .
+
+:NewClass rdf:type owl:Class ;
+    rdfs:label "New Class"@en .
+
+# Class with hasKey
+:Person rdf:type owl:Class ;
+    rdfs:subClassOf :Human ;
+    owl:hasKey ( :hasSSN ) ;
+    owl:hasKey ( :hasPassportNumber :hasCountryOfIssue ) ;
+    rdfs:label "Person"@en ;
+    ex:status "stable" .
+
+# Class with complex equivalent class (non-restriction, non-enumeration)
+:AdultHuman rdf:type owl:Class ;
+    owl:equivalentClass [
+        rdf:type owl:Class ;
+        owl:intersectionOf (
+            :Human
+            [ rdf:type owl:Class ;
+              owl:complementOf :Child ]
+        )
+    ] ;
+    rdfs:label "Adult Human"@en .
+
+:Child rdf:type owl:Class ;
+    rdfs:subClassOf :Human .
+
+# DisjointUnion example
+:Vehicle rdf:type owl:Class ;
+    owl:disjointUnionOf ( :Car :Bicycle :Motorcycle ) ;
+    rdfs:label "Vehicle"@en ;
+    ex:keywords "transport", "vehicle" .
+
+:Car rdf:type owl:Class .
+:Bicycle rdf:type owl:Class .
+:Motorcycle rdf:type owl:Class .
+
+# AllDisjointClasses
+[] rdf:type owl:AllDisjointClasses ;
+   owl:members ( :Dog :Cat :Bird :Fish ) .
+
+:Dog rdf:type owl:Class ;
+    rdfs:subClassOf :Animal .
+:Cat rdf:type owl:Class ;
+    rdfs:subClassOf :Animal .
+:Bird rdf:type owl:Class ;
+    rdfs:subClassOf :Animal .
+:Fish rdf:type owl:Class ;
+    rdfs:subClassOf :Animal .
+
+# Class with complex disjoint union
+:LivingBeing rdf:type owl:Class ;
+    owl:disjointUnionOf (
+        :Animal
+        :Plant
+        [ rdf:type owl:Class ;
+          owl:unionOf ( :Fungus :Bacteria ) ]
+    ) .
+
+:Fungus rdf:type owl:Class .
+:Bacteria rdf:type owl:Class .
+
+# ==============================================================================
+# PROPERTIES WITH COMPLEX METADATA
+# ==============================================================================
+
+# Object property with property chain
+:hasGrandparent rdf:type owl:ObjectProperty ;
+    owl:propertyChainAxiom ( :hasParent :hasParent ) ;
+    rdfs:label "has grandparent"@en ;
+    rdfs:domain :Person ;
+    rdfs:range :Person ;
+    ex:status "derived" .
+
+:hasParent rdf:type owl:ObjectProperty ;
+    rdfs:label "has parent"@en .
+
+# Property with longer chain
+:hasGreatGrandparent rdf:type owl:ObjectProperty ;
+    owl:propertyChainAxiom ( :hasParent :hasParent :hasParent ) ;
+    rdfs:label "has great-grandparent"@en .
+
+# Equivalent properties
+:hasMother rdf:type owl:ObjectProperty ;
+    owl:equivalentProperty :hasFemaleBiologicalParent ;
+    rdfs:label "has mother"@en ;
+    ex:internalNote "Consider cultural variations" .
+
+:hasFemaleBiologicalParent rdf:type owl:ObjectProperty ;
+    rdfs:label "has female biological parent"@en .
+
+# Disjoint properties
+:loves rdf:type owl:ObjectProperty ;
+    owl:propertyDisjointWith :hates ;
+    rdfs:label "loves"@en ;
+    rdfs:domain :Person ;
+    rdfs:range :Person .
+
+:hates rdf:type owl:ObjectProperty ;
+    rdfs:label "hates"@en ;
+    rdfs:domain :Person ;
+    rdfs:range :Person .
+
+# AllDisjointProperties
+[] rdf:type owl:AllDisjointProperties ;
+   owl:members ( :isMarriedTo :isDivorcedFrom :isEngagedTo ) .
+
+:isMarriedTo rdf:type owl:ObjectProperty ;
+    rdfs:label "is married to"@en .
+:isDivorcedFrom rdf:type owl:ObjectProperty ;
+    rdfs:label "is divorced from"@en .
+:isEngagedTo rdf:type owl:ObjectProperty ;
+    rdfs:label "is engaged to"@en .
+
+# Deprecated property
+:oldProperty rdf:type owl:ObjectProperty ;
+    owl:deprecated "true"^^xsd:boolean ;
+    rdfs:label "Old Property (Deprecated)"@en ;
+    rdfs:comment "Use newProperty instead"@en ;
+    ex:status "deprecated" ;
+    ex:internalNote "Deprecated in v2.0" .
+
+:newProperty rdf:type owl:ObjectProperty ;
+    rdfs:label "New Property"@en .
+
+# Datatype property with metadata
+:hasAge rdf:type owl:DatatypeProperty ;
+    rdfs:domain :Person ;
+    rdfs:range xsd:integer ;
+    owl:equivalentProperty :hasAgeInYears ;
+    ex:status "stable" ;
+    ex:keywords "age", "years" .
+
+:hasAgeInYears rdf:type owl:DatatypeProperty .
+
+# Properties for hasKey test
+:hasSSN rdf:type owl:DatatypeProperty ;
+    rdfs:domain :Person ;
+    rdfs:range xsd:string ;
+    rdfs:label "has SSN"@en .
+
+:hasPassportNumber rdf:type owl:DatatypeProperty ;
+    rdfs:domain :Person ;
+    rdfs:range xsd:string .
+
+:hasCountryOfIssue rdf:type owl:ObjectProperty ;
+    rdfs:domain :Person ;
+    rdfs:range :Country .
+
+:Country rdf:type owl:Class .
+
+# ==============================================================================
+# INDIVIDUALS WITH METADATA
+# ==============================================================================
+
+:john rdf:type :Person ;
+    rdfs:label "John Doe"@en ;
+    :hasAge 30 ;
+    owl:sameAs :johnDoe ;
+    owl:differentFrom :jane ;
+    ex:status "test-individual" ;
+    ex:internalNote "Primary test subject" .
+
+:johnDoe rdf:type :Person ;
+    rdfs:label "John Doe (alternate)"@en .
+
+:jane rdf:type :Person ;
+    rdfs:label "Jane Smith"@en ;
+    :hasAge 28 ;
+    owl:differentFrom :john .
+
+# AllDifferent individuals
+[] rdf:type owl:AllDifferent ;
+   owl:distinctMembers ( :alice :bob :charlie :diana ) .
+
+:alice rdf:type :Person ;
+    rdfs:label "Alice"@en .
+:bob rdf:type :Person ;
+    rdfs:label "Bob"@en .
+:charlie rdf:type :Person ;
+    rdfs:label "Charlie"@en .
+:diana rdf:type :Person ;
+    rdfs:label "Diana"@en .
+
+# ==============================================================================
+# EDGE CASES AND COMPLEX SCENARIOS
+# ==============================================================================
+
+# Class with nested complex expressions in disjointWith
+:ComplexClass rdf:type owl:Class ;
+    owl:disjointWith [
+        rdf:type owl:Class ;
+        owl:unionOf (
+            :SimpleClass1
+            [ rdf:type owl:Class ;
+              owl:intersectionOf ( :SimpleClass2 :SimpleClass3 ) ]
+            [ rdf:type owl:Class ;
+              owl:complementOf :SimpleClass4 ]
+        )
+    ] ;
+    ex:status "experimental" ;
+    ex:reviewedBy "Dr. Complex" .
+
+:SimpleClass1 rdf:type owl:Class .
+:SimpleClass2 rdf:type owl:Class .
+:SimpleClass3 rdf:type owl:Class .
+:SimpleClass4 rdf:type owl:Class .
+
+# Multiple custom annotations on same element
+:HighlyAnnotatedClass rdf:type owl:Class ;
+    rdfs:label "Highly Annotated Class"@en ;
+    rdfs:label "Classe Très Annotée"@fr ;
+    rdfs:comment "This class has many annotations"@en ;
+    ex:status "experimental" ;
+    ex:reviewedBy "Alice", "Bob", "Charlie" ;
+    ex:keywords "test", "metadata", "annotations", "multiple" ;
+    ex:internalNote "For testing multiple custom annotations" ;
+    owl:deprecated "false"^^xsd:boolean .
+
+# Class that is both deprecated and has other metadata
+:DeprecatedComplexClass rdf:type owl:Class ;
+    owl:deprecated "true"^^xsd:boolean ;
+    owl:disjointWith :NewComplexClass ;
+    owl:hasKey ( :hasID ) ;
+    ex:status "deprecated" ;
+    ex:internalNote "Replaced by NewComplexClass in v2.0" .
+
+:NewComplexClass rdf:type owl:Class .
+:hasID rdf:type owl:DatatypeProperty .
+
+# Property with complex chain
+:hasAncestor rdf:type owl:ObjectProperty, owl:TransitiveProperty ;
+    owl:propertyChainAxiom ( :hasParent :hasAncestor ) ;
+    rdfs:label "has ancestor"@en .
+
+# Test empty metadata (should not appear in extraction)
+:EmptyMetadataClass rdf:type owl:Class ;
+    rdfs:label "Class with minimal metadata"@en .
+
+:emptyIndividual rdf:type :EmptyMetadataClass ;
+    rdfs:label "Individual with minimal metadata"@en .

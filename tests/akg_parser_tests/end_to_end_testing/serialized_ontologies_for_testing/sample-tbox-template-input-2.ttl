@@ -1,0 +1,47 @@
+@prefix : <http://www.theworldavatar.com/ontology/ontokin/OntoKin.owl#> .
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+dc:date a owl:AnnotationProperty .
+
+:gitCommitHash a owl:AnnotationProperty .
+
+:hasDeveloper a owl:ObjectProperty ;
+    rdfs:subPropertyOf :hasCreator .
+
+:specifiedBy a owl:ObjectProperty ;
+    owl:inverseOf :specifies .
+
+<http://www.theworldavatar.com/ontology/ontokin/OntoKin.owl> a owl:Ontology ;
+    dc:date "09 November 2023" ;
+    :gitCommitHash "c0599beca8df55873a1ab061dee64e52c510c6a0" ;
+    rdfs:comment "OntoKin is an ontology developed for representing chemical kinetic reaction mechanisms." ;
+    owl:versionInfo "1" .
+
+:JournalSpecification a owl:Class ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:allValuesFrom <http://purl.org/ontology/bibo/Journal> ;
+            owl:onProperty :specifies ] .
+
+:ReactionMechanism a owl:Class ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:allValuesFrom foaf:Agent ;
+            owl:onProperty :hasCreator ] .
+
+<http://purl.org/ontology/bibo/Journal> a owl:Class .
+
+:hasCreator a owl:ObjectProperty ;
+    rdfs:comment "A relation between a chemical kinetic reaction mechanism and the agent that created the mechanism." ;
+    rdfs:domain :ReactionMechanism ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/ontokin/OntoKin.owl> ;
+    rdfs:range foaf:Agent .
+
+:specifies a owl:ObjectProperty ;
+    rdfs:comment "A relation between a journal specification that describes the page number and volume, and the journal that describes its title and ISSN." ;
+    rdfs:domain :JournalSpecification ;
+    rdfs:range <http://purl.org/ontology/bibo/Journal> .
+
+foaf:Agent a owl:Class .
+
