@@ -65,7 +65,7 @@ The `serialized_ontologies_for_testing/` directory contains a diverse collection
 During the development of `akg.parser`, special attention was given to the *Ontology of Units of Measure (OM)*,
 both for its application in scientific domains and its usefulness as a stress test for various features of the pipeline due to its size and complexity.
 
-All relevant files can be found in the `ontology_of_units_of_measure/` directory.
+All relevant files can be found in the `end_to_end_testing/ontology_of_units_of_measure/` directory.
 
 - **Original Source**: The `om-2.0.rdf` file comes from the [official OM repository](https://github.com/HajoRijgersberg/OM).
 - **Format Conversion**: We converted `om-2.0.rdf` (RDF/XML format) to `om-2.0.ttl` (Turtle format) using RDFLib for improved readability and easier manual inspection.
