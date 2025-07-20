@@ -468,7 +468,9 @@ class KnowledgeGraph(BaseModel):
         property_domain_range_lookup = {}
         for onto_cls in cls.class_lookup.values():
             try:
-                onto_cls.model_rebuild()
+                # force=True is used to ensure that the model is rebuilt to accommodate inherited ForwardRefs
+                # see https://github.com/pydantic/pydantic/issues/12075
+                onto_cls.model_rebuild(force=True)
             except Exception as e:
                 raise Exception(f'Constructing property_domain_range_lookup failed, class {onto_cls} is not fully built: {onto_cls.model_fields}') from e
             for p_iri, info in onto_cls.get_object_and_data_properties().items():
@@ -1400,7 +1402,9 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             # obtain the target class in case it is a subclass
             target_clz = cls.retrieve_subclass(target_clz_rdf_type)
             # rebuild the model in case there're any ForwardRef that were not resolved previously
-            target_clz.model_rebuild()
+            # force=True is used to ensure that the model is rebuilt to accommodate inherited ForwardRefs
+            # see https://github.com/pydantic/pydantic/issues/12075
+            target_clz.model_rebuild(force=True)
             KnowledgeGraph._add_iri_to_loading(target_clz.shallow_construct(instance_iri=iri))
 
             # instead of calling cls.get_object_properties() and cls.get_data_properties()
@@ -1621,9 +1625,11 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         """
         # rebuild model to resovle any ForwardRef
         try:
-            cls.model_rebuild()
+            # force=True is used to ensure that the model is rebuilt to accommodate inherited ForwardRefs
+            # see https://github.com/pydantic/pydantic/issues/12075
+            cls.model_rebuild(force=True)
         except PydanticUndefinedAnnotation as e:
-            raise Exception(f'Class {cls.__name__} not fully initialised: {cls.model_fields}') from e
+            raise Exception(f'Class {cls.__qualname__} not fully initialised: {cls.model_fields}') from e
         cls_iri = cls.rdf_type
         g.add((URIRef(cls_iri), RDF.type, OWL.Class))
         g.add((URIRef(cls_iri), RDFS.isDefinedBy, URIRef(cls.rdfs_isDefinedBy.namespace_iri)))
