@@ -1,64 +1,75 @@
 # AKG Parser Tests
 
-This directory contains comprehensive test suites for the Ontology to OGM Mapper pipeline (akg.parser), 
-split into unit tests and roundtrip end-to-end tests.
+A comprehensive test suite for the Ontology to OGM Mapper pipeline (`akg.parser`), 
+split into unit tests and end-to-end roundtrip validation.
 
 ## Directory Structure
 ```
-akg_parser_tests/
-├── ontology_of_units_of_measure/           # OM related scripts   
+akg_parser_tests/  
 ├── unit_tests/                             # Individual unit tests
-├── end_to_end_testing/                     # Roundtrip end-to-end tests
-│   ├── test_round_trip_preservation.py
+├── end_to_end_testing/                     # Roundtrip and end-to-end tests
+│   ├── ontology_of_units_of_measure/       # OM related scripts 
 │   ├── ogm_scripts_for_testing/            # Testing OGM Python scripts
-│   └── serialized_ontologies_for_testing/  # Testing ontology files
+│   ├── serialized_ontologies_for_testing/  # Test ontology files
+│   ├── test_round_trip_preservation.py
+│   └── parse_and_print.py
 └── README.md
 ```
 
+---
+
 ## Unit Tests
 The `unit_tests/` folder contains unit tests for individual functions and components
-in the `akg.parser` pipeline. The tests are split up based on the various scripts from the pipeline.
+in the `akg.parser` pipeline. Each unit test file corresponds to a module in the `akg.parser` package.
+
+---
 
 ## End-to-End Tests
 
 ### Round-Trip Preservation Test
-The `test_round_trip_preservation.py` script validates the parser's correctness 
-by ensuring that pre-existing OGM scripts can be exported into a serialized format,
-passes through the `akg.parser` pipeline and re-dumped into a Python script semantically equivalent to the original.
+The `test_round_trip_preservation.py` script validates the parser's semantic preservation through a complete conversion cycle:
 
-1. **Import -> Export:** Load an existing OGM Python module and export it to Turtle (.ttl) format using export_to_owl()
+**Test Process:**
+1. **Import -> Export:** Load an existing OGM Python module and export it to Turtle (.ttl) format using `export_to_owl()`
 2. **Parse -> Regenerate:** Run the exported .ttl file through the parser pipeline to generate new Python code
 3. **Re-export:** Import the regenerated Python module and export it again to .ttl format
 4. **Graph Comparison:** Load both RDF graphs (from .ttl files) and verify they are isomorphic after normalization
 
-The test normalizes graphs by:
+The test **normalizes graphs** by:
 - Removing timestamps (`dc:date` triples)
 - Sorting `owl:unionOf` lists for deterministic comparison
+- Comparing graph structure, rather than serialization format
 
-This ensures that the parser preserves all semantic information through the conversion cycle.
+### Debug Utility
+`parse_and_print.py` is a utility script for debugging that:
+- Loads an ontology file and runs it through parsing and post-processing
+- Prints the contents of the metamodel before code generation
+- Helps identify issues in the parsing/post-processing stages or the code generation script
 
 ### OGM Scripts for Testing
-The `ogm_scripts_for_testing/` directory contains pre-existing Python/OGM scripts that serve as input for round-trip testing.
+The `ogm_scripts_for_testing/` directory contains pre-existing Python/OGM scripts used as input for round-trip testing through `test_round_trip_preservation.py`.
 
-### Test Ontologies
+### Serialized Ontologies for Testing
 The `serialized_ontologies_for_testing/` directory contains a diverse collection of ontology files for manual pipeline testing.
-The `end_to_end_testing/parse_and_print.py` script can be used to view the contents of the post-processed metamodels before code generation to debug any issues with the dumping logic
-in `akg.parser/dump_metamodel_to_ogm_classes.py`.
 
-#### Test Ontology Sources
-- **Manually Created Ontologies:** Hand-crafted test cases targeting specific OWL constructs and edge cases
-- **GPT-Generated Ontologies:** Synthetic ontologies created using language models with prompts designed to test specific OWL features (e.g., complex restrictions, property characteristics, class expressions)
-- **World Avatar Test Cases:** Files named `sample-tbox-template-input-{i}` (for i = 1 to 9) are sourced from *The World Avatar project.* Link to their GitHub folder containing these files: https://github.com/TheWorldAvatar/baselib/tree/main/src/test/resources/TBoxManagerTest
+**Test Ontology Sources**
+
+- **Manually Created Ontologies:** Hand-crafted test cases targeting specific OWL constructs and edge cases (e.g., cardinality restrictions, property hierarchies, complex class expressions, etc.)
+- **GPT-Generated Ontologies:** Synthetic ontologies created using language models with carefully designed prompts to test specific OWL features (e.g., datatype restrictions and facets, class expressions and intersections, etc.)
+- **World Avatar Test Cases:** Files named `sample-tbox-template-input-{i}` (for i = 1 to 9) are sourced from [The World Avatar project](https://github.com/TheWorldAvatar/baselib/tree/main/src/test/resources/TBoxManagerTest)
+
+---
 
 ## Ontology of Units of Measure (OM)
 
 During the development of `akg.parser`, special attention was given to the *Ontology of Units of Measure (OM)*,
 both for its application in scientific domains and its usefulness as a stress test for various features of the pipeline due to its size and complexity.
 
+All relevant files can be found in the `ontology_of_units_of_measure/` directory.
+
 - **Original Source**: The `om-2.0.rdf` file comes from the [official OM repository](https://github.com/HajoRijgersberg/OM).
-- **Format Conversion**: Translated `om-2.0.rdf` (RDF/XML format) to `om-2.0.ttl` (Turtle format) for better readability.
-- **Ontology Cleaning**: Several small changes to the ontology were required to make it "Pythonic" and representable in our OGM classes. These changes
-are outlined in `om_changes.md` and the modified ontology script is `cleaned_om.ttl`. This script was run through the `akg.parser` pipeline to obtain
-`cleaned_om.py`, a fully Pythonic representation of the modified OM ontology using our OGM classes.
-  - The modifications to the ontology (mostly circular reference resolution) were very minimal and in our opinion do not affect the expressive power of `cleaned_om.py`.
-  - However, `owl:allValuesFrom` constructs needed to be omitted in the final `cleaned_om.py` due to semantic inconsistencies stemming from their usage in the original `om-2.0.ttl`. The reason for this decision is outlined in `om_changes.md`.
+- **Format Conversion**: We converted `om-2.0.rdf` (RDF/XML format) to `om-2.0.ttl` (Turtle format) using RDFLib for improved readability and easier manual inspection.
+- **Ontology Cleaning**: Created `cleaned_om.ttl` with minimal modifications to resolve certain issues that prevent representation in Python/OGM. These changes are explicitly outlined in `om_changes.md` and the modified ontology script is `cleaned_om.ttl`.
+- **Code Generation**: The `cleaned_om.ttl` was processed through the `akg.parser` pipeline to generate `cleaned_om.py`, a complete Pythonic/OGM representation of the OM ontology.
+
+The successful conversion of OM to OGM Python code demonstrates the parser's capability to handle production-scale ontologies.

@@ -573,7 +573,7 @@ def _get_has_value_default(restrictions: List[RestrictionNode], prop_info: Prope
                     defaults.append(f"{value}()")  # Class instantiation
     return defaults
 
-def create_annotated_field(class_name: str, prop_name: str, restrictions: List[RestrictionNode], metamodel: Metamodel, ctx: Conditionalss) -> str:
+def create_annotated_field(class_name: str, prop_name: str, restrictions: List[RestrictionNode], metamodel: Metamodel, ctx: ConditionalImports) -> str:
     """
     Create an Annotated field definition following Pydantic standards.
     """
