@@ -1,12 +1,15 @@
 # Ontology to OGM Mapper
 
-A comprehensive Python pipeline for converting OWL/RDF ontologies into executable Python classes using the OGM (Ontology Graph Mapper) framework built on Pydantic.
+A Python pipeline for converting OWL/RDF ontologies and knowledge graphs into executable Python classes using our OGM (Ontology Graph Mapper) framework built on Pydantic.
 
-For more details on the OGM, please see akg/ogm.py
+_For full details on the OGM framework, see [`akg/ogm.py`](https://github.com/jb2197/akg4pyscf/blob/main/akg/ogm.py)._
+
+---
 
 ## Table of Contents
 
 - [Overview](#overview)
+- [Limitations & Assumptions](#limitations--assumptions)
 - [Quick Start](#quick-start)
 - [Architecture](#architecture)
 - [OWL to Python Mapping Samples](#owl-to-python-mapping-samples)
@@ -15,30 +18,47 @@ For more details on the OGM, please see akg/ogm.py
 - [Usage Guide](#usage-guide)
 - [Examples](#examples)
 
+---
+
 ## Overview
 
-This pipeline transforms OWL ontologies and RDF knowledge graphs into Python classes that leverage the OGM framework (a Pydantic-based object-graph mapper). The generated code provides:
+This tool ingests OWL/RDF files (e.g. Turtle, RDF/XML, JSON-LD) and emits Python modules that:
 
-- **Type-safe Python classes** for ontology concepts.
-- **Automatic validation** through Pydantic.
-- **Bidirectional synchronization** with RDF triplestores.
-- **Rich metadata preservation** in docstrings and class attributes.
-- **Semantically rich structured reasoning environments** for AI agents built on top of PydanticAI. By using the generated classes as structured output prompts, 
-we can greatly reduce the risk of hallucinations and the ability to automatically validate agentic outputs.
+- Define **type-safe** Python classes for every ontology concept.  
+- Leverage Pydantic for **automated input validation**.  
+- Allow round-trip **synchronization with RDF triple stores**.
+- Preserve labels, comments, annotations, and other custom metadata in docstrings. 
+- Enable AI-agent workflows via structured Pydantic models (e.g. reduce hallucinations, validate outputs).
 
-### Key Design Principles
+---
 
-1. **OGM Compatibility First**: We only guarantee support for OWL features that can be meaningfully represented in the OGM framework (see akg/ogm.py).
-2. **Practical Code Generation**: Generated code prioritizes usability and Python idioms over complete OWL compliance.
-3. **Well Defined Input Ontologies**: The pipeline includes many checks for structural consistency (e.g. lack of inheritance cycles among classes). 
-However, for now we assume as a pre-requisite that the inputted ontologies are logically and semantically consistent. We make no guarantees as to the quality of the generated scripts for mal-formed ontologies (e.g., semantic incorrectness of restrictions, non-valid property assertions on individuals, etc.).
-For details relating to the standards expected by RDF/OWL ontologies, please see the following documentation: https://www.w3.org/TR/owl-ref/. 
+## Limitations & Assumptions
+
+- **Structural Validity**: We only perform simple structural checks to the input ontologies (cycles, missing IRIs). Mal-formed inputs may lead to omissions of key features in the final Python script.
+- **Feature subset**: Only OWL constructs representable in `akg/ogm.py` are guaranteed to be fully parsed. Complex or incompatible features are flattened or documented.  
+- **Semantic well-formedness**: Input ontologies must be logically consistent. Misuse of restrictions or disjointness may yield valid Python that violates intended semantics.  
+- **Imports**: `owl:imports` statements are read and documented in ontology class docstrings but not fetched or merged. 
+
+For full OWL spec details, see the [W3C OWL 2 Web Ontology Language Document](https://www.w3.org/TR/owl-ref/).
+
+---
 
 ### Prerequisites
 
 - Python 3.10+  
 - `rdflib`  
-- `pydantic`  
+- `pydantic`
+
+### Input Requirements and Optimization
+Some implicit deduction logic is implemented throughout the pipeline for circumventing a lack of some of the following features. 
+However, for best performance, we recommend inputting ontologies which satisfy these constraints:
+
+- **Well-formed RDF/OWL**: Input files must be syntactically valid RDF (not circumventable)
+- **Explicit type declaration**: Ontologies should have explicit type declarations
+- **Unique IRIs**: All entities should have unique identifiers
+- **Resolvable references**: All referenced classes/properties should be defined
+
+---
 
 ## Quick Start
 
@@ -46,27 +66,42 @@ The main entry point for the pipeline is accessed through the `convert_ontology_
 ```python
 from akg.parser.ontology_to_ogm import convert_ontology_to_ogm
 
-# Convert an ontology file to Python code
+# Simple conversion
+convert_ontology_to_ogm("my_ontology.ttl")
+
+# With custom options
 convert_ontology_to_ogm(
-    input_file="my_ontology.ttl",
-    output_file="my_ontology.py"  # Optional, defaults to input_file.py
+    input_file="my_ontology.rdf",
+    output_file="generated_models.py", # Optional, defaults to input_file.py
+    rdf_format="xml",           # force RDF/XML parsing
+    property_style="compact",   # or "explicit" (defaults to "explicit")
+    print_process=True          # show progress messages
 )
 ```
-The `convert_ontology_to_ogm` function accepts the following parameters:
+The `convert_ontology_to_ogm` function contains the following parameters:
+
+| **Parameter**        | **Description**                                                                                                   |
+|----------------------|-------------------------------------------------------------------------------------------------------------------|
+| `input_file`         | Path to your ontology file (Turtle, RDF/XML, N-Triples, JSON-LD)                                                  |
+| `output_file`        | Destination Python module (defaults to `input_file.py`)                                                           |
+| `rdf_format`         | File format for the input ontology `"ttl"`, `"xml"`, `"nt"`, or `"json-ld"`. Auto-detection attempted if omitted  |
+| `property_style`     | `"explicit"` (individual classes) or `"compact"` (factory methods) for property definitions in code gen           | 
+| `print_process`      | Whether to print the statements describing the execution of the pipeline                                                                   |
+
+`property_style` options:
+- **"explicit":**
+```python
+class MyObjectProperty(ObjectProperty):
+    rdfs_isDefinedBy = MyOntology
+    rdfs_label_clz = {'uses unit'}
 ```
-- input_file: Path to input ontology file
-- output_file: Path to output Python file (defaults to input_file.py)
-- rdf_format: RDF format (auto-detected if None)
-- property_style: "explicit" (classes) or "compact" (factory methods)
-    - "explicit" example:
-        class MyObjectProperty(ObjectProperty):
-            rdfs_isDefinedBy = MyOntology
-            rdfs_label_clz = {'uses unit'}
-    - "compact" example:
-        MyObjectProperty = MyOntology.create_object_property('MyObjectProperty')
-        MyObjectProperty.rdfs_label_clz = {'uses unit'}
-- print_process: Whether to print the statements describing the execution of the pipeline
+- **"compact":**
+```python
+MyObjectProperty = MyOntology.create_object_property('MyObjectProperty')
+MyObjectProperty.rdfs_label_clz = {'uses unit'}
 ```
+
+---
 
 ## Architecture
 
@@ -78,13 +113,14 @@ The pipeline consists of four main stages:
 - Supports multiple formats: Turtle (.ttl), RDF/XML (.rdf, .owl), N-Triples (.nt), JSON-LD (.jsonld).
 
 ### 2. Parsing (parsing_helpers.py)
-- Extracts ontology components into structured metamodel classes (see `metamodels.py`).
+Walk the graph to build in-memory Pydantic metamodels (`akg.parser/metamodels.py`)
+- Extracts ontology components into structured metamodel classes.
 - Handles complex OWL expressions and property restrictions.
 - Flattens blank node expressions into relevant metamodel class definitions and restrictions.
 - Flattens collections and nested expressions (e.g. Unions for property domains) into native Python collection types.
 
 ### 3. Post-Processing (metamodel_post_processor.py)
-- Cleans redundant properties and restrictions.
+- Cleans and removes redundant properties and restrictions.
 - Resolves inheritance hierarchies.
 - Detects and reports circular dependencies.
 - Topologically sorts entities (classes and instances) based on their reference dependencies for valid code generation.
@@ -93,7 +129,9 @@ The pipeline consists of four main stages:
 - Generates executable Python code from the data stored in the metamodels.
 - Maps OWL constructs to OGM/Pydantic patterns.
 - Preserves metadata currently unsupported by the OGM in docstrings.
-- Dynamically determines needed imports and script sections (e.g. whether an ontology needs a section for Object Properties).
+- Dynamically determines necessary imports and script docstring.
+
+---
 
 ## OWL to Python Mapping Samples
 In this section we outline some of the most common examples of mappings from OWL constructs to OGM/Python code. The list is not an exhaustive outline of the pipeline's capabilities.
@@ -166,45 +204,42 @@ In this section we outline some of the most common examples of mappings from OWL
 | `rdf:type`               | Class used for instantiation                | `john = Employee(...)`                               |
 | Property assertions      | Constructor arguments                       | `Person(hasAge=30, hasChild=[jane])`                 |
 
+---
+
 ## Supported Features
-
-### Fully Supported
-
-#### Class Hierarchy
+### Class Hierarchy
 - Simple and multiple inheritance
 - Deep inheritance chains
 - Property inheritance and override
 
-#### Properties
+### Properties
 - Object and datatype properties
 - Functional properties
 - Property hierarchies (`rdfs:subPropertyOf`)
 - Property domains and ranges (including simple unions)
 
-#### Cardinality
+### Cardinality
 - Min, max, and exact cardinality
 - Qualified cardinality restrictions
 - Implicit Functional property inference
 
-#### Datatypes
+### Datatypes
 - All common XSD datatypes
 - Datatype restrictions (facets)
 - Literal enumerations
 - Union types for ranges
 
-#### Metadata
+### Metadata
 - Labels, comments, and version info
 - Custom annotation properties
 - Dublin Core metadata
 - Ontology-level metadata
 
-#### Individuals
+### Individuals
 - Named individuals with property values
 - Instance-to-instance relationships
 
-### Partially Supported
-
-#### Property Characteristics
+### Property Characteristics
 - `TransitiveProperty` - Supported with special base class
 - `FunctionalProperty` - Fully supported
 - `InverseFunctionalProperty` - Documented only
@@ -213,34 +248,37 @@ In this section we outline some of the most common examples of mappings from OWL
 - `ReflexiveProperty` - Documented only
 - `IrreflexiveProperty` - Documented only
 
-#### Class Expressions
+### Class Expressions
 - Simple intersections (converted to multiple inheritance)
 - Named class unions (for domains/ranges)
 - Other complex expressions preserved in docstrings
 
-#### Restrictions
+### Restrictions
 - Property restrictions on classes
-- `hasValue` restrictions (as defaults)
+- `hasValue` restrictions (mapped as default values for Pydantic fields)
 - `allValuesFrom` restrictions override property range
-- `someValuesFrom` (documented in doscstring only)
+- `someValuesFrom` (documented in docstring only)
+
+---
 
 ## Unsupported Features
-
 ### Advanced OWL Constructs
 - Property chains
 - Equivalent classes (beyond simple cases)
-- Disjoint classes
+- Disjoint classes 
 - Class complements
 - Complex intersections/unions
 
 ### Advanced Property Features
-- Inverse properties (no automatic bidirectional sync)
+- Inverse properties
 - Property keys
 - Negative property assertions
 - Property chain axioms
 
 ### Ontology Management
-- owl:imports (parsed but not dereferenced)
+- `owl:imports` (parsed but not dereferenced)
+
+---
 
 ## Usage Guide
 
@@ -255,7 +293,7 @@ convert_ontology_to_ogm("ontology.ttl")
 convert_ontology_to_ogm(
     input_file="ontology.rdf",
     output_file="generated_code.py",
-    rdf_format="xml",  # Force format (usually auto-detected)
+    rdf_format="xml",  # Force format (auto-detected by default)
     property_style="explicit",  # or "compact"
     print_process=True  # Show progress
 )
@@ -272,6 +310,8 @@ class hasAge(DatatypeProperty):
 hasAge = MyOntology.create_datatype_property('hasAge')
 hasAge.rdfs_label_clz = {"has age"}
 ```
+
+---
 
 ## Examples
 
