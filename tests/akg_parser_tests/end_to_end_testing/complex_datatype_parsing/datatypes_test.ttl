@@ -239,6 +239,8 @@ ex:hasStatus
 #    ex:Rating ∈ {1,2,3}  AND  minExclusive 0, maxExclusive 5
 ################################################################################
 
+ex:Review a owl:Class .
+
 ex:hasRating
     a owl:DatatypeProperty ;
     rdfs:domain ex:Review ;

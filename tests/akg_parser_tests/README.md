@@ -58,7 +58,12 @@ The `serialized_ontologies_for_testing/` directory contains a diverse collection
 - **GPT-Generated Ontologies:** Synthetic ontologies created using language models with carefully designed prompts to test specific OWL features (e.g., datatype restrictions and facets, class expressions and intersections, etc.)
 - **World Avatar Test Cases:** Files named `sample-tbox-template-input-{i}` (for i = 1 to 9) are sourced from [The World Avatar project](https://github.com/TheWorldAvatar/baselib/tree/main/src/test/resources/TBoxManagerTest)
 
----
+### Complex Datatype Parsing
+The `complex_datatype_parsing/` directory contains:
+- The `datatypes_test.ttl` ontology showcasing every common `XSD datatype`, the most common datatype restrictions, and named custom datatypes (including enumerations and unions of existing types).
+- The `datatypes_test.py` Python module, obtained from running `datatypes_test.ttl` through the `akg.parser` pipeline.
+
+This end-to-end conversion demonstrates the pipeline's ability to handle both standard and highly customized datatypes. 
 
 ## Ontology of Units of Measure (OM)
 
@@ -73,3 +78,5 @@ All relevant files can be found in the `end_to_end_testing/ontology_of_units_of_
 - **Code Generation**: The `cleaned_om.ttl` was processed through the `akg.parser` pipeline to generate `cleaned_om.py`, a complete Pythonic/OGM representation of the OM ontology.
 
 The successful conversion of OM to OGM Python code demonstrates the parser's capability to handle production-scale ontologies.
+
+---
