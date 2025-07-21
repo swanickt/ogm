@@ -636,16 +636,28 @@ class KnowledgeGraph(BaseModel):
                 # force=True is used to ensure that the model is rebuilt to accommodate inherited ForwardRefs
                 # see https://github.com/pydantic/pydantic/issues/12075
                 onto_cls.model_rebuild(force=True)
+                # rebuild field cache after model rebuild to handle any newly resolved forward references
+                onto_cls._process_field_info_cache()
             except Exception as e:
                 raise Exception(f'Constructing property_domain_range_lookup failed, class {onto_cls} is not fully built: {onto_cls.model_fields}') from e
             for p_iri, info in onto_cls.get_object_and_data_properties().items():
                 if p_iri not in property_domain_range_lookup:
                     property_domain_range_lookup[p_iri] = {'rdfs_domain': set(), 'rdfs_range': set()}
                 property_domain_range_lookup[p_iri]['rdfs_domain'].add(onto_cls.rdf_type)
-                tp, min_card, max_card = unpack_field_info(info['field'], onto_cls.model_fields[info['field']])
-                property_domain_range_lookup[p_iri]['rdfs_range'].add(
-                    tp.rdf_type if issubclass(info['type'], ObjectProperty) else _castPythonToXSD(tp)
-                )
+                tp, min_card, max_card = onto_cls.get_field_info_for_ogm(info['field'])
+                try:
+                    origin = get_origin(tp)
+                    if introspection.is_union_origin(origin):
+                        for union_member in get_args(tp):
+                            property_domain_range_lookup[p_iri]['rdfs_range'].add(
+                                union_member.rdf_type if issubclass(info['type'], ObjectProperty) else _castPythonToXSD(union_member)
+                            )
+                    else:
+                        property_domain_range_lookup[p_iri]['rdfs_range'].add(
+                            tp.rdf_type if issubclass(info['type'], ObjectProperty) else _castPythonToXSD(tp)
+                        )
+                except Exception as e:
+                    raise Exception(f'Error constructing property domain/range for {p_iri} and field {tp}: {e}')
         return property_domain_range_lookup
 
 
@@ -1265,6 +1277,8 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
     rdfs_label: SkipJsonSchema[Optional[Set[str]]] = Field(default_factory=set)
     instance_iri: SkipJsonSchema[str] = Field(default='')
     __irirefs__: ClassVar[Dict[str, str]] = None
+    # Cache for processed field information: {field_name: (unpacked_type, min_cardinality, max_cardinality)}
+    __field_info_cache__: ClassVar[Dict[str, Tuple[Type, int, int]]] = None
     # format of the cache for all properties: {property_name: property_object}
     _latest_cache: Dict[str, Any] = PrivateAttr(default_factory=dict)
     _exist_in_kg: bool = PrivateAttr(default=False)
@@ -1296,9 +1310,71 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             __irirefs__.update(cls.__mro__[i].__irirefs__ if hasattr(cls.__mro__[i], '__irirefs__') and cls.__mro__[i].__irirefs__ is not None else {})
         cls.__irirefs__ = __irirefs__
 
+        # process and cache field information for performance optimization
+        cls._process_field_info_cache()
+
     @classmethod
     def _init_instance_iri(cls) -> str:
         return _init_instance_iri(cls.rdfs_isDefinedBy.namespace_iri, cls.__name__)
+
+    @classmethod
+    def _process_field_info_cache(cls):
+        """
+        Process and cache field information for all model fields to avoid repeated computation.
+        This method is called during class initialisation to pre-compute expensive field processing.
+        """
+        if cls.__field_info_cache__ is None:
+            cls.__field_info_cache__ = {}
+
+        # only process fields that belong to this specific class (not inherited ones)
+        # unless the cache is empty, in which case we process all fields
+        if not cls.__field_info_cache__ and hasattr(cls, 'model_fields'):
+            try:
+                for field_name, field_info in cls.model_fields.items():
+                    # skip fields that are already cached (from parent classes)
+                    if field_name not in cls.__field_info_cache__:
+                        try:
+                            unpacked_type, min_card, max_card = unpack_field_info(field_name, field_info)
+                            cls.__field_info_cache__[field_name] = (unpacked_type, min_card, max_card)
+                        except Exception as e:
+                            # log the error but don't fail class creation
+                            # some fields might have forward references that aren't resolved yet
+                            warnings.warn(f"Failed to process field '{field_name}' in class {cls.__name__}: {e}")
+            except Exception as e:
+                # if model_fields is not available yet (during class creation), we'll try again later
+                warnings.warn(f"Could not process field cache for {cls.__name__}: {e}")
+
+    @classmethod
+    def get_field_info_for_ogm(cls, field_name: str) -> Tuple[Type, int, int]:
+        """
+        Get cached field information of a given field name for used by OGM.
+
+        Args:
+            field_name: Name of the field to get information for
+
+        Returns:
+            Tuple of (unpacked_type, min_cardinality, max_cardinality)
+
+        Raises:
+            KeyError: If field is not found
+            ValueError: If field info could not be processed
+        """
+        if cls.__field_info_cache__ is None:
+            cls._process_field_info_cache()
+
+        if field_name in cls.__field_info_cache__:
+            return cls.__field_info_cache__[field_name]
+
+        # If not in cache, try to process it now (might be a new field or forward ref now resolved)
+        if field_name in cls.model_fields:
+            try:
+                unpacked_type, min_card, max_card = unpack_field_info(field_name, cls.model_fields[field_name])
+                cls.__field_info_cache__[field_name] = (unpacked_type, min_card, max_card)
+                return (unpacked_type, min_card, max_card)
+            except Exception as e:
+                raise ValueError(f"Could not process field '{field_name}' in class {cls.__name__}: {e}")
+
+        raise KeyError(f"Field '{field_name}' not found in class {cls.__name__}")
 
     def __new__(cls, **data):
         # this is called before the __init__ method
@@ -1570,6 +1646,8 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             # force=True is used to ensure that the model is rebuilt to accommodate inherited ForwardRefs
             # see https://github.com/pydantic/pydantic/issues/12075
             target_clz.model_rebuild(force=True)
+            # rebuild field cache after model rebuild to handle any newly resolved forward references
+            target_clz._process_field_info_cache()
             KnowledgeGraph._add_iri_to_loading(target_clz.shallow_construct(instance_iri=iri))
 
             # instead of calling cls.get_object_properties() and cls.get_data_properties()
@@ -1584,7 +1662,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             for op_iri, op_dct in ops.items():
                 # TODO NOTE optimise below, it's very ugly now...
                 if op_iri in props:
-                    c_tp: GraphBaseModel = unpack_field_info(op_dct['type'], target_clz.model_fields[op_dct['field']])[0]
+                    c_tp: GraphBaseModel = target_clz.get_field_info_for_ogm(op_dct['field'])[0]
                     if flag_pull:
                         _op_field = c_tp.pull_from_kg(props[op_iri], query_client, recursive_depth, force_overwrite_local) # list of objects
                     else:
@@ -1611,7 +1689,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             for dp_iri, dp_dct in dps.items():
                 if dp_iri in props:
                     # here we need to convert the data property to the correct type
-                    _dp_tp = unpack_field_info(dp_dct['type'], target_clz.model_fields[dp_dct['field']])[0]
+                    _dp_tp = target_clz.get_field_info_for_ogm(dp_dct['field'])[0]
                     # TODO NOTE optimise below, it's very ugly now...
                     _dp_field = [_dp_tp(_) for _ in props[dp_iri]]
                     if bool(get_origin(target_clz.model_fields[dp_dct['field']].annotation)):
@@ -1654,7 +1732,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                         # but triple <a> <to_b> <b> does not exist in the KG
                         # this code then ensures the cache of object `b` is accurate
                         # TODO [future] below query can be combined with those connected in the KG to save amount of queries
-                        c_tp: GraphBaseModel = unpack_field_info(op_dct['type'], target_clz.model_fields[op_dct['field']])[0]
+                        c_tp: GraphBaseModel = target_clz.get_field_info_for_ogm(op_dct['field'])[0]
                         _o = getattr(inst, op_dct['field'])
                         _o = _to_set(_o) if _o is not None else set()
                         c_tp.pull_from_kg(
@@ -1812,7 +1890,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         # add cardinality for object and data properties
         for prop_iri, prop_dct in cls.get_object_and_data_properties().items():
             prop = prop_dct['type']
-            tp, min_car, max_car = unpack_field_info(prop_dct['field'], cls.model_fields[prop_dct['field']])
+            tp, min_car, max_car = cls.get_field_info_for_ogm(prop_dct['field'])
             if any([bool(min_car), max_car not in (None, math.inf, float('inf'))]):
                 restriction = BNode()
                 flag_qualified_cardinality = False
@@ -1850,13 +1928,10 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             return
         traversed_iris.add(self.instance_iri)
         for f, cached in self._latest_cache.items():
-            # f_field_info = self.__class__.model_fields[f]
-            # f_tp, _, _ = unpack_field_info(f, f_field_info)
             prop_iri = self.__class__.__irirefs__.get(f, None)
             if bool(prop_iri):
                 prop = KnowledgeGraph.property_lookup[prop_iri]
                 if issubclass(prop, ObjectProperty):
-                # if ObjectProperty._is_inherited(f_tp):
                     _o = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
                     disconnected_object_properties = cached - _o
                     for o in disconnected_object_properties:
@@ -1866,13 +1941,9 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         # secondly (and finally), create cache for all currently connected properties
         recursive_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else max(recursive_depth - 1, -1)
         for f, prop_iri in self.__irirefs__.items():
-            # field_info = self.__class__.model_fields[f]
-            # tp, _, _ = unpack_field_info(f, field_info)
             prop = KnowledgeGraph.property_lookup[prop_iri]
-            # if DatatypeProperty._is_inherited(tp):
             if issubclass(prop, DatatypeProperty):
                 self._latest_cache[f] = _to_set(copy.deepcopy(getattr(self, f)))
-            # elif ObjectProperty._is_inherited(tp):
             elif issubclass(prop, ObjectProperty):
                 _set_for_comparison = set()
                 _o = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
