@@ -125,6 +125,65 @@ def _castPythonToXSD(python_clz):
             return dType
 
 
+def create_owl_datatype_restriction(g: Graph, base_datatype: URIRef, constraints: List[Any]) -> URIRef:
+    if not constraints:
+        return base_datatype
+
+    # create blank node for the restriction
+    restriction = BNode()
+    g.add((restriction, RDF.type, RDFS.Datatype))
+    g.add((restriction, RDF.type, OWL.Restriction))
+    g.add((restriction, OWL.onDatatype, base_datatype))
+
+    # create list of restrictions
+    restrictions_list = BNode()
+    g.add((restriction, OWL.withRestrictions, restrictions_list))
+
+    restriction_nodes = []
+    for constraint in constraints:
+        constraint_node = BNode()
+        restriction_nodes.append(constraint_node)
+
+        # handle different types of constraints
+        if hasattr(constraint, 'gt'):
+            # greater than (exclusive)
+            g.add((constraint_node, XSD.minExclusive, Literal(constraint.gt, datatype=base_datatype)))
+        elif hasattr(constraint, 'ge'):
+            # greater than or equal (inclusive)
+            g.add((constraint_node, XSD.minInclusive, Literal(constraint.ge, datatype=base_datatype)))
+        elif hasattr(constraint, 'lt'):
+            # less than (exclusive)
+            g.add((constraint_node, XSD.maxExclusive, Literal(constraint.lt, datatype=base_datatype)))
+        elif hasattr(constraint, 'le'):
+            # less than or equal (inclusive)
+            g.add((constraint_node, XSD.maxInclusive, Literal(constraint.le, datatype=base_datatype)))
+        elif hasattr(constraint, 'min_length'):
+            # string minimum length
+            g.add((constraint_node, XSD.minLength, Literal(constraint.min_length, datatype=XSD.nonNegativeInteger)))
+        elif hasattr(constraint, 'max_length'):
+            # string maximum length
+            g.add((constraint_node, XSD.maxLength, Literal(constraint.max_length, datatype=XSD.nonNegativeInteger)))
+        elif hasattr(constraint, 'pattern'):
+            # regular expression pattern
+            g.add((constraint_node, XSD.pattern, Literal(constraint.pattern)))
+
+    # create rdf list for restrictions
+    if restriction_nodes:
+        current_list_node = restrictions_list
+        for i, node in enumerate(restriction_nodes):
+            g.add((current_list_node, RDF.first, node))
+            if i < len(restriction_nodes) - 1:
+                next_list_node = BNode()
+                g.add((current_list_node, RDF.rest, next_list_node))
+                current_list_node = next_list_node
+            else:
+                g.add((current_list_node, RDF.rest, RDF.nil))
+    else:
+        g.add((restrictions_list, RDF.rest, RDF.nil))
+
+    return restriction
+
+
 def unpack_field_info(field_name: str, field_info: FieldInfo):
     # TODO handle:
     # [] default values
@@ -384,6 +443,10 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
     else:
         # this is not a container type - use field metadata plus element metadata
         cardinality_metadata = list(field_info.metadata) + element_metadata
+        # for non-container types, field_info.metadata should also be included in element_metadata
+        # this handles cases like Annotated[int, Field(gt=0, le=10)] where Pydantic has
+        # unwrapped the annotation to int and moved constraints to field_info.metadata
+        element_metadata.extend(field_info.metadata)
 
     # process the unwrapped annotation to get the base type
     unpacked_type = process_annotation(unwrapped_annotation)
@@ -443,7 +506,7 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
     else:
         min_card, max_card = 1, 1
 
-    return unpacked_type, min_card, max_card
+    return unpacked_type, min_card, max_card, element_metadata
 
 
 class KnowledgeGraph(BaseModel):
@@ -628,7 +691,7 @@ class KnowledgeGraph(BaseModel):
 
         Returns:
             Dict[str, Dict[str, str]]: The dictionary of property domain and range lookup,
-                in the format of {predicate_iri: {'rdfs_domain': set, 'rdfs_range': set}}
+                in the format of {predicate_iri: {'rdfs_domain': set, 'rdfs_range': set, 'constraint_metadata': dict}}
         """
         property_domain_range_lookup = {}
         for onto_cls in cls.class_lookup.values():
@@ -642,9 +705,13 @@ class KnowledgeGraph(BaseModel):
                 raise Exception(f'Constructing property_domain_range_lookup failed, class {onto_cls} is not fully built: {onto_cls.model_fields}') from e
             for p_iri, info in onto_cls.get_object_and_data_properties().items():
                 if p_iri not in property_domain_range_lookup:
-                    property_domain_range_lookup[p_iri] = {'rdfs_domain': set(), 'rdfs_range': set()}
+                    property_domain_range_lookup[p_iri] = {'rdfs_domain': set(), 'rdfs_range': set(), 'constraint_metadata': {}}
                 property_domain_range_lookup[p_iri]['rdfs_domain'].add(onto_cls.rdf_type)
-                tp, min_card, max_card = onto_cls.get_field_info_for_ogm(info['field'])
+                tp, min_card, max_card, constraint_metadata = onto_cls.get_field_info_for_ogm(info['field'])
+
+                # store constraint metadata for this property and domain
+                if constraint_metadata:
+                    property_domain_range_lookup[p_iri]['constraint_metadata'][onto_cls.rdf_type] = constraint_metadata
                 try:
                     origin = get_origin(tp)
                     if introspection.is_union_origin(origin):
@@ -803,18 +870,22 @@ class BaseOntology(BaseModel):
         property_domain_range_lookup = KnowledgeGraph._construct_property_domain_range_lookup()
         if bool(cls.object_property_lookup):
             for prop in cls.object_property_lookup.values():
+                prop_lookup = property_domain_range_lookup.get(prop.predicate_iri, {'rdfs_domain': set(), 'rdfs_range': set(), 'constraint_metadata': {}})
                 g = prop._export_to_owl(
                     g,
-                    property_domain_range_lookup.get(prop.predicate_iri, {'rdfs_domain': set()})['rdfs_domain'],
-                    property_domain_range_lookup.get(prop.predicate_iri, {'rdfs_range': set()})['rdfs_range'],
+                    prop_lookup['rdfs_domain'],
+                    prop_lookup['rdfs_range'],
+                    prop_lookup['constraint_metadata']
                 )
         # handle all data properties
         if bool(cls.data_property_lookup):
             for prop in cls.data_property_lookup.values():
+                prop_lookup = property_domain_range_lookup.get(prop.predicate_iri, {'rdfs_domain': set(), 'rdfs_range': set(), 'constraint_metadata': {}})
                 g = prop._export_to_owl(
                     g,
-                    property_domain_range_lookup.get(prop.predicate_iri, {'rdfs_domain': set()})['rdfs_domain'],
-                    property_domain_range_lookup.get(prop.predicate_iri, {'rdfs_range': set()})['rdfs_range'],
+                    prop_lookup['rdfs_domain'],
+                    prop_lookup['rdfs_range'],
+                    prop_lookup['constraint_metadata']
                 )
 
         return g
@@ -1064,6 +1135,7 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
         g: Graph,
         rdfs_domain: set,
         rdfs_range: set,
+        constraint_metadata: dict = None,
         is_object_property: bool = True
     ) -> Graph:
         """
@@ -1125,10 +1197,31 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
             warnings.warn(f'Warning: property {cls} has no range to be added, i.e. it is not used by any classes!')
         elif len(rdfs_range) == 1:
             for r in rdfs_range:
-                g.add((URIRef(property_iri), RDFS.range, URIRef(r)))
+                # check if this is a data property with constraints
+                if not is_object_property and constraint_metadata:
+                    # for data properties, check if any domain has constraints for this range
+                    has_constraints = any(
+                        constraint_metadata.get(domain, [])
+                        for domain in rdfs_domain
+                    )
+
+                    if has_constraints:
+                        # collect all constraints from all domains
+                        all_constraints = []
+                        for domain in rdfs_domain:
+                            all_constraints.extend(constraint_metadata.get(domain, []))
+
+                        # create a datatype restriction
+                        restriction = create_owl_datatype_restriction(g, URIRef(r), all_constraints)
+                        g.add((URIRef(property_iri), RDFS.range, restriction))
+                    else:
+                        g.add((URIRef(property_iri), RDFS.range, URIRef(r)))
+                else:
+                    g.add((URIRef(property_iri), RDFS.range, URIRef(r)))
         else:
             # union of class as range
             # TODO union of union won't work for now
+            # TODO handle constraints for union ranges
             bn = BNode()
             bn_union = BNode()
             g.add((bn, RDF.type, OWL.Class))
@@ -1277,9 +1370,9 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
     rdfs_label: SkipJsonSchema[Optional[Set[str]]] = Field(default_factory=set)
     instance_iri: SkipJsonSchema[str] = Field(default='')
     __irirefs__: ClassVar[Dict[str, str]] = None
-    # Cache for processed field information: {field_name: (unpacked_type, min_cardinality, max_cardinality)}
-    __field_info_cache__: ClassVar[Dict[str, Tuple[Type, int, int]]] = None
-    # format of the cache for all properties: {property_name: property_object}
+    # __field_info_cache__ - cache for processed field information: {field_name: (unpacked_type, min_cardinality, max_cardinality, constraint_metadata)}
+    __field_info_cache__: ClassVar[Dict[str, Tuple[Type, int, int, List[Any]]]] = None
+    # _latest_cache - format of the cache for all properties: {property_name: property_object}
     _latest_cache: Dict[str, Any] = PrivateAttr(default_factory=dict)
     _exist_in_kg: bool = PrivateAttr(default=False)
     _is_shallow: bool = PrivateAttr(default=True)
@@ -1330,12 +1423,13 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         # unless the cache is empty, in which case we process all fields
         if not cls.__field_info_cache__ and hasattr(cls, 'model_fields'):
             try:
-                for field_name, field_info in cls.model_fields.items():
+                for field_name in cls.__irirefs__:
                     # skip fields that are already cached (from parent classes)
                     if field_name not in cls.__field_info_cache__:
+                        field_info = cls.model_fields[field_name]
                         try:
-                            unpacked_type, min_card, max_card = unpack_field_info(field_name, field_info)
-                            cls.__field_info_cache__[field_name] = (unpacked_type, min_card, max_card)
+                            unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info(field_name, field_info)
+                            cls.__field_info_cache__[field_name] = (unpacked_type, min_card, max_card, constraint_metadata)
                         except Exception as e:
                             # log the error but don't fail class creation
                             # some fields might have forward references that aren't resolved yet
@@ -1345,7 +1439,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                 warnings.warn(f"Could not process field cache for {cls.__name__}: {e}")
 
     @classmethod
-    def get_field_info_for_ogm(cls, field_name: str) -> Tuple[Type, int, int]:
+    def get_field_info_for_ogm(cls, field_name: str) -> Tuple[Type, int, int, List[Any]]:
         """
         Get cached field information of a given field name for used by OGM.
 
@@ -1353,7 +1447,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             field_name: Name of the field to get information for
 
         Returns:
-            Tuple of (unpacked_type, min_cardinality, max_cardinality)
+            Tuple of (unpacked_type, min_cardinality, max_cardinality, constraint_metadata)
 
         Raises:
             KeyError: If field is not found
@@ -1365,12 +1459,12 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         if field_name in cls.__field_info_cache__:
             return cls.__field_info_cache__[field_name]
 
-        # If not in cache, try to process it now (might be a new field or forward ref now resolved)
-        if field_name in cls.model_fields:
+        # if not in cache, try to process it now (might be a new field or forward ref now resolved)
+        if field_name in cls.__irirefs__:
             try:
-                unpacked_type, min_card, max_card = unpack_field_info(field_name, cls.model_fields[field_name])
-                cls.__field_info_cache__[field_name] = (unpacked_type, min_card, max_card)
-                return (unpacked_type, min_card, max_card)
+                unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info(field_name, cls.model_fields[field_name])
+                cls.__field_info_cache__[field_name] = (unpacked_type, min_card, max_card, constraint_metadata)
+                return (unpacked_type, min_card, max_card, constraint_metadata)
             except Exception as e:
                 raise ValueError(f"Could not process field '{field_name}' in class {cls.__name__}: {e}")
 
@@ -1890,7 +1984,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         # add cardinality for object and data properties
         for prop_iri, prop_dct in cls.get_object_and_data_properties().items():
             prop = prop_dct['type']
-            tp, min_car, max_car = cls.get_field_info_for_ogm(prop_dct['field'])
+            tp, min_car, max_car, constraint_metadata = cls.get_field_info_for_ogm(prop_dct['field'])
             if any([bool(min_car), max_car not in (None, math.inf, float('inf'))]):
                 restriction = BNode()
                 flag_qualified_cardinality = False
@@ -2339,18 +2433,21 @@ class ObjectProperty(GraphBaseProperty):
         cls.rdfs_isDefinedBy._register_object_property(cls)
 
     @classmethod
-    def _export_to_owl(cls, g: Graph, rdfs_domain: set, rdfs_range: set) -> Graph:
+    def _export_to_owl(cls, g: Graph, rdfs_domain: set, rdfs_range: set, constraint_metadata: dict = None) -> Graph:
         """
         This function exports the triples of the object property to an OWL ontology.
         It calls the super class function with the flag 'is_object_property' set to True.
 
         Args:
             g (Graph): The rdflib.Graph object to which the triples will be added
+            rdfs_domain (set): The set of IRIs that are the domain of the property
+            rdfs_range (set): The set of IRIs that are the range of the property
+            constraint_metadata (dict): Constraint metadata for the property (not used for object properties)
 
         Returns:
             Graph: The rdflib.Graph object with the added triples
         """
-        return super()._export_to_owl(g, rdfs_domain, rdfs_range, True)
+        return super()._export_to_owl(g, rdfs_domain, rdfs_range, constraint_metadata, True)
 
     @classmethod
     def _add_to_graph(cls, g: Graph, s: str, o: Any) -> Graph:
@@ -2470,18 +2567,21 @@ class DatatypeProperty(GraphBaseProperty):
         cls.rdfs_isDefinedBy._register_data_property(cls)
 
     @classmethod
-    def _export_to_owl(cls, g: Graph, rdfs_domain: set, rdfs_range: set) -> Graph:
+    def _export_to_owl(cls, g: Graph, rdfs_domain: set, rdfs_range: set, constraint_metadata: dict = None) -> Graph:
         """
         This function exports the triples of the data property to an OWL ontology.
         It calls the super class function with the flag 'is_object_property' set to False.
 
         Args:
             g (Graph): The rdflib.Graph object to which the triples will be added
+            rdfs_domain (set): The set of IRIs that are the domain of the property
+            rdfs_range (set): The set of IRIs that are the range of the property
+            constraint_metadata (dict): Constraint metadata for the property
 
         Returns:
             Graph: The rdflib.Graph object with the added triples
         """
-        return super()._export_to_owl(g, rdfs_domain, rdfs_range, False)
+        return super()._export_to_owl(g, rdfs_domain, rdfs_range, constraint_metadata, False)
 
     @classmethod
     def _add_to_graph(cls, g: Graph, s: str, o: Any) -> Graph:
