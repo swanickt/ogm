@@ -1674,22 +1674,54 @@ Inherits from: GraphBaseModel
         """
         Improved string representation that shows object state.
         This helps with debugging and understanding object lifecycle.
+        Safe against circular references.
         """
-        state_indicator = {
-            ObjectState.SHALLOW: "SHALLOW",
-            ObjectState.LOADING: "LOADING",
-            ObjectState.LOADED: "LOADED",
-        }.get(self._state, "")
+        # use getattr with default to safely access _state without triggering recursion
+        # check if we're already in a repr call to prevent infinite recursion
+        if hasattr(self, '_in_repr') and self._in_repr:
+            return f"{self.__class__.__name__}(instance_iri='{getattr(self, 'instance_iri', 'UNKNOWN')}')"
 
-        # get the base repr and filter out internal flags
-        base_repr = super().__repr__()
+        try:
+            # set flag to prevent recursive calls
+            object.__setattr__(self, '_in_repr', True)
 
-        # remove internal flags from the representation
-        internal_flags = ['_shallow_construct=True', '_replacing_shallow=True']
-        for flag in internal_flags:
-            base_repr = base_repr.replace(f', {flag}', '').replace(f'{flag}, ', '').replace(flag, '')
+            # safely get state
+            state = None
+            try:
+                state = self._state
+            except (AttributeError, RecursionError):
+                # try accessing through private dict
+                try:
+                    if hasattr(self, '__pydantic_private__') and self.__pydantic_private__:
+                        state = self.__pydantic_private__.get('_state')
+                except (AttributeError, RecursionError):
+                    pass
 
-        return f'[{state_indicator}] {base_repr}'
+            state_indicator = {
+                ObjectState.SHALLOW: "SHALLOW",
+                ObjectState.LOADING: "LOADING",
+                ObjectState.LOADED: "LOADED",
+            }.get(state, "UNKNOWN")
+
+            # create a safe representation
+            try:
+                # get the base repr and filter out internal flags
+                base_repr = super().__repr__()
+
+                # remove internal flags from the representation
+                internal_flags = ['_shallow_construct=True', '_replacing_shallow=True']
+                for flag in internal_flags:
+                    base_repr = base_repr.replace(f', {flag}', '').replace(f'{flag}, ', '').replace(flag, '')
+
+                return f'[{state_indicator}] {base_repr}'
+            except RecursionError:
+                # fallback for circular references
+                return f"[{state_indicator}] {self.__class__.__name__}(instance_iri='{getattr(self, 'instance_iri', 'UNKNOWN')}')"
+
+        finally:
+            # clean up the flag so it can still appear in other contexts
+            if hasattr(self, '_in_repr'):
+                object.__delattr__(self, '_in_repr')
 
     def model_post_init(self, __context: Any) -> None:
         """
@@ -2300,9 +2332,12 @@ Inherits from: GraphBaseModel
 
     def revert_local_changes(self):
         """ This function reverts the local changes made to the python object to cached values. """
-        for f, prop_iri in self.__irirefs__.items():
-            field_info = self.__class__.model_fields[f]
-            setattr(self, f, copy.deepcopy(self._latest_cache.get(f, None)))
+        # for f, prop_iri in self.__irirefs__.items():
+        #     field_info = self.__class__.model_fields[f]
+        #     setattr(self, f, copy.deepcopy(self._latest_cache.get(f, None)))
+        # TODO revisit after implementing the new cache system
+        # see https://github.com/jb2197/akg4pyscf/issues/15
+        raise NotImplementedError("This function is not implemented yet.")
 
     def _update_according_to_fetch(self, fetched: dict, flag_connect_object: bool, force_overwrite_local: bool = False):
         """
