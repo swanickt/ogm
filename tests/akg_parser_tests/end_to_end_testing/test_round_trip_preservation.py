@@ -134,7 +134,7 @@ def roundtrip_owl_isomorphism_check(original_py: Path, ontology_cls_name: str, t
     normalize_graph(first_graph)
     normalize_graph(second_graph)
 
-    if not isomorphic(g1, g2) or not isomorphic(first_graph, second_graph):
+    if (not isomorphic(g1, g2)) or (not isomorphic(first_graph, second_graph)):
         _, only1, only2 = graph_diff(g1, g2)
         msg = []
         if len(only1):
@@ -146,6 +146,9 @@ def roundtrip_owl_isomorphism_check(original_py: Path, ontology_cls_name: str, t
 @pytest.mark.parametrize("script_py,cls_name", [
     (Path("ogm_scripts_for_testing/ontopyscf.py"), "PyscfOntology"),
     (Path("ogm_scripts_for_testing/ontoresearchgroup.py"), "ontoresearchgroup"),
+    (Path("ogm_scripts_for_testing/ontofruit.py"), "ontofruit"),
+    (Path("ogm_scripts_for_testing/datatypes_ontology.py"), "test"),
+    (Path("ogm_scripts_for_testing/sample-tbox-template-input-6.py"), "TestTBox_owl"),
     # add more modules+classes here
 ])
 def test_round_trip_preservation(tmp_path: Path, script_py, cls_name):

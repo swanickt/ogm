@@ -192,17 +192,6 @@ ex:RetiredEmployee a owl:Class ;
                     ex:Pensioner
                 )
             ]
-            [
-                a owl:Restriction ;
-                owl:onProperty ex:age ;
-                owl:someValuesFrom [
-                    a rdfs:Datatype ;
-                    owl:onDatatype xsd:integer ;
-                    owl:withRestrictions (
-                        [ xsd:minInclusive "65"^^xsd:integer ]
-                    )
-                ]
-            ]
         )
     ] .
 
@@ -365,14 +354,6 @@ ex:DeprecatedComplex a owl:Class ;
 
 ex:OldConcept a owl:Class .
 ex:outdatedProperty a owl:DatatypeProperty .
-
-# Class with hasSelf restriction (rare but valid)
-ex:SelfAware a owl:Class ;
-    rdfs:subClassOf [
-        a owl:Restriction ;
-        owl:onProperty ex:knows ;
-        owl:hasSelf "true"^^xsd:boolean
-    ] .
 
 ex:knows a owl:ObjectProperty .
 

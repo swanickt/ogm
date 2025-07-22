@@ -85,5 +85,5 @@ class ArtificialIntelligence(ResearchField):
 class MaterialsScience(ResearchField):
     rdfs_comment_clz = {'The field of materials science within the research group.'}
 
-class MachineLearning(ArtificialIntelligence, ResearchField):
+class MachineLearning(ArtificialIntelligence):
     rdfs_comment_clz = {'A subfield of artificial intelligence focused on machine learning.'}

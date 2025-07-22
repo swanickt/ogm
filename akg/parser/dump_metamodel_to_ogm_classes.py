@@ -41,6 +41,7 @@ from copy import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from akg.parser.metamodels import Metamodel, OntologyInfo, PropertyInfo, RestrictionNode
@@ -91,7 +92,7 @@ def generate_script_docstring(metamodel: Metamodel, input_file: str) -> List[str
     lines = [
         '"""',
         'Auto-generated Pydantic/OGM models from OWL ontologies or RDF Knowledge Graph',
-        f'Generated from input file: {input_file}',
+        f'Generated from input file: {Path(input_file).name}',
         f'Generated (UTC): {timestamp}',
         '',
         'Ontologies:'
@@ -100,9 +101,9 @@ def generate_script_docstring(metamodel: Metamodel, input_file: str) -> List[str
     for ont in sorted(metamodel.ontologies.values(), key=lambda o: o.python_name):
         lines.append(f'  - {ont.python_name}: {ont.namespace_iri}')
         if ont.title:
-            lines.append(f'    Title: {ont.title}'.replace("\\", "\\\\"))
+            lines.append(f'    Title: {ont.title!r}')
         if ont.creators:
-            lines.append(f'    Creators: {", ".join(ont.creators)}'.replace("\\", "\\\\"))
+            lines.append(f'    Creators: {", ".join(ont.creators)!r}')
 
     lines.append('"""')
     lines.append("")
@@ -115,20 +116,34 @@ def format_extra_metadata_for_docstring(owl_metadata: dict, indent: int = 4) -> 
     lines = []
     IND = " " * indent
     for key, value in owl_metadata.items():
+        if key == 'unsupported_restrictions':
+            lines.append(f"{IND}Unsupported OWL Restrictions (documented for reference):")
+            for prop_name, restrictions in value.items():
+                lines.append(f"{IND*2}Property '{prop_name}':")
+                for restriction in restrictions:
+                    if 'someValuesFrom' in restriction:
+                        lines.append(f"{IND*3}- owl:someValuesFrom: {restriction['someValuesFrom']}")
+                    elif 'allValuesFrom' in restriction:
+                        lines.append(f"{IND*3}- owl:allValuesFrom: {restriction['allValuesFrom']}")
+                    # Add other restriction types as needed
+                    for k, v in restriction.items():
+                        if k not in ['on_property', 'someValuesFrom', 'allValuesFrom']:
+                            lines.append(f"{IND*3}- {k}: {v}")
+
         # Title-case and pretty print the key
-        if key == 'custom_annotations' and isinstance(value, list):
+        elif key == 'custom_annotations' and isinstance(value, list):
             # lines.append("")
             lines.append(f"{IND}Custom Annotations:")
             for annotation in value:
-                lines.append(f"{IND*2}- annotation: {annotation.get('annotation')}".replace("\\", "\\\\"))
+                lines.append(f"{IND*2}- annotation: {annotation.get('annotation')!r}")
                 if 'label' in annotation:
-                    lines.append(f"{IND*3}annotation label: {annotation['label']}".replace("\\", "\\\\"))
+                    lines.append(f"{IND*3}annotation label: {annotation['label']!r}")
                 if 'description' in annotation:
-                    lines.append(f"{IND*3}annotation description: {annotation['description']}".replace("\\", "\\\\"))
+                    lines.append(f"{IND*3}annotation description: {annotation['description']!r}")
                 if 'comment' in annotation:
-                    lines.append(f"{IND*3}annotation comment: {annotation['comment']}".replace("\\", "\\\\"))
+                    lines.append(f"{IND*3}annotation comment: {annotation['comment']!r}")
                 if 'values' in annotation:
-                    lines.append(f"{IND*3}value(s): {', '.join(map(str, annotation['values']))}".replace("\\", "\\\\"))
+                    lines.append(f"{IND*3}value(s): {', '.join(map(str, annotation['values']))!r}")
         elif isinstance(value, list):
             joined = ", ".join(str(v) for v in value)
             lines.append(f"{IND}{key}: {joined}")
@@ -156,19 +171,19 @@ def generate_ontologies(metamodel: Metamodel, ctx: ConditionalImports) -> List[s
     def _ontology_docstring(ont: OntologyInfo) -> List[str]:
         docstring_lines = []
         if ont.title:
-            docstring_lines.append(f"Title: {ont.title}".replace("\\", "\\\\"))
+            docstring_lines.append(f"Title: {ont.title!r}")
         if ont.labels:
-            docstring_lines.append(f"Label(s): {', '.join(ont.labels)}".replace("\\", "\\\\"))
+            docstring_lines.append(f"Label(s): {', '.join(ont.labels)!r}")
         if ont.description:
-            docstring_lines.append(f"Description: {ont.description}".replace("\\", "\\\\"))
+            docstring_lines.append(f"Description: {ont.description!r}")
         if ont.creators:
-            docstring_lines.append(f"Creator(s): {', '.join(ont.creators)}".replace("\\", "\\\\"))
+            docstring_lines.append(f"Creator(s): {', '.join(ont.creators)!r}")
         if ont.date:
-            docstring_lines.append(f"Date: {ont.date}".replace("\\", "\\\\"))
+            docstring_lines.append(f"Date: {ont.date!r}")
         if ont.imports:
-            docstring_lines.append(f"Import(s): {', '.join(ont.imports)}".replace("\\", "\\\\"))
+            docstring_lines.append(f"Import(s): {', '.join(ont.imports)!r}")
         if ont.identifiers:
-            docstring_lines.append(f"Identifier(s): {', '.join(ont.identifiers)}".replace("\\", "\\\\"))
+            docstring_lines.append(f"Identifier(s): {', '.join(ont.identifiers)!r}")
         if ont.owl_metadata:
             docstring_lines.append(f"Extra Metadata/Annotations/Semantics for {ont.python_name}:")
             docstring_lines.extend(format_extra_metadata_for_docstring(ont.owl_metadata, indent=4))
@@ -197,9 +212,9 @@ def generate_ontologies(metamodel: Metamodel, ctx: ConditionalImports) -> List[s
         # if ont.namespace_iri:
         #     lines.append(f'    namespace_iri = "{ont.namespace_iri}"')
         if ont.comments:
-            lines.append(f'    rdfs_comment = {repr(set(ont.comments))}'.replace("\\", "\\\\"))
+            lines.append(f'    rdfs_comment = {repr(set(ont.comments))}')
         if ont.owl_version_info:
-            lines.append(f'    owl_versionInfo = "{ont.owl_version_info}"'.replace("\\", "\\\\"))
+            lines.append(f'    owl_versionInfo = {ont.owl_version_info!r}')
 
         lines.append("") # blank line after each ontology class
 
@@ -277,9 +292,9 @@ def generate_object_properties(metamodel: Metamodel, ordered_ontology_data: dict
                 else:
                     lines.append(f"{prop_name} = {ont_python_name}.create_object_property('{prop_name}')")
                 if prop_info.labels:
-                    lines.append(f"{prop_name}.rdfs_label_clz = {repr(set(prop_info.labels))}".replace("\\", "\\\\"))
+                    lines.append(f"{prop_name}.rdfs_label_clz = {repr(set(prop_info.labels))}")
                 if prop_info.comments:
-                    lines.append(f"{prop_name}.rdfs_comment_clz = {repr(set(prop_info.comments))}".replace("\\", "\\\\"))
+                    lines.append(f"{prop_name}.rdfs_comment_clz = {repr(set(prop_info.comments))}")
                 # lines.append(f"{prop_name}.predicate_iri = {repr(prop_info.iri)}")
                 docstring_lines = _property_docstring(prop_info)
                 if docstring_lines:
@@ -318,9 +333,9 @@ def generate_object_properties(metamodel: Metamodel, ordered_ontology_data: dict
                 lines.append(f'    rdfs_isDefinedBy = {ont_python_name}')
                 # lines.append(f'    predicate_iri = {repr(prop_info.iri)}')
                 if prop_info.comments:
-                    lines.append(f'    rdfs_comment_clz = {repr(set(prop_info.comments))}'.replace("\\", "\\\\"))
+                    lines.append(f'    rdfs_comment_clz = {repr(set(prop_info.comments))}')
                 if prop_info.labels:
-                    lines.append(f'    rdfs_label_clz = {repr(set(prop_info.labels))}'.replace("\\", "\\\\"))
+                    lines.append(f'    rdfs_label_clz = {repr(set(prop_info.labels))}')
                 lines.append("")
 
     if has_some_object_property:
@@ -366,9 +381,9 @@ def generate_datatype_properties(metamodel: Metamodel, ordered_ontology_data: di
                 else:
                     lines.append(f"{prop_name} = {ont_python_name}.create_datatype_property('{prop_name}')")
                 if prop_info.labels:
-                    lines.append(f"{prop_name}.rdfs_label_clz = {repr(set(prop_info.labels))}".replace("\\", "\\\\"))
+                    lines.append(f"{prop_name}.rdfs_label_clz = {repr(set(prop_info.labels))}")
                 if prop_info.comments:
-                    lines.append(f"{prop_name}.rdfs_comment_clz = {repr(set(prop_info.comments))}".replace("\\", "\\\\"))
+                    lines.append(f"{prop_name}.rdfs_comment_clz = {repr(set(prop_info.comments))}")
                 # lines.append(f"{prop_name}.predicate_iri = {repr(prop_info.iri)}")
                 docstring_lines = _property_docstring(prop_info)
                 if docstring_lines:
@@ -395,12 +410,12 @@ def generate_datatype_properties(metamodel: Metamodel, ordered_ontology_data: di
                     lines.append('    """')
 
                 ont_python_name = metamodel.ontologies[prop_info.is_defined_by].python_name
-                lines.append(f'    rdfs_isDefinedBy = {ont_python_name}'.replace("\\", "\\\\"))
+                lines.append(f'    rdfs_isDefinedBy = {ont_python_name}')
                 # lines.append(f'    predicate_iri = {repr(prop_info.iri)}')
                 if prop_info.comments:
-                    lines.append(f'    rdfs_comment_clz = {repr(set(prop_info.comments))}'.replace("\\", "\\\\"))
+                    lines.append(f'    rdfs_comment_clz = {repr(set(prop_info.comments))}')
                 if prop_info.labels:
-                    lines.append(f'    rdfs_label_clz = {repr(set(prop_info.labels))}'.replace("\\", "\\\\"))
+                    lines.append(f'    rdfs_label_clz = {repr(set(prop_info.labels))}')
                 lines.append("")
 
     if has_some_datatype_property:
@@ -576,6 +591,12 @@ def _get_has_value_default(restrictions: List[RestrictionNode], prop_info: Prope
 def create_annotated_field(class_name: str, prop_name: str, restrictions: List[RestrictionNode], metamodel: Metamodel, ctx: ConditionalImports) -> str:
     """
     Create an Annotated field definition following Pydantic standards.
+
+    Type precedence:
+    1. Literal enumerations (oneOf) - most specific for datatypes
+    2. Qualified cardinality (onClass/onDataRange) - most specific constraint
+    3. allValuesFrom - general type constraint
+    4. Property range - default fallback
     """
     prop_info = metamodel.properties.get(prop_name)
     if not prop_info:
@@ -586,103 +607,161 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
         # This shouldn't happen if parsing was done correctly, but just in case
         return ""
 
-    all_values_from_type = []
+    # Collect type constraints from restrictions
+    qualified_types = []  # From onClass/onDataRange with cardinality
+    all_values_types = []  # From allValuesFrom
+    has_value_defaults = []  # From hasValue
+    literal_enumerations = []  # From oneOf
+
+    # Also track datatype restrictions for qualified types
+    datatype_restrictions_map = {}
+
     for r in restrictions:
+        # Qualified cardinality types (onClass or onDataRange)
+        if r.qualified_cardinality_on_class:
+            qualified_types.append(r.qualified_cardinality_on_class)
+            # Check if this qualified type has datatype restrictions
+            if r.datatype_restriction:
+                datatype_restrictions_map[r.qualified_cardinality_on_class] = r.datatype_restriction
+
+        # allValuesFrom types
         if r.all_values_from:
-            # Handle both single types and lists (unions)
             if isinstance(r.all_values_from, list):
-                all_values_from_type = r.all_values_from
+                all_values_types.extend(r.all_values_from)
             else:
-                all_values_from_type = [r.all_values_from]
-            break  # Use the first allValuesFrom found
+                all_values_types.append(r.all_values_from)
 
-    # Handle owl:oneOf literal enumeration
-    lit_enum = None
-    for r in restrictions:
-        dr = getattr(r, "datatype_restriction", None)
-        if dr and dr.literal_enumeration:
-            lit_enum = dr.literal_enumeration
-            break
+        # hasValue defaults
+        if r.has_value is not None:
+            formatted_value = _format_property_value(r.has_value, prop_info, metamodel)
+            if formatted_value:
+                has_value_defaults.append(formatted_value)
 
-    # named-DataRange-level
-    if lit_enum is None:
-        for rt in prop_info.ranges:
-            dr = getattr(rt, "datatype_restriction", None)
-            if dr and dr.literal_enumeration:
-                lit_enum = dr.literal_enumeration
-                break
+        # Literal enumerations from restrictions
+        if r.datatype_restriction and r.datatype_restriction.literal_enumeration:
+            literal_enumerations.extend(r.datatype_restriction.literal_enumeration)
 
-    if lit_enum:
-        # we want: prop: Literal[v1, v2, v3]  (or list[...] if non-functional)
+    # Check property-level literal enumerations
+    for rt in prop_info.ranges:
+        if hasattr(rt, 'datatype_restriction') and rt.datatype_restriction and rt.datatype_restriction.literal_enumeration:
+            literal_enumerations.extend(rt.datatype_restriction.literal_enumeration)
+
+    # Determine the inner type based on precedence
+    if literal_enumerations:
+        # Literal enumeration takes highest precedence for datatypes
+        unique_literals = list(dict.fromkeys(literal_enumerations))  # Remove duplicates
         if "Literal" not in ctx.typing_imports:
             ctx.typing_imports.append("Literal")
-        inner_type = f"Literal[{', '.join(repr(v) for v in lit_enum)}]"
+        inner_type = f"Literal[{', '.join(repr(v) for v in unique_literals)}]"
+
+    elif qualified_types:
+        # Qualified types have high precedence
+        base_types = []
+        for qt in qualified_types:
+            if qt in metamodel.classes:
+                base_types.append(qt)
+            elif qt == 'Class':  # Handle owl:Class
+                base_types.append("GraphBaseModel")
+                if "GraphBaseModel" not in ctx.ogm_imports:
+                    ctx.ogm_imports.append("GraphBaseModel")
+            else:
+                # It's a datatype - check for custom restrictions
+                if qt in datatype_restrictions_map:
+                    # Has custom datatype restrictions - for now just use base type
+                    base_types.append(_map_to_supported_datatypes(qt))
+                else:
+                    base_types.append(_map_to_supported_datatypes(qt))
+
+        # Remove duplicates
+        base_types = list(set(base_types))
+
+        if len(base_types) == 1:
+            inner_type = base_types[0]
+        else:
+            inner_type = f"Union[{', '.join(base_types)}]"
+            if "Union" not in ctx.typing_imports:
+                ctx.typing_imports.append("Union")
+
+    elif all_values_types:
+        # allValuesFrom has medium precedence
+        base_types = []
+        for avt in all_values_types:
+            if avt in metamodel.classes:
+                base_types.append(avt)
+            elif avt == 'Class':  # Handle owl:Class
+                base_types.append("GraphBaseModel")
+                if "GraphBaseModel" not in ctx.ogm_imports:
+                    ctx.ogm_imports.append("GraphBaseModel")
+            else:
+                base_types.append(_map_to_supported_datatypes(avt))
+
+        # Remove duplicates
+        base_types = list(set(base_types))
+
+        if len(base_types) == 1:
+            inner_type = base_types[0]
+        else:
+            inner_type = f"Union[{', '.join(base_types)}]"
+            if "Union" not in ctx.typing_imports:
+                ctx.typing_imports.append("Union")
 
     else:
-        # If we have allValuesFrom, use it to override the range
-        if all_values_from_type:
-            # allValuesFrom overrides the property's declared range
-            base_types = []
-            for type_name in all_values_from_type:
-                # Check if it's a class or datatype
-                if type_name in metamodel.classes:
-                    base_types.append(type_name)
-                else:
-                    # Assume it's a datatype
-                    base_types.append(_map_to_supported_datatypes(type_name))
-        else:
-            # Detect unionOf facet on any restriction
-            union_vals = None
-            for r in restrictions:
-                dr = getattr(r, "datatype_restriction", None)
+    # Fall back to property range
+    # Detect unionOf facet on any restriction
+        union_vals = None
+        for r in restrictions:
+            dr = getattr(r, "datatype_restriction", None)
+            if dr:
+                for facet in dr.facets:
+                    if facet.facet == "unionOf" and isinstance(facet.value, list):
+                        union_vals = facet.value
+                        break
+            if union_vals:
+                break
+
+        # named DataRange level
+        if union_vals is None:
+            for rt in prop_info.ranges:
+                dr = rt.datatype_restriction
                 if dr:
-                    for facet in dr.facets:
-                        if facet.facet == "unionOf" and isinstance(facet.value, list):
-                            union_vals = facet.value
+                    for f in dr.facets:
+                        if f.facet == "unionOf" and isinstance(f.value, list):
+                            union_vals = f.value
                             break
                 if union_vals:
                     break
 
-            # named DataRange level
-            if union_vals is None:
-                for rt in prop_info.ranges:
-                    dr = rt.datatype_restriction
-                    if dr:
-                        for f in dr.facets:
-                            if f.facet == "unionOf" and isinstance(f.value, list):
-                                union_vals = f.value
-                                break
-                    if union_vals:
-                        break
+        # Build base_types either from unionOf or from ranges
+        if union_vals is not None:
+            base_types = [_map_to_supported_datatypes(v) for v in union_vals]
 
-            # Build base_types either from unionOf or from ranges
-            if union_vals is not None:
-                base_types = [_map_to_supported_datatypes(v) for v in union_vals]
-
-            # Get base element types
-            else:
-                base_types = []
-                for range_type in prop_info.ranges:
-                    if range_type.is_datatype:
-                        if range_type.datatype_restriction:
-                            base_types.append(_map_to_supported_datatypes(range_type.datatype_restriction.base))
-                        else:
-                            base_types.append(_map_to_supported_datatypes(range_type.name))
+        # Get base element types
+        else:
+            base_types = []
+            for range_type in prop_info.ranges:
+                if range_type.is_datatype:
+                    if range_type.datatype_restriction:
+                        base_types.append(_map_to_supported_datatypes(range_type.datatype_restriction.base))
                     else:
-                        if range_type.name == 'Class':
-                            base_types.append("GraphBaseModel")
-                            if "GraphBaseModel" not in ctx.ogm_imports:
-                                ctx.ogm_imports.append("GraphBaseModel")
-                        else:
-                            base_types.append(range_type.name)
-
-                if not base_types or base_types == ["Any"]:
-                    if prop_info.is_datatype_property:
-                        base_types = ["str"]
-                    else:
-                        base_types = ["GraphBaseModel"]
+                        base_types.append(_map_to_supported_datatypes(range_type.name))
+                else:
+                    if range_type.name == 'Class':
+                        base_types.append("GraphBaseModel")
                         if "GraphBaseModel" not in ctx.ogm_imports:
                             ctx.ogm_imports.append("GraphBaseModel")
+                    else:
+                        base_types.append(range_type.name)
+
+            if not base_types or base_types == ["Any"]:
+                if prop_info.is_datatype_property:
+                    base_types = ["str"]
+                else:
+                    base_types = ["GraphBaseModel"]
+                    if "GraphBaseModel" not in ctx.ogm_imports:
+                        ctx.ogm_imports.append("GraphBaseModel")
+
+        # Remove duplicates and create type
+        base_types = list(set(base_types))
 
         if len(base_types) == 1:
             inner_type = base_types[0]
@@ -785,7 +864,7 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
         outer_list_constraint = []
         if min_items is not None and min_items > 0:
             outer_list_constraint.append(f"min_length={min_items}")
-        if max_items is not None and max_items < float('inf'):
+        if max_items is not None and (0 < max_items < float('inf')):
             outer_list_constraint.append(f"max_length={max_items}")
 
         if inner_field_constraints:
@@ -920,10 +999,10 @@ def generate_classes_and_instances(metamodel: Metamodel, ordered_classes_and_ins
                 lines.append(f'    rdfs_isDefinedBy = {metamodel.ontologies[class_info.is_defined_by].python_name}')
                 class_has_lines = True
             if class_info.labels:
-                lines.append(f'    rdfs_label_clz = {repr(set(class_info.labels))}'.replace("\\", "\\\\"))
+                lines.append(f'    rdfs_label_clz = {repr(set(class_info.labels))}')
                 class_has_lines = True
             if class_info.comments:
-                lines.append(f'    rdfs_comment_clz = {repr(set(class_info.comments))}'.replace("\\", "\\\\"))
+                lines.append(f'    rdfs_comment_clz = {repr(set(class_info.comments))}')
                 class_has_lines = True
 
             # Add properties
@@ -966,9 +1045,9 @@ def generate_classes_and_instances(metamodel: Metamodel, ordered_classes_and_ins
             lines.append(f'    instance_iri="{instance_info.iri}",')
 
             if instance_info.labels:
-                lines.append(f'    rdfs_label={repr(set(instance_info.labels))},'.replace("\\", "\\\\"))
+                lines.append(f'    rdfs_label={repr(set(instance_info.labels))},')
             if instance_info.comments:
-                lines.append(f'    rdfs_comment={repr(set(instance_info.comments))},'.replace("\\", "\\\\"))
+                lines.append(f'    rdfs_comment={repr(set(instance_info.comments))},')
 
             # Only add datatype properties in initial creation
             for prop_name, values in instance_info.property_values.items():

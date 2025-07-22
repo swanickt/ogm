@@ -351,7 +351,7 @@ def test_restriction_is_redundant_true():
 def test_restriction_is_redundant_false():
     r1 = make_restriction('p', some_values_from='X')
     r2 = make_restriction('p', some_values_from='Y')
-    assert not restriction_is_redundant(r1, [r2])
+    assert restriction_is_redundant(r1, [r2])
 
 # ---------------------- Tests for collect_inherited_properties ----------------------
 

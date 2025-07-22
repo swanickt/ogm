@@ -47,7 +47,7 @@ Functions are grouped by utility:
 """
 
 from collections import defaultdict, deque
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from akg.parser.metamodels import ClassInfo, DatatypeRestriction, Metamodel, OntologyInfo, PropertyInfo, RestrictionNode
 
@@ -519,13 +519,19 @@ def build_class_restriction_maps(metamodel: Metamodel,class_name: str) -> Tuple[
 
     return dict(own_restrictions), dict(inherited_restrictions)
 
-def restriction_is_redundant(restriction: RestrictionNode, inherited: List[RestrictionNode]) -> bool:
+def restriction_is_redundant(restriction: RestrictionNode, inherited: List[RestrictionNode]) -> Tuple[bool, bool]:
     """
     Check if a restriction is redundant given inherited restrictions.
 
-    A restriction is redundant if an equivalent one exists in ancestors.
+    Returns:
+        Tuple[bool, bool]: (is_redundant, should_document_in_metadata)
     """
-    return any(restrictions_are_equivalent(restriction, inherited_r) for inherited_r in inherited)
+    if restriction.some_values_from: # Currently not supported by OGM
+        return True, True # Redundant for code generation, but should be documented
+    # # all_values_from is set to redundant for om use case
+    # if restriction.all_values_from:
+    #     return True, True
+    return any(restrictions_are_equivalent(restriction, inherited_r) for inherited_r in inherited), False
 
 
 def collect_inherited_properties(metamodel: Metamodel, class_name: str) -> Set[str]:
@@ -552,8 +558,8 @@ def clean_class_properties_and_restrictions(metamodel: Metamodel) -> None:
     - All its restrictions are identical to inherited ones
     """
     for class_name, class_info in metamodel.classes.items():
-        if not class_info.superclasses:
-            continue # No cleanup needed for root classes
+        # if not class_info.superclasses:
+        #     continue # No cleanup needed for root classes
 
         inherited_properties = collect_inherited_properties(metamodel, class_name)
         own_restrictions, inherited_restrictions = build_class_restriction_maps(metamodel, class_name)
@@ -561,16 +567,30 @@ def clean_class_properties_and_restrictions(metamodel: Metamodel) -> None:
         # Properties to keep
         properties_to_keep = []
 
+        # Restrictions to document in metadata
+        restrictions_for_metadata = []
+
+        # Helper function to add restriction if not duplicate
+        def _add_restriction_for_metadata(prop_name: str, restriction: RestrictionNode):
+            # Check if equivalent restriction already exists
+            for existing_prop, existing_restriction in restrictions_for_metadata:
+                if prop_name == existing_prop and restrictions_are_equivalent(restriction, existing_restriction):
+                    return  # Skip duplicate
+            restrictions_for_metadata.append((prop_name, restriction))
+
         for prop_name in class_info.properties:
             # Check if property has new restrictions
             own_prop_restrictions = own_restrictions.get(prop_name, [])
             inherited_prop_restrictions = inherited_restrictions.get(prop_name, [])
 
-            # Keep if property has any non-redundant restriction
-            has_new_restrictions = any(
-                not restriction_is_redundant(r, inherited_prop_restrictions)
-                for r in own_prop_restrictions
-            )
+            # Check if property has any new restrictions
+            has_new_restrictions = False
+            for r in own_prop_restrictions:
+                is_redundant, should_document = restriction_is_redundant(r, inherited_prop_restrictions)
+                if should_document:
+                    _add_restriction_for_metadata(prop_name, r)
+                if not is_redundant:
+                    has_new_restrictions = True
 
             # Keep if: new restrictions OR not inherited at all
             if has_new_restrictions or prop_name not in inherited_properties:
@@ -580,11 +600,66 @@ def clean_class_properties_and_restrictions(metamodel: Metamodel) -> None:
         cleaned_restrictions = []
         for restriction in class_info.restrictions:
             inherited_for_prop = inherited_restrictions.get(restriction.on_property, [])
-            if not restriction_is_redundant(restriction, inherited_for_prop):
+            is_redundant, should_document = restriction_is_redundant(restriction, inherited_for_prop)
+
+            if should_document:
+                _add_restriction_for_metadata(restriction.on_property, restriction)
+
+            if not is_redundant:
                 cleaned_restrictions.append(restriction)
+
+        # Update owl_metadata with unsupported restrictions
+        if restrictions_for_metadata:
+            if class_info.owl_metadata is None:
+                class_info.owl_metadata = {}
+
+            # Group restrictions by property
+            unsupported_restrictions = {}
+            for prop_name, restriction in restrictions_for_metadata:
+                if prop_name not in unsupported_restrictions:
+                    unsupported_restrictions[prop_name] = []
+
+                # Format the restriction for documentation
+                restriction_desc = _format_restriction_for_metadata(restriction, metamodel)
+                unsupported_restrictions[prop_name].append(restriction_desc)
+
+            class_info.owl_metadata["unsupported_restrictions"] = unsupported_restrictions
 
         class_info.properties = properties_to_keep
         class_info.restrictions = cleaned_restrictions
+
+
+def _format_restriction_for_metadata(restriction: RestrictionNode, metamodel: Metamodel) -> Dict[str, Any]:
+    """
+    Format a restriction for inclusion in owl_metadata documentation.
+    """
+    metadata = {
+        "on_property": restriction.on_property,
+    }
+
+    if restriction.some_values_from:
+        # Handle both single values and lists
+        if isinstance(restriction.some_values_from, list):
+            values = []
+            for val in restriction.some_values_from:
+                # Try to get a user-friendly name
+                if val in metamodel.classes:
+                    values.append(metamodel.classes[val].name)
+                else:
+                    values.append(val)
+            metadata["someValuesFrom"] = values
+        else:
+            val = restriction.some_values_from
+            if val in metamodel.classes:
+                metadata["someValuesFrom"] = metamodel.classes[val].name
+            else:
+                metadata["someValuesFrom"] = val
+
+    # Support for allValuesFrom
+    if restriction.all_values_from:
+        metadata["allValuesFrom"] = restriction.all_values_from
+
+    return metadata
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Post Processing: Clean Instances ============================================================================================================================================================================================
@@ -678,14 +753,25 @@ def infer_class_properties_from_instance_usage(metamodel):
     """
     For each instance, add any used properties to the .properties of its class(es).
     """
+    # Cache effective props (own + inherited) for every class
+    effective_props = {
+        cls_name: collect_class_properties(metamodel, cls_name)
+        for cls_name in metamodel.classes
+    }
+
     for inst in metamodel.instances.values():
         for cls_name in inst.types:
             cls_info = metamodel.classes.get(cls_name)
             if not cls_info:
                 continue
             for prop in inst.property_values:
-                if prop not in cls_info.properties and prop in metamodel.properties:
+                # Skip unknown properties
+                if prop not in metamodel.properties:
+                    continue
+                # Only add if truly absent from the effective set
+                if prop not in effective_props[cls_name]:
                     cls_info.properties.append(prop)
+                    effective_props[cls_name].add(prop)  # keep cache in sync
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Post Processing: Clean Ontologies ===========================================================================================================================================================================================

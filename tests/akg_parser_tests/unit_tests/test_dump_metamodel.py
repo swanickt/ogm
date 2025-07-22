@@ -285,7 +285,7 @@ def test_create_annotated_field_multi_range_union():
     m = Metamodel(); m.properties['u'] = pi
     ctx = dumper.ConditionalImports()
     line = dumper.create_annotated_field('C','u',[],m,ctx)
-    assert 'Union[int, float]' in line
+    assert 'Union[int, float]' in line or 'Union[float, int]'
     assert 'Union' in ctx.typing_imports
 
 

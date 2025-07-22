@@ -218,32 +218,24 @@ Dropping `om:hasQuantity` from kelvin breaks the cycle. The class `Thermodynamic
 In the original OM (`om-2.0.ttl`), many classes used universal restrictions (`owl:allValuesFrom`) inside anonymous intersections. 
 However, those restrictions were often not respected when later defining instances. As such, the generated Python code when running `om-2.0.ttl` through the parser
 raised Pydantic validation errors. After consideration, we chose to omit all `owl:allValuesFrom` clauses rather than attempt ad-hoc fixes. We achieved this by
-simply commenting out the following blocks of code from the `create_annotated_field` in the `akg.parser/dump_metamodel_to_ogm_classes.py` script before performing the transformation
+simply including the commented out block of code from the `restriction_is_redundant` function in the `akg.parser/metamodel_post_processor.py` script before performing the transformation
 of `cleaned_om.ttl`, rather than editing the `.ttl` file itself:
 ```python
-all_values_from_type = []
-for r in restrictions:
-    if r.all_values_from:
-        # Handle both single types and lists (unions)
-        if isinstance(r.all_values_from, list):
-            all_values_from_type = r.all_values_from
-        else:
-            all_values_from_type = [r.all_values_from]
-        break  # Use the first allValuesFrom found
+def restriction_is_redundant(restriction: RestrictionNode, inherited: List[RestrictionNode]) -> Tuple[bool, bool]:
+    """
+    Check if a restriction is redundant given inherited restrictions.
+
+    Returns:
+        Tuple[bool, bool]: (is_redundant, should_document_in_metadata)
+    """
+    if restriction.some_values_from: # Currently not supported by OGM
+        return True, True # Redundant for code generation, but should be documented
+    # # all_values_from is set to redundant for om use case
+    # if restriction.all_values_from:
+    #     return True, True
+    return any(restrictions_are_equivalent(restriction, inherited_r) for inherited_r in inherited), False
 ```
-```python
-# If we have allValuesFrom, use it to override the range
-if all_values_from_type:
-    # allValuesFrom overrides the property's declared range
-    base_types = []
-    for type_name in all_values_from_type:
-        # Check if it's a class or datatype
-        if type_name in metamodel.classes:
-            base_types.append(type_name)
-        else:
-            # Assume it's a datatype
-            base_types.append(_map_to_supported_datatypes(type_name))
-```
+
 **NOTE:** If a future application of the OM ontology in the `akg` project requires these `owl:allValuesFrom` constructs, it is also possible to parse only the **TBox** (class-level concepts) and omit
 the **ABox** (instance-level concepts) which cause the issues.
 

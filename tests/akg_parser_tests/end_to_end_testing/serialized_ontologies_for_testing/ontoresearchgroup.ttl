@@ -70,8 +70,7 @@
 <https://www.theworldavatar.com/kg/ontoresearchgroup/MachineLearning> a owl:Class ;
     rdfs:comment "A subfield of artificial intelligence focused on machine learning." ;
     rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
-    rdfs:subClassOf <https://www.theworldavatar.com/kg/ontoresearchgroup/ArtificialIntelligence>,
-        <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchField> .
+    rdfs:subClassOf <https://www.theworldavatar.com/kg/ontoresearchgroup/ArtificialIntelligence> .
 
 <https://www.theworldavatar.com/kg/ontoresearchgroup/MaterialsScience> a owl:Class ;
     rdfs:comment "The field of materials science within the research group." ;

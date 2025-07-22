@@ -1,7 +1,7 @@
 """
 Auto-generated Pydantic/OGM models from OWL ontologies or RDF Knowledge Graph
-Generated from input file: datatypes_test.ttl
-Generated (UTC): 2025-07-21T19:11:39.198722+00:00
+Generated from input file: datatypes_test
+Generated (UTC): 2025-07-22T20:14:11.217294+00:00
 
 Ontologies:
   - test: http://example.org/test
@@ -35,92 +35,68 @@ class hasFriend(ObjectProperty):
 #                               DATATYPE PROPERTIES
 # ==========================================================================================
 
-class propInteger(DatatypeProperty):
-    rdfs_isDefinedBy = test
-
-class propUnsignedInt(DatatypeProperty):
-    rdfs_isDefinedBy = test
-
-class propBase64(DatatypeProperty):
-    rdfs_isDefinedBy = test
-
-class propUnsignedLong(DatatypeProperty):
-    rdfs_isDefinedBy = test
-
-class propBoolFalse(DatatypeProperty):
-    rdfs_isDefinedBy = test
-
-class propXMLLiteral(DatatypeProperty):
+class propToken(DatatypeProperty):
     rdfs_isDefinedBy = test
 
 class propShort(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propDouble(DatatypeProperty):
+class propUnsignedLong(DatatypeProperty):
     rdfs_isDefinedBy = test
 
 class propUnsignedByte(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class hasAge(DatatypeProperty):
+class propLangEn(DatatypeProperty):
     rdfs_isDefinedBy = test
-
-class propNegativeInteger(DatatypeProperty):
-    rdfs_isDefinedBy = test
-
-class hasStatus_2(DatatypeProperty):
-    rdfs_isDefinedBy = test
-    rdfs_label_clz = {'hasStatus2'}
 
 class propLangFr(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propHTMLFragment(DatatypeProperty):
+class propTime(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propNonPositiveInteger(DatatypeProperty):
+class propNonNegativeInteger(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propUnsignedShort(DatatypeProperty):
+class propString(DatatypeProperty):
     rdfs_isDefinedBy = test
 
 class age(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propURI(DatatypeProperty):
+class propLong(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propToken(DatatypeProperty):
+class propDate(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propDateTime(DatatypeProperty):
+class propNonPositiveInteger(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propString(DatatypeProperty):
+class propHTMLFragment(DatatypeProperty):
+    rdfs_isDefinedBy = test
+
+class propByte(DatatypeProperty):
+    rdfs_isDefinedBy = test
+
+class propBoolTrue(DatatypeProperty):
+    rdfs_isDefinedBy = test
+
+class propXMLLiteral(DatatypeProperty):
     rdfs_isDefinedBy = test
 
 class hasRating(DatatypeProperty):
     rdfs_isDefinedBy = test
     rdfs_label_clz = {'hasRating'}
 
-class propBoolTrue(DatatypeProperty):
-    rdfs_isDefinedBy = test
-
-class propTime(DatatypeProperty):
-    rdfs_isDefinedBy = test
-
-class hasStatus_3(DatatypeProperty):
-    rdfs_isDefinedBy = test
-    rdfs_label_clz = {'hasStatus3'}
-
-class propLong(DatatypeProperty):
-    rdfs_isDefinedBy = test
-
-class hasStatus(DatatypeProperty):
-    rdfs_isDefinedBy = test
-    rdfs_label_clz = {'hasStatus'}
-
 class propNorm(DatatypeProperty):
+    rdfs_isDefinedBy = test
+
+class hasAge(DatatypeProperty):
+    rdfs_isDefinedBy = test
+
+class propURI(DatatypeProperty):
     rdfs_isDefinedBy = test
 
 class propFloat(DatatypeProperty):
@@ -130,28 +106,52 @@ class hasPriority(DatatypeProperty):
     rdfs_isDefinedBy = test
     rdfs_label_clz = {'hasPriority'}
 
+class propInteger(DatatypeProperty):
+    rdfs_isDefinedBy = test
+
+class propBoolFalse(DatatypeProperty):
+    rdfs_isDefinedBy = test
+
+class propBase64(DatatypeProperty):
+    rdfs_isDefinedBy = test
+
+class propPositiveInteger(DatatypeProperty):
+    rdfs_isDefinedBy = test
+
+class propDateTime(DatatypeProperty):
+    rdfs_isDefinedBy = test
+
 class propInt(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propByte(DatatypeProperty):
+class hasStatus(DatatypeProperty):
+    rdfs_isDefinedBy = test
+    rdfs_label_clz = {'hasStatus'}
+
+class propDouble(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class email(DatatypeProperty):
+class hasStatus_2(DatatypeProperty):
+    rdfs_isDefinedBy = test
+    rdfs_label_clz = {'hasStatus2'}
+
+class hasStatus_3(DatatypeProperty):
+    rdfs_isDefinedBy = test
+    rdfs_label_clz = {'hasStatus3'}
+
+class propUnsignedInt(DatatypeProperty):
     rdfs_isDefinedBy = test
 
 class propDecimal(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propDate(DatatypeProperty):
+class propUnsignedShort(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propNonNegativeInteger(DatatypeProperty):
+class propNegativeInteger(DatatypeProperty):
     rdfs_isDefinedBy = test
 
-class propLangEn(DatatypeProperty):
-    rdfs_isDefinedBy = test
-
-class propPositiveInteger(DatatypeProperty):
+class email(DatatypeProperty):
     rdfs_isDefinedBy = test
 
 
@@ -168,6 +168,23 @@ class Color(GraphBaseModel):
     """
     rdfs_isDefinedBy = test
     rdfs_label_clz = {'Color'}
+
+class BaseColor(GraphBaseModel):
+    rdfs_isDefinedBy = test
+
+@test.irirefs(email=email)
+class ValidEmail(GraphBaseModel):
+    email: list[Annotated[str, Field(pattern="^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")]] = []
+
+@test.irirefs(age=age)
+class Adult(GraphBaseModel):
+    """
+    Extra Metadata/Annotations/Semantics for Adult:
+        Unsupported OWL Restrictions (documented for reference):
+            Property 'age':
+                - owl:someValuesFrom: int
+    """
+    age: list[int] = []
 
 @test.irirefs(
     propString=propString,
@@ -237,29 +254,6 @@ class Resource(GraphBaseModel):
 class Review(GraphBaseModel):
     hasRating: list[Annotated[Literal[1, 2, 3], Field(gt=0, lt=5)]] = []
 
-class BaseColor(GraphBaseModel):
-    rdfs_isDefinedBy = test
-
-@test.irirefs(email=email)
-class ValidEmail(GraphBaseModel):
-    email: list[Annotated[str, Field(pattern="^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")]] = []
-
-@test.irirefs(age=age)
-class Adult(GraphBaseModel):
-    age: list[Annotated[int, Field(ge=18)]] = []
-
-@test.irirefs(
-    hasStatus_2=hasStatus_2,
-    hasStatus_3=hasStatus_3,
-    hasStatus=hasStatus,
-    hasPriority=hasPriority,
-)
-class Task(GraphBaseModel):
-    hasStatus_2: list[Literal['new', 'in-progress', 'closed']] = []
-    hasStatus_3: list[Literal['low', 'medium', 'high']] = []
-    hasStatus: list[Union[int, str]] = []
-    hasPriority: list[Literal[1, 2, 3]] = []
-
 @test.irirefs(
     hasAge=hasAge,
     hasFriend=hasFriend,
@@ -271,6 +265,33 @@ class Person(GraphBaseModel):
     hasFriend: list[Person] = []
     propBoolTrue: list[bool] = []
     propString: list[str] = []
+
+@test.irirefs(
+    hasPriority=hasPriority,
+    hasStatus=hasStatus,
+    hasStatus_2=hasStatus_2,
+    hasStatus_3=hasStatus_3,
+)
+class Task(GraphBaseModel):
+    hasPriority: list[Literal[1, 2, 3]] = []
+    hasStatus: list[Union[str, int]] = []
+    hasStatus_2: list[Literal['new', 'in-progress', 'closed']] = []
+    hasStatus_3: list[Literal['low', 'medium', 'high']] = []
+
+Blue = BaseColor(
+    instance_iri="http://example.org/test#Blue",
+    rdfs_label={'Blue'},
+)
+
+Red = BaseColor(
+    instance_iri="http://example.org/test#Red",
+    rdfs_label={'Red'},
+)
+
+Green = BaseColor(
+    instance_iri="http://example.org/test#Green",
+    rdfs_label={'Green'},
+)
 
 Resource1 = Resource(
     instance_iri="http://example.org/test#Resource1",
@@ -306,21 +327,6 @@ Resource1 = Resource(
     propHTMLFragment=['<p>Hello <b>world</b>!</p>'],
 )
 
-Green = BaseColor(
-    instance_iri="http://example.org/test#Green",
-    rdfs_label={'Green'},
-)
-
-Blue = BaseColor(
-    instance_iri="http://example.org/test#Blue",
-    rdfs_label={'Blue'},
-)
-
-Red = BaseColor(
-    instance_iri="http://example.org/test#Red",
-    rdfs_label={'Red'},
-)
-
 Alice = Person(
     instance_iri="http://example.org/test#Alice",
     hasAge=[30],
@@ -333,4 +339,3 @@ Bob = Person(
     hasFriend=[Alice],
     hasAge=[28],
 )
-
