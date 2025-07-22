@@ -55,7 +55,20 @@ from rdflib import Graph, URIRef, Literal, BNode
 from rdflib.namespace import RDF, RDFS, OWL, XSD, DC
 
 from akg.query import QueryClient
-from akg.exceptions import FieldProcessingError, UnsupportedFieldTypeError
+from akg.exceptions import (
+    FieldProcessingError,
+    UnsupportedFieldTypeError,
+    ShallowObjectError,
+    CircularReferenceError,
+    RegistrationConflictError,
+)
+
+
+class ObjectState(enum.Enum):
+    """Enum representing the state of a GraphBaseModel object."""
+    SHALLOW = "shallow"          # object exists but data not loaded
+    LOADING = "loading"          # object is currently being loaded from KG
+    LOADED = "loaded"            # object is fully loaded with data
 
 
 ###--- Common Base URL ---###
@@ -595,8 +608,9 @@ class KnowledgeGraph(BaseModel):
     @classmethod
     def clear_object_lookup(cls):
         """ This method is used to clear the object lookup dictionary in Python memory. """
-        for cls in cls.class_lookup.values():
-            cls.clear_object_lookup()
+        if cls.class_lookup:
+            for cls in cls.class_lookup.values():
+                cls.clear_object_lookup()
 
     @classmethod
     def _add_iri_to_loading(cls, iri_placeholder: GraphBaseModel):
@@ -605,7 +619,7 @@ class KnowledgeGraph(BaseModel):
         This is to prevent circular graph patterns causing infinite recursion when pulling from the knowledge graph.
 
         Args:
-            iri (str): The IRI of the object that is been loading into Python memory
+            iri_placeholder: The object that is being loaded into Python memory
         """
         if cls.iri_loading_in_progress is None:
             cls.iri_loading_in_progress = dict()
@@ -614,13 +628,13 @@ class KnowledgeGraph(BaseModel):
     @classmethod
     def _is_iri_been_loading(cls, iri: str) -> bool:
         """
-        This method detects whether a given IRI is been loading into Python by other process.
+        This method detects whether a given IRI is being loaded into Python by other process.
 
         Args:
             iri (str): The IRI of the object that is of interest
 
         Returns:
-            bool: Boolean value whether the given IRI is been loading
+            bool: Boolean value whether the given IRI is being loaded
         """
         if cls.iri_loading_in_progress is None:
             cls.iri_loading_in_progress = dict()
@@ -915,8 +929,6 @@ class BaseOntology(BaseModel):
             format (str): The format of the ontology file, the default value is 'ttl'
         """
         g = cls.export_to_graph()
-
-        # serialize
         g.serialize(destination=file_path, format=format)
 
     @classmethod
@@ -1049,7 +1061,7 @@ class RelationshipMetaclass(type(BaseModel)):
                 name[:1].lower() + name[1:]
             )
 
-        # initialize domain-range mappings
+        # initialise domain-range mappings
         cls._domain_range_map = {}
 
         # register with ontology
@@ -1097,11 +1109,11 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
     ) -> Type['GraphBaseProperty']:
         """
         Create a new property class from the base class.
-        
+
         Args:
             property_name: Name of the property (will be used in the IRI)
             ontology: Ontology that defines the property
-            
+
         Returns:
             A new property class
         """
@@ -1269,7 +1281,7 @@ class GraphModelMetaclass(type(BaseModel)):
         # store original field definitions for later reference
         cls._original_fields = original_fields
 
-        # initialize field validators dictionary
+        # initialise field validators dictionary
         cls._field_validators = {}
 
         # apply any existing validators from the namespace
@@ -1285,10 +1297,10 @@ class GraphModelMetaclass(type(BaseModel)):
     def field_validator(field_name: str):
         """
         Decorator to mark a method as a field validator.
-        
+
         Args:
             field_name: Name of the field to validate
-            
+
         Returns:
             callable: Decorated validator function
         """
@@ -1314,17 +1326,17 @@ class GraphModelMetaclass(type(BaseModel)):
         # check if it's a supported property type
         if issubclass(field_type, (ObjectProperty, DatatypeProperty)):
             return True
-            
+
         # check if it's an Optional type
         if get_origin(field_type) is Union:
             args = get_args(field_type)
             if len(args) == 2 and type(None) in args:
                 return cls._validate_field_type(args[0])
-                
+
         raise ValueError(f"Unsupported field type: {field_type}")
 
 
-class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignment=True, validate_default=True):
+class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
     """
     Base class for all the Python classes that are used to define the classes in ontology.
 
@@ -1342,7 +1354,10 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         myDatatypeProperty: str
     """
 
-    # NOTE validate_assignment=True is to make sure the validation is triggered when range is updated
+    class Config:
+        validate_assignment=True  # to make sure the validation is triggered when range is updated
+        validate_default=True
+        extra = "allow"
 
     # The initialisation and validator sequence:
     # (I) start to run GraphBaseModel.__init__(__pydantic_self__, **data) with **data as the raw input arguments;
@@ -1375,7 +1390,46 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
     # _latest_cache - format of the cache for all properties: {property_name: property_object}
     _latest_cache: Dict[str, Any] = PrivateAttr(default_factory=dict)
     _exist_in_kg: bool = PrivateAttr(default=False)
-    _is_shallow: bool = PrivateAttr(default=True)
+
+    # state management attribute
+    _state: ObjectState = PrivateAttr(default=ObjectState.LOADED)
+
+    def __getattribute__(self, name: str):
+        """
+        Override attribute access to prevent access to fields on shallow objects.
+        Shallow objects can only access instance_iri and internal attributes.
+        """
+        # always allow access to internal attributes, methods, and instance_iri
+        if (name.startswith('_') or name.startswith('__') or
+            name == 'instance_iri' or
+            name in {'model_fields', 'model_config', 'model_validate', 'model_dump', 'model_construct'}):
+            return super().__getattribute__(name)
+
+        # always allow access to methods (but not fields)
+        try:
+            attr = super().__getattribute__(name)
+            if callable(attr):
+                return attr
+        except AttributeError:
+            pass
+
+        # check if this is a shallow object trying to access a field
+        try:
+            # get the private attributes dict to access _state safely
+            private_attrs = super().__getattribute__('__pydantic_private__')
+            if private_attrs and '_state' in private_attrs:
+                state = private_attrs['_state']
+                if state == ObjectState.SHALLOW:
+                    raise ShallowObjectError(
+                        f"Cannot access field '{name}' on shallow object. "
+                        f"Object with IRI '{super().__getattribute__('instance_iri')}' "
+                        f"needs to be loaded from the knowledge graph first."
+                    )
+        except (AttributeError, KeyError):
+            # if _state doesn't exist yet (during initialisation), allow access
+            pass
+
+        return super().__getattribute__(name)
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs):
@@ -1403,7 +1457,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
             __irirefs__.update(cls.__mro__[i].__irirefs__ if hasattr(cls.__mro__[i], '__irirefs__') and cls.__mro__[i].__irirefs__ is not None else {})
         cls.__irirefs__ = __irirefs__
 
-        # process and cache field information for performance optimization
+        # process and cache field information for performance optimisation
         cls._process_field_info_cache()
 
     @classmethod
@@ -1471,28 +1525,64 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         raise KeyError(f"Field '{field_name}' not found in class {cls.__name__}")
 
     def __new__(cls, **data):
-        # this is called before the __init__ method
-        # this is to support loading the nested JSON while not throwing error for already registered objects when traversed again
+        """
+        Handle object creation with simplified state management:
+        1. Normal construction: if shallow object exists with same IRI,
+           replace its fields and return the existing object
+        2. If loaded object exists with same IRI, check type compatibility:
+           - If same type, return existing object
+           - If different type, create new object (for multi-inheritance view switching)
+        """
         iri = data.get("instance_iri")
-        if iri and cls.object_lookup and iri in KnowledgeGraph.construct_object_lookup():
-            if type(KnowledgeGraph.get_object_from_lookup(iri)) == cls:
-                # if an instance with this IRI is already created, bail out
-                # this shortcircuits the __init__ method
-                # and avoids the creation of a new object
-                # TODO [future work] do we want to check if the content is the same?
-                # TODO [future work] what about when self.__class__.rdfs_isDefinedBy.is_dev_mode()?
-                return cls.object_lookup[iri]
+        is_shallow_construct = data.get("_shallow_construct", False)
+
+        if iri and cls.object_lookup and iri in cls.object_lookup:
+            existing_obj = cls.object_lookup[iri]
+
+            if is_shallow_construct:
+                # shallow construction - just return existing object regardless of state
+                return existing_obj
             else:
-                # if an instance with this IRI is already created, but it is not the same class
-                # we need to remove the old instance from the lookup table
-                # so that this supports the case of multiple inheritance
-                warnings.warn(f"An object with the same IRI {iri} has already been instantiated and registered with type {type(KnowledgeGraph.get_object_from_lookup(iri))}. Replacing its regiatration now with type {cls}.")
-                del type(KnowledgeGraph.get_object_from_lookup(iri)).object_lookup[iri]
-        # otherwise allocate a brand-new object
-        # this applies to the case of multiple inheritance as well
+                # normal construction - check type compatibility
+                if existing_obj.is_shallow():
+                    # existing object is shallow - we'll replace its fields in __init__
+                    # but return the existing object to maintain references
+                    return existing_obj
+                else:
+                    # existing object is already loaded - check if it's the same type
+                    if type(existing_obj) == cls:
+                        # same type - return existing object
+                        return existing_obj
+                    else:
+                        # different type - create new object for view switching
+                        # this supports multi-inheritance instances in knowledge graphs
+                        # where the same IRI can be viewed as different types
+                        pass  # fall through to create new object
+
+        # no existing object or different class - create new object
         return super().__new__(cls)
 
     def __init__(self, **data):
+        """
+        Initialise the object. Handle field replacement for shallow objects.
+        """
+        # check if this is a case where we are replacing a shallow object's fields
+        iri = data.get("instance_iri")
+        is_shallow_construct = data.get("_shallow_construct", False)
+
+        # if this object already exists and is loaded, and we are doing normal construction,
+        # skip initialisation to preserve existing data
+        if iri and hasattr(self, '_state') and self._state == ObjectState.LOADED and not is_shallow_construct:
+            # this is an existing loaded object - don't reinitialise
+            return
+
+        # if this object already exists and is shallow, and we are doing normal construction,
+        # we need to replace its fields
+        if iri and hasattr(self, '_state') and self._state == ObjectState.SHALLOW and not is_shallow_construct:
+            # this is an existing shallow object being populated with data
+            # set the _replacing_shallow flag to indicate field replacement
+            data['_replacing_shallow'] = True
+
         # handle the case when rdfs_comment and rdfs_label are provided as a non-set value
         if 'rdfs_comment' in data and not isinstance(data['rdfs_comment'], set):
             if isinstance(data['rdfs_comment'], list):
@@ -1507,14 +1597,32 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         try:
             super().__init__(**data)
         except Exception as e:
-            print(f'Error occurred while initializing {self.__class__} with data:', data)
+            print(f'Error occurred while initialising {self.__class__} with data:', data)
             raise e
 
     def __str__(self) -> str:
         return self.instance_iri
 
     def __repr__(self) -> str:
-        return self.__str__()
+        """
+        Improved string representation that shows object state.
+        This helps with debugging and understanding object lifecycle.
+        """
+        state_indicator = {
+            ObjectState.SHALLOW: "SHALLOW",
+            ObjectState.LOADING: "LOADING",
+            ObjectState.LOADED: "LOADED",
+        }.get(self._state, "")
+
+        # get the base repr and filter out internal flags
+        base_repr = super().__repr__()
+
+        # remove internal flags from the representation
+        internal_flags = ['_shallow_construct=True', '_replacing_shallow=True']
+        for flag in internal_flags:
+            base_repr = base_repr.replace(f', {flag}', '').replace(f'{flag}, ', '').replace(flag, '')
+
+        return f'[{state_indicator}] {base_repr}'
 
     def model_post_init(self, __context: Any) -> None:
         """
@@ -1530,44 +1638,106 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
         """
         if not bool(self.instance_iri):
             self.instance_iri = self.__class__._init_instance_iri()
-        # set new instance to the global look up table, so that we can avoid creating the same instance multiple times
-        if bool(self.model_fields_set):
-            self._register_object()
-            self._is_shallow = False
+
+        _shallow_construct = self.model_extra.get('_shallow_construct', False)
+        _replacing_shallow = self.model_extra.get('_replacing_shallow', False)
+
+        if _shallow_construct:
+            # this is a shallow object construction
+            self._state = ObjectState.SHALLOW
+        elif _replacing_shallow:
+            # this is an existing shallow object being populated with data
+            self._state = ObjectState.LOADED
+        else:
+            # this is normal object construction - everything gets initialised normally
+            self._state = ObjectState.LOADED
+
+        # register the object
+        self._register_object()
+
         return super().model_post_init(__context)
 
     def _register_object(self):
         """
         This function registers the object to the lookup dictionary of the class.
-        It should not be called by the user.
-
-        Raises:
-            ValueError: The object with the same IRI has already been registered
+        With simplified state management, most logic is handled in __new__.
+        Supports view switching for multi-inheritance instances.
         """
         if self.__class__.object_lookup is None:
             self.__class__.object_lookup = {}
-        # at this point, `self` is either brand-new or the reused object
-        # still need to register the object to the lookup table
-        # register the object to the lookup dictionary of the class
-        if self.instance_iri not in self.__class__.object_lookup:
+
+        # check if any object with the same IRI exists across all classes (for view switching warning)
+        existing_obj_global = KnowledgeGraph.get_object_from_lookup(self.instance_iri)
+        existing_obj_local = self.__class__.object_lookup.get(self.instance_iri)
+
+        if existing_obj_local is None:
+            # no existing object in this class's lookup
+            if existing_obj_global is not None and type(existing_obj_global) != type(self):
+                # different type exists globally - this is a view switch, issue warning
+                warnings.warn(
+                    f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with type {type(existing_obj_global).__name__}. "
+                    f"Replacing its registration now with type {type(self).__name__}.",
+                    UserWarning,
+                    stacklevel=3
+                )
+            # register this object
             self.__class__.object_lookup[self.instance_iri] = self
+        elif type(existing_obj_local) != type(self):
+            # different type in local lookup - this shouldn't happen with current __new__ logic, but handle it
+            warnings.warn(
+                f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with type {type(existing_obj_local).__name__}. "
+                f"Replacing its registration now with type {type(self).__name__}.",
+                UserWarning,
+                stacklevel=3
+            )
+            self.__class__.object_lookup[self.instance_iri] = self
+        # if same type, don't register again (existing object should be used)
+
+    def is_shallow(self) -> bool:
+        """Check if this object is shallow (not fully loaded)."""
+        return self._state == ObjectState.SHALLOW
+
+    def is_loaded(self) -> bool:
+        """Check if this object is fully loaded."""
+        return self._state == ObjectState.LOADED
 
     @classmethod
     def shallow_construct(cls, instance_iri: str) -> Type['GraphBaseModel']:
         """
         This function constructs a shallow instance of the class.
-        It is used to create a new instance of the class with IRI but without loading other data from the KG.
-        It calls the `model_construct` method to create a new instance with the given IRI.
-        NOTE that this function still calls the `model_post_init` method, see:
-        https://docs.pydantic.dev/latest/api/base_model/#pydantic.BaseModel.model_fields_set
+        It creates an object with only IRI provided, state will be SHALLOW.
+        If an object with the same IRI already exists in registry, return the existing object.
+
+        Args:
+            instance_iri (str): The IRI of the instance to construct
 
         Returns:
-            Type[GraphBaseModel]: A shallow instance of the class
+            Type[GraphBaseModel]: A shallow instance of the class or existing object
         """
-        # TODO make sure the object throw error when trying to access any properties or setting any properties
-        # the _fields_set is set to empty set to indicate that the instance is shallow
-        # TODO [future work] this could be optimised to be more robust
-        return cls.model_construct(_fields_set=set(), instance_iri=instance_iri)
+        # check if object already exists in registry - return it instead of creating duplicates
+        if cls.object_lookup and instance_iri in cls.object_lookup:
+            existing_obj = cls.object_lookup[instance_iri]
+            return existing_obj
+
+        # create new shallow object using model_construct to bypass validation
+        obj = cls.model_construct(instance_iri=instance_iri, _shallow_construct=True)
+
+        return obj
+
+    @classmethod
+    def get_by_iri(cls, iri: str) -> Optional['GraphBaseModel']:
+        """
+        Get an object by IRI from the registry.
+
+        Args:
+            iri: The IRI of the object to retrieve
+
+        Returns:
+            The object if found, None otherwise
+        """
+        if cls.object_lookup and iri in cls.object_lookup:
+            return cls.object_lookup[iri]
+        return None
 
     @classmethod
     def retrieve_subclass(cls, iri: str) -> Type[GraphBaseModel]:
@@ -1852,7 +2022,8 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                     # TODO maybe can also add sync lock?
                     # TODO after fetch, how to generate graph object? does rdflib sparqlstore able to do this?
                     inst._update_according_to_fetch(fetched, flag_pull, force_overwrite_local)
-                    inst._is_shallow = False
+                    # state management
+                    inst._state = ObjectState.LOADED
                 except Exception as e:
                     # if there's any error, remove the iri from the loading status
                     # otherwise it will block any further pulling of the same object
@@ -1867,7 +2038,8 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                     **data_properties_dict,
                 )
                 inst._create_cache()
-                inst._is_shallow = False
+                # state management
+                inst._state = ObjectState.LOADED
 
             inst._exist_in_kg = True
             # update cache here
@@ -2043,7 +2215,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                 _o = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
                 for o in _o:
                     o: GraphBaseModel
-                    if not o._is_shallow:
+                    if not o.is_shallow():
                         # this function will be useful when pushing a brand new (nested) object to knowledge graph
                         # so that the cache of those objects appeared at deeper recursive_depth are also updated
                         o._create_cache(recursive_depth, traversed_iris)
@@ -2288,7 +2460,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass, validate_assignme
                         d_py = KnowledgeGraph.get_object_from_lookup(d)
                     else:
                         d_py = d
-                    if d_py is not None and not d_py._is_shallow:
+                    if d_py is not None and not d_py.is_shallow():
                         g_to_remove, g_to_add = d_py._collect_diff_to_graph(g_to_remove, g_to_add, recursive_depth, traversed_iris)
 
         # handle rdfs:comment and rdfs:label
@@ -2510,7 +2682,7 @@ class TransitiveProperty(ObjectProperty):
             Set: The set that contains the transitive objects
         """
         # check if instance is a string and look it up in the knowledge graph
-        if instance._is_shallow:
+        if instance.is_shallow():
             # warn if the instance is not found
             # there could be further transitive objects in the remote knowledge graph
             # but they are not looked up here
