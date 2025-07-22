@@ -2224,3 +2224,83 @@ def test_direct_inheritance_export_only():
 
     assert len(middle_class_inheritance) == 1, f"TestMiddleClassB should have exactly 1 class inheritance, found {len(middle_class_inheritance)}: {middle_class_inheritance}"
     assert test_base_iri in middle_class_inheritance, f"TestMiddleClassB should inherit from TestBaseClassA, found: {middle_class_inheritance}"
+
+
+def test_circular_reference_repr_safety():
+    @ExampleOntology.irirefs()
+    class PersonRepr(GraphBaseModel):
+        manager: Optional['PersonRepr'] = None
+        organization: Optional['OrganizationRepr'] = None
+
+    @ExampleOntology.irirefs()
+    class OrganizationRepr(GraphBaseModel):
+        ceo: Optional[PersonRepr] = None
+
+    # rebuild models to resolve forward references
+    PersonRepr.model_rebuild()
+    OrganizationRepr.model_rebuild()
+
+    # test 1: simple objects should work
+    person = PersonRepr(instance_iri="http://example.org/TestPerson")
+    org = OrganizationRepr(instance_iri="http://example.org/TestOrg")
+
+    # these should not cause recursion
+    person_repr = repr(person)
+    org_repr = repr(org)
+
+    assert "PersonRepr" in person_repr
+    assert "OrganizationRepr" in org_repr
+    assert "http://example.org/TestPerson" in person_repr
+    assert "http://example.org/TestOrg" in org_repr
+
+    # test 2: shallow objects should work
+    shallow_person = PersonRepr.shallow_construct(instance_iri="http://example.org/ShallowPerson")
+    shallow_org = OrganizationRepr.shallow_construct(instance_iri="http://example.org/ShallowOrg")
+
+    shallow_person_repr = repr(shallow_person)
+    shallow_org_repr = repr(shallow_org)
+
+    assert "PersonRepr" in shallow_person_repr
+    assert "OrganizationRepr" in shallow_org_repr
+    assert "http://example.org/ShallowPerson" in shallow_person_repr
+    assert "http://example.org/ShallowOrg" in shallow_org_repr
+
+    # test 3: objects with relationships should work (the main test case)
+    org_with_ceo = OrganizationRepr(
+        instance_iri="http://example.org/CompanyWithCEO",
+        ceo=PersonRepr.shallow_construct(instance_iri="http://example.org/CEOPerson")
+    )
+    now_create_ceo = PersonRepr(
+        instance_iri="http://example.org/CEOPerson",
+        organization=org_with_ceo
+    )
+    # now_create_ceo should have replaced the shallow ceo in org_with_ceo
+    assert org_with_ceo.ceo is now_create_ceo
+    assert id(org_with_ceo.ceo) == id(now_create_ceo)
+
+    # this should not cause infinite recursion
+    org_with_ceo_repr = repr(org_with_ceo)
+    ceo_repr = repr(org_with_ceo.ceo)
+    now_create_ceo_repr = repr(now_create_ceo)
+
+    assert "OrganizationRepr" in org_with_ceo_repr
+    assert "PersonRepr" in org_with_ceo_repr  # CEO should be mentioned in the org repr
+    assert "PersonRepr" in ceo_repr
+    assert "http://example.org/CompanyWithCEO" in org_with_ceo_repr
+    assert "http://example.org/CEOPerson" in ceo_repr
+    assert ceo_repr == now_create_ceo_repr  # should be the same as the one created above
+
+    # test 4: multiple nested repr calls should all work
+    nested_reprs = [
+        repr(org_with_ceo),
+        repr(org_with_ceo.ceo),
+        repr(person),
+        repr(org),
+        repr(shallow_person),
+        repr(shallow_org)
+    ]
+
+    # all should be strings and not cause recursion
+    for nested_repr in nested_reprs:
+        assert isinstance(nested_repr, str)
+        assert len(nested_repr) > 0
