@@ -26,12 +26,21 @@ from __future__ import annotations
 
 
 from typing import _UnionGenericAlias, _SpecialGenericAlias, _GenericAlias, _TupleType
-from typing import Any, Dict, List, Set, Generic, Optional, Tuple, Type, Union, TypeVar, ClassVar, ForwardRef, Annotated
+from typing import Any, Dict, List, Set, Generic, Optional, Tuple, Type, Union, TypeVar, ClassVar, ForwardRef, Annotated, overload, Callable, TYPE_CHECKING
 from typing import get_args, get_origin
+try:
+    from typing_extensions import Self, ParamSpec
+except ImportError:
+    from typing import Self
+    ParamSpec = TypeVar
 from typing_inspection import typing_objects, introspection
 from annotated_types import Len, MinLen, MaxLen
 import collections
 import types
+
+# Type variables for better type inference
+GraphBaseModelT = TypeVar('GraphBaseModelT', bound='GraphBaseModel')
+PropertyT = TypeVar('PropertyT', bound='GraphBaseProperty')
 
 from datetime import datetime
 import copy
@@ -962,12 +971,15 @@ class BaseOntology(BaseModel):
         return DatatypeProperty.create_from_base(class_name=property_name, ontology=cls)
 
     @classmethod
-    def irirefs(cls, **iri_mappings):
+    def irirefs(cls, **iri_mappings: Type['GraphBaseProperty']) -> Callable[[Type[GraphBaseModelT]], Type[GraphBaseModelT]]:
         """
         Decorator to map fields to their corresponding property classes (IRIs).
 
         Args:
             **iri_mappings: Mapping of field names to their property classes (IRIs)
+
+        Returns:
+            A decorator function that preserves the original class type for better IDE support
 
         Example:
             ```python
@@ -987,7 +999,7 @@ class BaseOntology(BaseModel):
                 my_pydantic_field: int # this field will be ignored when exporting to OWL
             ```
         """
-        def decorator(model_clz: Type[GraphBaseModel]):
+        def decorator(model_clz: Type[GraphBaseModelT]) -> Type[GraphBaseModelT]:
             # ensure the class is a subclass of GraphBaseModel
             if not issubclass(model_clz, GraphBaseModel):
                 raise TypeError(f"Class {model_clz.__qualname__} {type(model_clz)} is not a subclass of GraphBaseModel. irirefs decorator can only be used on GraphBaseModel subclasses.")
@@ -1002,9 +1014,14 @@ class BaseOntology(BaseModel):
                 # register the class to the ontology
                 cls._register_class(model_clz)
 
-            # initialise iri mappings in class
-            if model_clz.__irirefs__ is None:
-                model_clz.__irirefs__ = {}
+            # collect irirefs from all parent classes using MRO
+            combined_irirefs = {}
+            for base in reversed(model_clz.__mro__):
+                if hasattr(base, '__irirefs__') and base.__irirefs__ is not None:
+                    combined_irirefs.update(base.__irirefs__)
+
+            # initialise iri mappings in class with inherited values
+            model_clz.__irirefs__ = combined_irirefs.copy()
 
             # process each field
             for field_name, prop_class in iri_mappings.items():
@@ -1349,10 +1366,21 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
         instance_iri (str): The IRI of the instance
 
     Example:
-    class MyClass(GraphBaseModel):
-        myObjectProperty: MyOtherClass
-        myDatatypeProperty: str
+        ```python
+        @MyOntology.irirefs(myObjectProperty=MyObjectProperty, myDatatypeProperty=MyDatatypeProperty)
+        class MyClass(GraphBaseModel):
+            myObjectProperty: MyOtherClass
+            myDatatypeProperty: str
+        ```
     """
+
+    if TYPE_CHECKING:
+        # type hints for better IDE support - these are only used by type checkers
+        rdfs_isDefinedBy: ClassVar[Optional[BaseOntology]]
+        rdf_type: ClassVar[str]
+        object_lookup: ClassVar[Optional[Dict[str, 'GraphBaseModel']]]
+        __irirefs__: ClassVar[Optional[Dict[str, str]]]
+        __field_info_cache__: ClassVar[Optional[Dict[str, Tuple[Type, int, int, List[Any]]]]]
 
     class Config:
         validate_assignment=True  # to make sure the validation is triggered when range is updated
@@ -1443,12 +1471,51 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
         Raises:
             AttributeError: The `rdfs_isDefinedBy` is not set for the subclass
         """
+        # call parent implementation first
+        super().__pydantic_init_subclass__(**kwargs)
+
         # if the field rdfs_isDefinedBy is defined in the class already, do the registration here
         if cls.rdfs_isDefinedBy is not None:
             # set the rdf_type
             cls.rdf_type = _construct_rdf_type(cls.rdfs_isDefinedBy.namespace_iri, cls.__name__)
             # register the class to the ontology
             cls.rdfs_isDefinedBy._register_class(cls)
+
+        # initialise __irirefs__ for this class if not already set
+        if not hasattr(cls, '__irirefs__') or cls.__irirefs__ is None:
+            # collect irirefs from all parent classes using MRO
+            combined_irirefs = {}
+            for base in reversed(cls.__mro__):
+                if hasattr(base, '__irirefs__') and base.__irirefs__ is not None and base is not GraphBaseModel:
+                    combined_irirefs.update(base.__irirefs__)
+            cls.__irirefs__ = combined_irirefs
+
+        # initialise field info cache
+        if not hasattr(cls, '__field_info_cache__') or cls.__field_info_cache__ is None:
+            cls.__field_info_cache__ = {}
+
+        # preserve the original class for better type checking support
+        if TYPE_CHECKING:
+            return cls
+
+    def __init_subclass__(cls, **kwargs):
+        """Enhanced subclass initialization for better IDE support."""
+        super().__init_subclass__(**kwargs)
+
+        # add class-level type information for better IDE support
+        if not hasattr(cls, '__module__'):
+            cls.__module__ = cls.__module__
+
+        # ensure the class has proper documentation for IDE hover
+        if not cls.__doc__ and hasattr(cls, 'rdfs_isDefinedBy'):
+            ontology_name = cls.rdfs_isDefinedBy.__name__ if cls.rdfs_isDefinedBy else "Unknown"
+            cls.__doc__ = f"""
+{cls.__name__}: A semantic model class defined in {ontology_name} ontology.
+
+IRI: {getattr(cls, 'rdf_type', 'Not yet determined')}
+
+Inherits from: GraphBaseModel
+            """.strip()
 
         # clear irirefs so that it does not directly inherit from the parent class (in the sense that it is not a shallow copy)
         idx = cls.__mro__.index(GraphBaseModel)
