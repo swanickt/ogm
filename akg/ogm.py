@@ -1490,8 +1490,9 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
                     combined_irirefs.update(base.__irirefs__)
             cls.__irirefs__ = combined_irirefs
 
-        # initialise field info cache
-        if not hasattr(cls, '__field_info_cache__') or cls.__field_info_cache__ is None:
+        # initialise field info cache - ensure each class has its own cache
+        # use __dict__ to check if this specific class defines the cache, not inherited
+        if '__field_info_cache__' not in cls.__dict__ or cls.__field_info_cache__ is None:
             cls.__field_info_cache__ = {}
 
         # preserve the original class for better type checking support
@@ -1524,6 +1525,16 @@ Inherits from: GraphBaseModel
             __irirefs__.update(cls.__mro__[i].__irirefs__ if hasattr(cls.__mro__[i], '__irirefs__') and cls.__mro__[i].__irirefs__ is not None else {})
         cls.__irirefs__ = __irirefs__
 
+        # ensure each subclass has its own field cache, this fixes cache inheritance issue
+        # check if field cache is being inherited from parent
+        for parent_cls in cls.__bases__:
+            if (hasattr(parent_cls, '__field_info_cache__') and
+                hasattr(cls, '__field_info_cache__') and
+                cls.__field_info_cache__ is parent_cls.__field_info_cache__):
+                # cache is shared with parent - create new one
+                cls.__field_info_cache__ = {}
+                break
+
         # process and cache field information for performance optimisation
         cls._process_field_info_cache()
 
@@ -1537,27 +1548,67 @@ Inherits from: GraphBaseModel
         Process and cache field information for all model fields to avoid repeated computation.
         This method is called during class initialisation to pre-compute expensive field processing.
         """
-        if cls.__field_info_cache__ is None:
+        # ensure each class has its own field cache (not inherited from parent)
+        # check if cache is shared with parent, regardless of whether it's in __dict__
+        needs_new_cache = False
+
+        if not hasattr(cls, '__field_info_cache__') or cls.__field_info_cache__ is None:
+            needs_new_cache = True
+        else:
+            # check if cache is shared with any parent class
+            for parent_cls in cls.__bases__:
+                if (hasattr(parent_cls, '__field_info_cache__') and
+                    cls.__field_info_cache__ is parent_cls.__field_info_cache__):
+                    needs_new_cache = True
+                    break
+
+        if needs_new_cache:
             cls.__field_info_cache__ = {}
 
-        # only process fields that belong to this specific class (not inherited ones)
-        # unless the cache is empty, in which case we process all fields
-        if not cls.__field_info_cache__ and hasattr(cls, 'model_fields'):
+        # process fields, including overridden fields from parent classes
+        if hasattr(cls, 'model_fields') and cls.model_fields:
             try:
-                for field_name in cls.__irirefs__:
-                    # skip fields that are already cached (from parent classes)
-                    if field_name not in cls.__field_info_cache__:
-                        field_info = cls.model_fields[field_name]
+                # get all field names that should be processed (from irirefs)
+                fields_to_process = getattr(cls, '__irirefs__', {})
+
+                for field_name in fields_to_process:
+                    # check if field exists in model_fields, skip if not (this should be resolved later)
+                    # this is possible to happen for multi-inheritance scenarios
+                    # where a field is defined in the second parent class and here we are only at initialising the first parent class
+                    if field_name not in cls.model_fields:
+                        continue
+
+                    field_info = cls.model_fields[field_name]
+
+                    # check if this field is overridden in this class
+                    is_overridden = False
+                    if field_name in cls.__field_info_cache__:
+                        # field exists in cache - check if type annotation is different in this class
+                        # by comparing with parent classes
+                        for parent_cls in cls.__bases__:
+                            if (hasattr(parent_cls, 'model_fields') and
+                                field_name in parent_cls.model_fields):
+                                parent_annotation = parent_cls.model_fields[field_name].annotation
+                                current_annotation = field_info.annotation
+                                if parent_annotation != current_annotation:
+                                    is_overridden = True
+                                    break
+
+                    # process field if not in cache OR if it's overridden
+                    if field_name not in cls.__field_info_cache__ or is_overridden:
                         try:
                             unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info(field_name, field_info)
                             cls.__field_info_cache__[field_name] = (unpacked_type, min_card, max_card, constraint_metadata)
                         except Exception as e:
                             # log the error but don't fail class creation
                             # some fields might have forward references that aren't resolved yet
-                            warnings.warn(f"Failed to process field '{field_name}' in class {cls.__name__}: {e}")
+                            pass
             except Exception as e:
-                # if model_fields is not available yet (during class creation), we'll try again later
-                warnings.warn(f"Could not process field cache for {cls.__name__}: {e}")
+                # if processing fails, we'll try again later in get_field_info_for_ogm
+                pass
+        else:
+            # model_fields not ready yet - this is normal during class creation for complex inheritance
+            pass
 
     @classmethod
     def get_field_info_for_ogm(cls, field_name: str) -> Tuple[Type, int, int, List[Any]]:
@@ -1574,22 +1625,51 @@ Inherits from: GraphBaseModel
             KeyError: If field is not found
             ValueError: If field info could not be processed
         """
-        if cls.__field_info_cache__ is None:
+        if '__field_info_cache__' not in cls.__dict__ or cls.__field_info_cache__ is None:
             cls._process_field_info_cache()
+
+        # check if we need to reprocess this specific field due to potential override
+        if field_name in cls.__field_info_cache__:
+            # check if this field is overridden by comparing with parent classes
+            for parent_cls in cls.__bases__:
+                if (hasattr(parent_cls, 'model_fields') and
+                    field_name in parent_cls.model_fields and
+                    field_name in cls.model_fields):
+                    parent_annotation = parent_cls.model_fields[field_name].annotation
+                    current_annotation = cls.model_fields[field_name].annotation
+                    if parent_annotation != current_annotation:
+                        # field is overridden, reprocess it
+                        try:
+                            unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info(field_name, cls.model_fields[field_name])
+                            cls.__field_info_cache__[field_name] = (unpacked_type, min_card, max_card, constraint_metadata)
+                            break
+                        except Exception as e:
+                            raise ValueError(f"Could not process overridden field '{field_name} ({cls.model_fields[field_name].annotation})' in class {cls.__name__}: {e}")
 
         if field_name in cls.__field_info_cache__:
             return cls.__field_info_cache__[field_name]
 
         # if not in cache, try to process it now (might be a new field or forward ref now resolved)
         if field_name in cls.__irirefs__:
-            try:
-                unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info(field_name, cls.model_fields[field_name])
-                cls.__field_info_cache__[field_name] = (unpacked_type, min_card, max_card, constraint_metadata)
-                return (unpacked_type, min_card, max_card, constraint_metadata)
-            except Exception as e:
-                raise ValueError(f"Could not process field '{field_name}' in class {cls.__name__}: {e}")
+            # ensure model_fields are available
+            if not hasattr(cls, 'model_fields') or not cls.model_fields:
+                # try to rebuild the model to populate model_fields
+                try:
+                    cls.model_rebuild(force=True)
+                except Exception:
+                    pass  # continue anyway
 
-        raise KeyError(f"Field '{field_name}' not found in class {cls.__name__}")
+            if hasattr(cls, 'model_fields') and field_name in cls.model_fields:
+                try:
+                    unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info(field_name, cls.model_fields[field_name])
+                    cls.__field_info_cache__[field_name] = (unpacked_type, min_card, max_card, constraint_metadata)
+                    return (unpacked_type, min_card, max_card, constraint_metadata)
+                except Exception as e:
+                    raise ValueError(f"Could not process field '{field_name}' ({cls.model_fields[field_name].annotation}) in class {cls.__name__}: {e}")
+            else:
+                raise KeyError(f"Field '{field_name}' not found in model_fields for class {cls.__name__}")
+
+        raise KeyError(f"Field '{field_name}' not found in __irirefs__ for class {cls.__name__}")
 
     def __new__(cls, **data):
         """
@@ -2280,6 +2360,76 @@ Inherits from: GraphBaseModel
                     g.add((restriction, OWL.onClass, URIRef(_castPythonToXSD(tp))))
                 g.add((restriction, OWL.onProperty, URIRef(prop_iri)))
                 g.add((URIRef(cls_iri), RDFS.subClassOf, restriction))
+
+        # add restrictions for overridden field types in subclasses
+        g = cls._export_field_type_overrides_to_owl(g)
+
+        return g
+
+    @classmethod
+    def _export_field_type_overrides_to_owl(cls, g: Graph) -> Graph:
+        """
+        Export OWL restrictions for fields that override their type annotation from parent classes.
+
+        When a subclass overrides a field with a different type (e.g., B.has: list[Z] overriding A.has: list[X]),
+        this creates an owl:allValuesFrom restriction to capture the type constraint.
+
+        Args:
+            g: The RDF graph to add restrictions to
+        """
+        if not cls.__irirefs__:
+            return g
+
+        cls_iri = cls.rdf_type
+
+        for field_name, prop_iri in cls.__irirefs__.items():
+            # check if this field exists in current class's model_fields
+            if field_name not in cls.model_fields:
+                continue
+
+            # get the current class's field type
+            try:
+                current_type, _, _, _ = cls.get_field_info_for_ogm(field_name)
+            except (ValueError, KeyError):
+                # skip fields that can't be processed (might have forward refs or other issues)
+                continue
+
+            # check parent classes to see if this field is overridden
+            parent_type = None
+            for parent_cls in cls.__bases__:
+                if (hasattr(parent_cls, '__irirefs__') and
+                    parent_cls.__irirefs__ and
+                    field_name in parent_cls.__irirefs__ and
+                    hasattr(parent_cls, 'model_fields') and
+                    field_name in parent_cls.model_fields):
+
+                    try:
+                        parent_type, _, _, _ = parent_cls.get_field_info_for_ogm(field_name)
+                        break  # use the first parent that defines this field
+                    except (ValueError, KeyError):
+                        continue
+
+            # if we found a parent type and it's different from current type, create restriction
+            if (parent_type is not None and
+                current_type != parent_type and
+                hasattr(current_type, 'rdf_type')):
+
+                prop_cls = KnowledgeGraph.property_lookup.get(prop_iri)
+                if prop_cls and issubclass(prop_cls, ObjectProperty):
+                    # create owl:allValuesFrom restriction for object properties
+                    restriction = BNode()
+                    g.add((restriction, RDF.type, OWL.Restriction))
+                    g.add((restriction, OWL.onProperty, URIRef(prop_iri)))
+                    g.add((restriction, OWL.allValuesFrom, URIRef(current_type.rdf_type)))
+                    g.add((URIRef(cls_iri), RDFS.subClassOf, restriction))
+                elif prop_cls and issubclass(prop_cls, DatatypeProperty):
+                    # create owl:allValuesFrom restriction for data properties
+                    restriction = BNode()
+                    g.add((restriction, RDF.type, OWL.Restriction))
+                    g.add((restriction, OWL.onProperty, URIRef(prop_iri)))
+                    g.add((restriction, OWL.allValuesFrom, URIRef(_castPythonToXSD(current_type))))
+                    g.add((URIRef(cls_iri), RDFS.subClassOf, restriction))
+
         return g
 
     def _create_cache(self, recursive_depth: int = 0, traversed_iris: set = None):

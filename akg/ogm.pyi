@@ -1,6 +1,7 @@
 """Type stubs for akg.ogm module to improve IDE support."""
 
 from typing import Any, ClassVar, Dict, List, Optional, Set, Type, TypeVar, Union, Callable
+from rdflib import Graph
 from typing_extensions import Self
 from pydantic import BaseModel
 
@@ -18,6 +19,9 @@ class BaseOntology:
 
     @classmethod
     def _register_class(cls, model_class: Type[GraphBaseModel]) -> None: ...
+
+    @classmethod
+    def export_to_graph(cls, g: Graph = None) -> Graph: ...
 
 class GraphBaseProperty(BaseModel):
     """Base class for all property definitions."""
