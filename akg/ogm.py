@@ -2300,9 +2300,12 @@ Inherits from: GraphBaseModel
 
     def revert_local_changes(self):
         """ This function reverts the local changes made to the python object to cached values. """
-        for f, prop_iri in self.__irirefs__.items():
-            field_info = self.__class__.model_fields[f]
-            setattr(self, f, copy.deepcopy(self._latest_cache.get(f, None)))
+        # for f, prop_iri in self.__irirefs__.items():
+        #     field_info = self.__class__.model_fields[f]
+        #     setattr(self, f, copy.deepcopy(self._latest_cache.get(f, None)))
+        # TODO revisit after implementing the new cache system
+        # see https://github.com/jb2197/akg4pyscf/issues/15
+        raise NotImplementedError("This function is not implemented yet.")
 
     def _update_according_to_fetch(self, fetched: dict, flag_connect_object: bool, force_overwrite_local: bool = False):
         """
