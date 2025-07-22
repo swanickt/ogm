@@ -1631,9 +1631,9 @@ def test_instances_with_multiple_rdf_type(initialise_sparql_client, recwarn):
     assert set(e_super_sub.data_property_e_sub) == {INFO_NOT_LOST_FOR_E_SUB, NEW_INFO_FOR_E_SUB}
 
     # final check: all the warning messages when overiwritting the pulled object in the registry
-    assert len(recwarn) == 2
     for w in recwarn:
         print(w.message)
+    assert len(recwarn) == 2
     warning_message_1 = str(recwarn[0].message)
     assert f"""An object with the same IRI {e_para.instance_iri} has already been instantiated and registered with type {E_Sub.__name__}. Replacing its registration now with type {E_Para.__name__}.""" in warning_message_1
     warning_message_2 = str(recwarn[1].message)
@@ -2304,3 +2304,132 @@ def test_circular_reference_repr_safety():
     for nested_repr in nested_reprs:
         assert isinstance(nested_repr, str)
         assert len(nested_repr) > 0
+
+
+class FieldOverrideOntology(BaseOntology):
+    pass
+
+class TestHasProperty(ObjectProperty):
+    rdfs_isDefinedBy = FieldOverrideOntology
+
+@FieldOverrideOntology.irirefs(has=TestHasProperty)
+class TestParentClass(GraphBaseModel):
+    has: Optional[List[TestTypeX]] = None
+
+class TestAnotherParentClass(GraphBaseModel):
+    rdfs_isDefinedBy = FieldOverrideOntology
+
+@FieldOverrideOntology.irirefs(has=TestHasProperty)
+class TestChildClass(TestParentClass):
+    has: Optional[List[TestTypeZ]] = None  # override with different type
+
+class TestMultipleInheritanceChildClass(TestAnotherParentClass, TestParentClass):
+    has: Optional[List[TestTypeZ]] = None  # override with different type
+
+@FieldOverrideOntology.irirefs()
+class TestTypeX(GraphBaseModel):
+    pass
+
+@FieldOverrideOntology.irirefs()
+class TestTypeZ(GraphBaseModel):
+    pass
+
+def test_field_type_override_owl_export():
+    # export to OWL
+    g = Graph()
+    g = FieldOverrideOntology.export_to_graph(g)
+    print(g.serialize(format='turtle'))
+
+    # verify that the parent class still has the original type
+    parent_field_info = TestParentClass.get_field_info_for_ogm('has')
+    parent_unpacked_type, _, _, _ = parent_field_info
+    assert parent_unpacked_type == TestTypeX, f"Parent class field type changed unexpectedly: expected TestTypeX, got {parent_unpacked_type}"
+
+    # check that the parent class doesn't have the restriction
+    parent_iri = TestParentClass.rdf_type
+    parent_restrictions = []
+    for s, p, o in g:
+        if s == URIRef(parent_iri) and p == RDFS.subClassOf and isinstance(o, BNode):
+            # this is a restriction on the parent class
+            for rs, rp, ro in g:
+                if rs == o and rp == OWL.allValuesFrom:
+                    parent_restrictions.append(str(ro))
+
+    # check that the child class has the owl:allValuesFrom restriction
+    child_iri = TestChildClass.rdf_type
+    child_restrictions = []
+    for s, p, o in g:
+        if s == URIRef(child_iri) and p == RDFS.subClassOf and isinstance(o, BNode):
+            # this is a restriction on the child class
+            for rs, rp, ro in g:
+                if rs == o and rp == OWL.allValuesFrom:
+                    child_restrictions.append(str(ro))
+
+    # the child class should have an owl:allValuesFrom restriction to TestTypeZ
+    assert TestTypeZ.rdf_type in child_restrictions, f"Expected owl:allValuesFrom restriction to TestTypeZ in child class, found restrictions: {child_restrictions}"
+
+    # verify the restriction structure more thoroughly
+    has_all_values_restriction = False
+    for s, p, o in g:
+        if s == URIRef(child_iri) and p == RDFS.subClassOf and isinstance(o, BNode):
+            # check if this blank node is an owl:Restriction with the correct properties
+            is_restriction = (o, RDF.type, OWL.Restriction) in g
+            has_on_property = (o, OWL.onProperty, URIRef(TestHasProperty.predicate_iri)) in g
+            has_all_values_from = (o, OWL.allValuesFrom, URIRef(TestTypeZ.rdf_type)) in g
+
+            if is_restriction and has_on_property and has_all_values_from:
+                has_all_values_restriction = True
+                break
+
+    assert has_all_values_restriction, "Child class should have properly structured owl:allValuesFrom restriction"
+
+    # TEST MULTIPLE INHERITANCE CHILD CLASS
+    # verify that the class hierarchy is set up correctly
+    assert issubclass(TestMultipleInheritanceChildClass, TestAnotherParentClass)
+    assert issubclass(TestMultipleInheritanceChildClass, TestParentClass)
+
+    # check that the multiple inheritance child class has the owl:allValuesFrom restriction
+    multi_child_iri = TestMultipleInheritanceChildClass.rdf_type
+    multi_child_restrictions = []
+    for s, p, o in g:
+        if s == URIRef(multi_child_iri) and p == RDFS.subClassOf and isinstance(o, BNode):
+            # this is a restriction on the multiple inheritance child class
+            for rs, rp, ro in g:
+                if rs == o and rp == OWL.allValuesFrom:
+                    multi_child_restrictions.append(str(ro))
+
+    # the multiple inheritance child class should have an owl:allValuesFrom restriction to TestTypeZ
+    assert TestTypeZ.rdf_type in multi_child_restrictions, f"Expected owl:allValuesFrom restriction to TestTypeZ in multiple inheritance child class, found restrictions: {multi_child_restrictions}"
+
+    # verify the restriction structure more thoroughly for multiple inheritance child class
+    has_multi_all_values_restriction = False
+    for s, p, o in g:
+        if s == URIRef(multi_child_iri) and p == RDFS.subClassOf and isinstance(o, BNode):
+            # check if this blank node is an owl:Restriction with the correct properties
+            is_restriction = (o, RDF.type, OWL.Restriction) in g
+            has_on_property = (o, OWL.onProperty, URIRef(TestHasProperty.predicate_iri)) in g
+            has_all_values_from = (o, OWL.allValuesFrom, URIRef(TestTypeZ.rdf_type)) in g
+
+            if is_restriction and has_on_property and has_all_values_from:
+                has_multi_all_values_restriction = True
+                break
+
+    assert has_multi_all_values_restriction, "TestMultipleInheritanceChildClass should have an owl:allValuesFrom restriction with the correct structure"
+
+    # verify that both child classes inherit from their respective parent classes
+    assert (URIRef(child_iri), RDFS.subClassOf, URIRef(parent_iri)) in g, "TestChildClass should inherit from TestParentClass"
+    assert (URIRef(multi_child_iri), RDFS.subClassOf, URIRef(TestAnotherParentClass.rdf_type)) in g, "TestMultipleInheritanceChildClass should inherit from TestAnotherParentClass"
+    assert (URIRef(multi_child_iri), RDFS.subClassOf, URIRef(parent_iri)) in g, "TestMultipleInheritanceChildClass should inherit from TestParentClass"
+
+    # verify that the field type override works correctly at runtime for multiple inheritance
+    # test that field info cache correctly identifies the overridden type
+    multi_child_field_info = TestMultipleInheritanceChildClass.get_field_info_for_ogm('has')
+    unpacked_type, min_card, max_card, constraint_metadata = multi_child_field_info
+
+    # the overridden field should point to TestTypeZ, not TestTypeX
+    assert unpacked_type == TestTypeZ, f"Expected field type to be TestTypeZ, but got {unpacked_type}"
+
+    # also verify for regular single inheritance child class
+    child_field_info = TestChildClass.get_field_info_for_ogm('has')
+    unpacked_type_single, min_card_single, max_card_single, constraint_metadata_single = child_field_info
+    assert unpacked_type_single == TestTypeZ, f"Expected field type to be TestTypeZ for single inheritance, but got {unpacked_type_single}"
