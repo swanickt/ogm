@@ -2216,10 +2216,16 @@ Inherits from: GraphBaseModel
         if bool(cls.rdfs_label_clz):
             for label in cls.rdfs_label_clz:
                 g.add((URIRef(cls_iri), RDFS.label, Literal(label)))
-        # add super classes
-        idx = cls.__mro__.index(GraphBaseModel)
-        for i in range(1, idx):
-            g.add((URIRef(cls_iri), RDFS.subClassOf, URIRef(cls.__mro__[i].rdf_type)))
+        # add direct super classes only (not transitive inheritance)
+        for base_cls in cls.__bases__:
+            # only add subClassOf relationships for direct parent classes that are GraphBaseModel subclasses
+            # and are not GraphBaseModel itself -- issubclass(GraphBaseModel, GraphBaseModel) is True
+            # if it doesn't have rdf_type, here should throw an error
+            if (issubclass(base_cls, GraphBaseModel) and base_cls is not GraphBaseModel):
+                try:
+                    g.add((URIRef(cls_iri), RDFS.subClassOf, URIRef(base_cls.rdf_type)))
+                except AttributeError:
+                    raise Exception(f'Class {base_cls.__name__} not fully initialised as it lacks rdf_type.')
         # add cardinality for object and data properties
         for prop_iri, prop_dct in cls.get_object_and_data_properties().items():
             prop = prop_dct['type']
