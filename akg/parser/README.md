@@ -1,4 +1,4 @@
-# Ontology to OGM Mapper
+# AKG Parser
 
 A Python pipeline for converting OWL/RDF ontologies and knowledge graphs into executable Python classes using our OGM (Ontology Graph Mapper) framework built on Pydantic.
 
@@ -34,7 +34,7 @@ This tool ingests OWL/RDF files (e.g. Turtle, RDF/XML, JSON-LD) and emits Python
 
 ## Limitations & Assumptions
 
-- **Structural Validity**: We only perform simple structural checks to the input ontologies (cycles, missing IRIs). Mal-formed inputs may lead to omissions of key features in the final Python script.
+- **Structural Validity**: We only perform simple structural checks to the input ontologies (e.g., inheritance cycles, missing IRIs). Mal-formed inputs may lead to omissions of key features in the final Python script.
 - **Feature subset**: Only OWL constructs representable in `akg/ogm.py` are guaranteed to be fully parsed. Complex or incompatible features are flattened or documented.  
 - **Semantic well-formedness**: Input ontologies must be logically consistent. Misuse of restrictions or disjointness may yield valid Python that violates intended semantics.  
 - **Imports**: `owl:imports` statements are read and documented in ontology class docstrings but not fetched or merged. 

@@ -59,10 +59,11 @@ def test_generate_script_docstring_and_ontologies_listed():
     m.ontologies[ont.namespace_iri] = ont
 
     lines = dumper.generate_script_docstring(m, "input.ttl")
+    print(lines)
     assert any("Generated from input file: input.ttl" in l for l in lines)
     assert any("- MyOnt: http://example/" in l for l in lines)
-    assert any("Title: Example" in l for l in lines)
-    assert any("Creators: A" in l for l in lines)
+    assert any("Title: 'Example'" in l for l in lines)
+    assert any("Creators: 'A'" in l for l in lines)
 
 # --- Tests for metadata formatting ---
 
@@ -78,9 +79,9 @@ def test_format_extra_metadata_for_docstring_simple_and_custom_annotations():
     assert any(line.strip().startswith("foo: 1, 2") for line in out)
     assert any(line.strip().startswith("bar: x") for line in out)
     assert any("Custom Annotations:" in line for line in out)
-    assert any("- annotation: ann1" in line for line in out)
-    assert any("annotation label: L1" in line for line in out)
-    assert any("value(s): v1" in line for line in out)
+    assert any("- annotation: 'ann1'" in line for line in out)
+    assert any("annotation label: 'L1'" in line for line in out)
+    assert any("value(s): 'v1'" in line for line in out)
 
 # --- Tests for ontology generation ---
 
@@ -128,7 +129,7 @@ def test_generate_ontologies_minimal_and_attributes():
     lines = dumper.generate_ontologies(m, ctx)
     assert any('class OntA(BaseOntology):' in l for l in lines)
     assert any("base_url = \"http://b\"" in l for l in lines)
-    assert any("owl_versionInfo = \"v1\"" in l for l in lines)
+    assert any("owl_versionInfo = \'v1\'" in l for l in lines)
     assert 'BaseOntology' in ctx.ogm_imports
 
 # --- Tests for datatype mapping & functional detection ---

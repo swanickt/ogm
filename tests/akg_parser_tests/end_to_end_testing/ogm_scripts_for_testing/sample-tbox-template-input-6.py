@@ -71,5 +71,3 @@ class C(B):
     rdfs_label_clz = {'C'}
     rdfs_comment_clz = {'Comment for C'}
     has: list[Z] = []
-
-TestTBox_owl.export_to_owl("testing.ttl")

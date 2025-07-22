@@ -304,5 +304,3 @@ Bob = Person(
     hasFriend=[Alice],
     hasAge=[28],
 )
-
-test.export_to_owl("testing.ttl")
