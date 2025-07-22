@@ -288,13 +288,7 @@ ex:Judge
         owl:maxCardinality     "5"^^xsd:nonNegativeInteger
     ] .
 
-# 7. Country must have nationality "Canada" (owl:hasValue)
-ex:Country
-    rdfs:subClassOf [
-        a                   owl:Restriction ;
-        owl:onProperty       ex:hasNationality ;
-        owl:hasValue         "Canada"
-    ] .
+ex:Country a owl:Class .
 
 ############################
 # Equivalent Class via IntersectionOf
