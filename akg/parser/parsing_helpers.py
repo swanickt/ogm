@@ -1211,7 +1211,12 @@ def is_inverse_functional_property(graph: Graph, prop: URIRef) -> bool:
 
 def is_transitive_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:TransitiveProperty (directly or via its super-properties)."""
-    return _property_has_type(graph, prop, OWL.TransitiveProperty) or _property_has_type(graph, prop, URIRef("http://www.w3.org/2002/07/owl#transitiveProperty"))
+    if _property_has_type(graph, prop, URIRef("http://www.w3.org/2002/07/owl#transitiveProperty")):
+        raise ValueError(
+            f"{prop} is typed as owl:transitiveProperty (lowercase). "
+            "OWL terms are case-sensitive; use owl:TransitiveProperty."
+        )
+    return _property_has_type(graph, prop, OWL.TransitiveProperty)
 
 def is_symmetric_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:SymmetricProperty (directly or via its super-properties)."""
