@@ -1,14 +1,15 @@
-# om_changes.md
+# OM Ontology Modifications
 
 This document explains the minimal, targeted edits applied to the [Ontology of Units of Measure (OM)](https://github.com/HajoRijgersberg/OM) in order to produce a “Pythonic” Turtle file (`cleaned_om.ttl`) and its corresponding OGM/Pydantic code (`cleaned_om.py`). 
 All changes preserve the original ontology’s expressive power while removing constructs that:
-1. Form unsupportable reference cycles in Python classes or instances
+1. Form unsupportable reference cycles in Python classes or instances.
 2. Introduce semantic inconsistencies when rendered as OGM classes.
 
 ---
 
 ## Circular Reference Resolution
-Several small strongly-connected components in the original OM ontology (`om-2.0.ttl`) would have generated property reference loops that cannot currently be represented in Python using the OGM.
+Several small strongly-connected components in the original OM ontology (`om-2.0.ttl`) would have generated property reference loops that are not currently supported by `akg.parser`.
+See [issue 3](https://github.com/jb2197/akg4pyscf/issues/3) for a discussion on potential support in the future.
 We found that in each of these cases, it was possible to remove one of the reference directions while keeping the core semantics intact.
 
 ---
@@ -61,7 +62,7 @@ om:gramOfCarbonDioxideEquivalent a om:SingularUnit,
     om:hasUnit om:kilogramOfCarbonDioxideEquivalent ;
     om:symbol "gCO2eq" .
 ```
-Following the exact logic as in *Reference Cycle 1*, we simply removed the reference to `the gramOfCarbonDioxideEquivalent` instance in the `kilogramOfCarbonDioxideEquivalent` instance.
+Following the exact logic as in *Reference Cycle 1*, we simply removed the reference to the `gramOfCarbonDioxideEquivalent` instance in the `kilogramOfCarbonDioxideEquivalent` instance.
 
 ---
 
@@ -94,7 +95,7 @@ om:KelvinScale a om:RatioScale ;
         om:approximately203OnTheKelvinScale ;
     om:hasUnit om:kelvin .
 ```
-Each of the **FixedPoint scale instances** referenced under `om:hasPoint` is of the following form:
+Each of the **FixedPoint instances** referenced under `om:hasPoint` is of the following form:
 ```
 om:_13.8033OnTheKelvinScale a om:FixedPoint ;
     rdfs:label "13.8033 on the Kelvin scale"@en ;
@@ -102,7 +103,7 @@ om:_13.8033OnTheKelvinScale a om:FixedPoint ;
     om:hasScale om:KelvinScale .
 ```
 We removed all the `om:hasPoint` references under the `om:KelvinScale` definition and left the `om:hasScale om:KelvinScale` references in each of the fixed point instances.
-By dropping `om:hasPoint` on `KelvinScale` but keeping each instance’s `om:hasScale`, we maintain the link (`FixedPoint -> Scale`) without introducing a cycle.
+By dropping `om:hasPoint` on `KelvinScale`, but keeping each instance’s `om:hasScale`, we maintain the link (`FixedPoint -> Scale`) without introducing a cycle.
 
 ---
 
@@ -138,7 +139,7 @@ om:CelsiusScale a om:IntervalScale ;
     om:hasScale om:KelvinScale ;
     om:hasUnit om:degreeCelsius .
 ```
-Each Celsius scale instance is of the form:
+Each **FixedPoint instance** is of the form:
 ```
 om:_-259.3467OnTheCelsiusScale a om:FixedPoint ;
     rdfs:label "-259.3467 on the Celsius scale"@en,
@@ -219,7 +220,7 @@ In the original OM (`om-2.0.ttl`), many classes used universal restrictions (`ow
 However, those restrictions were often not respected when later defining instances. As such, the generated Python code when running `om-2.0.ttl` through the parser
 raised Pydantic validation errors. After consideration, we chose to omit all `owl:allValuesFrom` clauses rather than attempt ad-hoc fixes. We achieved this by
 simply including the commented out block of code from the `restriction_is_redundant` function in the `akg.parser/metamodel_post_processor.py` script before performing the transformation
-of `cleaned_om.ttl`, rather than editing the `.ttl` file itself:
+of `cleaned_om.ttl`:
 ```python
 def restriction_is_redundant(restriction: RestrictionNode, inherited: List[RestrictionNode]) -> Tuple[bool, bool]:
     """

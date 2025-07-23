@@ -35,9 +35,9 @@ This tool ingests OWL/RDF files (e.g. Turtle, RDF/XML, JSON-LD) and emits Python
 ## Limitations & Assumptions
 
 - **Structural Validity**: We only perform simple structural checks to the input ontologies (e.g., inheritance cycles, missing IRIs). Mal-formed inputs may lead to omissions of key features in the final Python script.
-- **Feature subset**: Only OWL constructs representable in `akg/ogm.py` are guaranteed to be fully parsed. Complex or incompatible features are flattened or documented.  
-- **Semantic well-formedness**: Input ontologies must be logically consistent. Misuse of restrictions or disjointness may yield valid Python that violates intended semantics.  
-- **Imports**: `owl:imports` statements are read and documented in ontology class docstrings but not fetched or merged. 
+- **Feature subset**: Only OWL constructs representable in [`akg/ogm.py`](https://github.com/jb2197/akg4pyscf/blob/main/akg/ogm.py) are guaranteed to be fully parsed. Complex or incompatible features are flattened or documented.  
+- **Semantic well-formedness**: Input ontologies should be logically consistent. Contradictory property restrictions, illegal instance inputs, etc. may yield valid Python that violates intended semantics.  
+- **Imports**: `owl:imports` statements are parsed and documented in ontology class docstrings but not fetched or merged. 
 
 For full OWL spec details, see the [W3C OWL 2 Web Ontology Language Document](https://www.w3.org/TR/owl-ref/).
 
@@ -50,13 +50,13 @@ For full OWL spec details, see the [W3C OWL 2 Web Ontology Language Document](ht
 - `pydantic`
 
 ### Input Requirements and Optimization
-Some implicit deduction logic is implemented throughout the pipeline for circumventing a lack of some of the following features. 
+Some implicit deduction logic is implemented throughout the pipeline for circumventing missing definitions. 
 However, for best performance, we recommend inputting ontologies which satisfy these constraints:
 
 - **Well-formed RDF/OWL**: Input files must be syntactically valid RDF (not circumventable)
 - **Explicit type declaration**: Ontologies should have explicit type declarations
 - **Unique IRIs**: All entities should have unique identifiers
-- **Resolvable references**: All referenced classes/properties should be defined
+- **Resolvable references**: All referenced classes/properties should be defined explicitly (e.g. not solely used in instance declarations)
 
 ---
 
@@ -67,11 +67,11 @@ The main entry point for the pipeline is accessed through the `convert_ontology_
 from akg.parser.ontology_to_ogm import convert_ontology_to_ogm
 
 # Simple conversion
-convert_ontology_to_ogm("my_ontology.ttl")
+convert_ontology_to_ogm("my_ontology.owl")
 
 # With custom options
 convert_ontology_to_ogm(
-    input_file="my_ontology.rdf",
+    input_file="my_ontology.owl",
     output_file="generated_models.py", # Optional, defaults to input_file.py
     rdf_format="xml",           # force RDF/XML parsing
     property_style="compact",   # or "explicit" (defaults to "explicit")
@@ -107,29 +107,29 @@ MyObjectProperty.rdfs_label_clz = {'uses unit'}
 
 The pipeline consists of four main stages:
 
-### 1. Loading (load_ontology.py)
+### 1. Loading (`load_ontology.py`)
 - Loads OWL/RDF files into an RDFLib graph.
 - Auto-detects file format by extension.
 - Supports multiple formats: Turtle (.ttl), RDF/XML (.rdf, .owl), N-Triples (.nt), JSON-LD (.jsonld).
 
-### 2. Parsing (parsing_helpers.py)
+### 2. Parsing (`parsing_helpers.py`)
 Walk the graph to build in-memory Pydantic metamodels (`akg.parser/metamodels.py`)
 - Extracts ontology components into structured metamodel classes.
 - Handles complex OWL expressions and property restrictions.
 - Flattens blank node expressions into relevant metamodel class definitions and restrictions.
 - Flattens collections and nested expressions (e.g. Unions for property domains) into native Python collection types.
 
-### 3. Post-Processing (metamodel_post_processor.py)
+### 3. Post-Processing (`metamodel_post_processor.py`)
 - Cleans and removes redundant properties and restrictions.
 - Resolves inheritance hierarchies.
 - Detects and reports circular dependencies.
 - Topologically sorts entities (classes and instances) based on their reference dependencies for valid code generation.
 
-### 4. Code Generation (dump_metamodel_to_ogm_classes.py)
+### 4. Code Generation (`dump_metamodel_to_ogm_classes.py`)
 - Generates executable Python code from the data stored in the metamodels.
 - Maps OWL constructs to OGM/Pydantic patterns.
 - Preserves metadata currently unsupported by the OGM in docstrings.
-- Dynamically determines necessary imports and script docstring.
+- Dynamically determines necessary imports and high-level script docstring.
 
 ---
 
@@ -137,13 +137,14 @@ Walk the graph to build in-memory Pydantic metamodels (`akg.parser/metamodels.py
 In this section we outline some of the most common examples of mappings from OWL constructs to OGM/Python code. The list is not an exhaustive outline of the pipeline's capabilities.
 
 ### Classes
-| **OWL Construct**   | **Python/OGM Representation**                 | **Example**                                  |
-|---------------------|-----------------------------------------------|----------------------------------------------|
-| `owl:Class`         | Python class inheriting from `GraphBaseModel` | `class Person(GraphBaseModel):`              |
-| `rdfs:subClassOf`   | Python class inheritance                      | `class Employee(Person):`                    |
-| Class IRI           | Stored in `rdf_type` class variable           | `rdf_type = "http://example.org/Employee"`   |
-| `rdfs:label`        | Class variable `rdfs_label_clz`               | `rdfs_label_clz = {"Person", "Human"}`       |
-| `rdfs:comment`      | Class variable `rdfs_comment_clz`             | `rdfs_comment_clz = {"Represents a person"}` |
+| **OWL Construct**    | **Python/OGM Representation**                  | **Example**                                                         |
+|----------------------|------------------------------------------------|---------------------------------------------------------------------|
+| `owl:Class`          | Python class inheriting from `GraphBaseModel`  | `class Person(GraphBaseModel):`                                     |
+| `rdfs:subClassOf`    | Python class inheritance                       | `class Employee(Person):`                                           |
+| Class IRI            | Auto-generated `rdf_type` (not manually set)   | `rdf_type = "http://example.org/Employee"` #Automatically set by OGM |
+| `rdfs:label`         | Class variable `rdfs_label_clz` (set)          | `rdfs_label_clz = {"Person", "Human"}`                              |
+| `rdfs:comment`       | Class variable `rdfs_comment_clz` (set)        | `rdfs_comment_clz = {"Represents a person"}`                        |
+| `rdfs:isDefinedBy`   | Links class to ontology                        | `rdfs_isDefinedBy = MyOntology` or `@MyOntology.irirefs`            |
 
 ### Properties
 | **OWL Construct**                                                              | **Python/OGM Representation**                                 | **Example**                                    |
@@ -163,7 +164,7 @@ In this section we outline some of the most common examples of mappings from OWL
 | `owl:minCardinality`                                                                      | `Annotated` with `Field(min_length=n)`                         | `Annotated[list[Person], Field(min_length=1)]`               |
 | `owl:maxCardinality`                                                                      | `Annotated` with `Field(max_length=n)`                         | `Annotated[list[Person], Field(max_length=5)]`               |
 | `owl:cardinality`                                                                         | Both min and max length                                        | `Annotated[list[Person], Field(min_length=2, max_length=2)]` |
-| `owl:minQualifiedCardinality`, `owl:maxQualifiedCardinality`, `owl:qualifiedCardinality`  | Same as above with type constraint                             | Applied when `owl:onClass` matches range                     |
+| `owl:minQualifiedCardinality`, `owl:maxQualifiedCardinality`, `owl:qualifiedCardinality`  | Same as above with type constraint                             | Applied to `owl:onClass` value                               |
 | Required property (min ≥ 1)                                                               | Non-optional field                                             | `name: str` (no `Optional`)                                  |
 
 ### Datatype Restrictions
@@ -187,16 +188,15 @@ In this section we outline some of the most common examples of mappings from OWL
 | `owl:allValuesFrom`              | Overrides property range                    | `hasParent: list[Adult] = []`                        |
 
 ### Datatypes
-| **XSD/RDF Datatype**                   | **Python Type**           | **Notes**                                         |
-|----------------------------------------|---------------------------|---------------------------------------------------|
-| `xsd:string`                           | `str`                     | Default for unknown types                         |
-| `xsd:integer`                          | `int`                     |                                                   |
-| `xsd:float`, `xsd:double`              | `float`                   |                                                   |
-| `xsd:boolean`                          | `bool`                    |                                                   |
-| `xsd:decimal`                          | `float`                   | Precision loss possible                           |
-| `xsd:date`, `xsd:dateTime`, `xsd:time` | `str`                     | ISO format strings                                |
-| `rdfs:Literal`                         | `str`                     |                                                   |
-| Union types                            | `Union[...]`              | Example: `Union[str, int]`                        |
+| **XSD/RDF Datatype**                          | **Python Type**           | **Notes**                  |
+|-----------------------------------------------|---------------------------|----------------------------|
+| `xsd:string`                                  | `str`                     | Default for unknown types  |
+| `xsd:integer`, `xsd:nonNegativeInteger`, etc. | `int`                     | (All integer variants)     |
+| `xsd:float`, `xsd:double`                     | `float`                   |                            |
+| `xsd:boolean`                                 | `bool`                    |                            |
+| `xsd:decimal`                                 | `float`                   | Precision loss possible    |
+| `xsd:date`, `xsd:dateTime`, `xsd:time`        | `str`                     | ISO format strings         |
+| Union types                                   | `Union[...]`              | Example: `Union[str, int]` |
 
 ### Instances (Individuals)
 | **OWL Construct**        | **Python/OGM Representation**               | **Example**                                          |
@@ -210,13 +210,14 @@ In this section we outline some of the most common examples of mappings from OWL
 ### Class Hierarchy
 - Simple and multiple inheritance
 - Deep inheritance chains
-- Property inheritance and override
+- Property inheritance
 
 ### Properties
 - Object and datatype properties
 - Functional properties
 - Property hierarchies (`rdfs:subPropertyOf`)
 - Property domains and ranges (including simple unions)
+- Parent class property annotation override
 
 ### Cardinality
 - Min, max, and exact cardinality
@@ -227,7 +228,8 @@ In this section we outline some of the most common examples of mappings from OWL
 - All common XSD datatypes
 - Datatype restrictions (facets)
 - Literal enumerations
-- Union types for ranges
+- Union types for ranges and domains
+- Custom, named datatypes
 
 ### Metadata
 - Labels, comments, and version info
@@ -236,8 +238,8 @@ In this section we outline some of the most common examples of mappings from OWL
 - Ontology-level metadata
 
 ### Individuals
-- Named individuals with property values
-- Instance-to-instance relationships
+- Typed instances with property values
+- Instance-to-instance relationships and references
 
 ### Property Characteristics
 - `TransitiveProperty` - Supported with special base class
@@ -261,7 +263,7 @@ In this section we outline some of the most common examples of mappings from OWL
 
 ---
 
-## Unsupported Features
+## Unsupported Features (all documented in docstrings)
 ### Advanced OWL Constructs
 - Property chains
 - Equivalent classes (beyond simple cases)

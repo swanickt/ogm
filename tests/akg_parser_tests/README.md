@@ -11,6 +11,7 @@ akg_parser_tests/
 │   ├── ontology_of_units_of_measure/       # OM related scripts 
 │   ├── ogm_scripts_for_testing/            # Testing OGM Python scripts
 │   ├── serialized_ontologies_for_testing/  # Test ontology files
+│   ├── complex_datatype_parsing/           # Example parsing for datatypes
 │   ├── test_round_trip_preservation.py
 │   └── parse_and_print.py
 └── README.md
@@ -38,7 +39,6 @@ The `test_round_trip_preservation.py` script validates the parser's semantic pre
 The test **normalizes graphs** by:
 - Removing timestamps (`dc:date` triples)
 - Sorting `owl:unionOf` lists for deterministic comparison
-- Comparing graph structure, rather than serialization format
 
 ### Debug Utility
 `parse_and_print.py` is a utility script for debugging that:
@@ -56,7 +56,7 @@ The `serialized_ontologies_for_testing/` directory contains a diverse collection
 
 - **Manually Created Ontologies:** Hand-crafted test cases targeting specific OWL constructs and edge cases (e.g., cardinality restrictions, property hierarchies, complex class expressions, etc.)
 - **GPT-Generated Ontologies:** Synthetic ontologies created using language models with carefully designed prompts to test specific OWL features (e.g., datatype restrictions and facets, class expressions and intersections, etc.)
-- **World Avatar Test Cases:** Files named `sample-tbox-template-input-{i}` (for i = 1 to 9) are sourced from [The World Avatar project](https://github.com/TheWorldAvatar/baselib/tree/main/src/test/resources/TBoxManagerTest)
+- **World Avatar Test Cases:** Files named `sample-tbox-template-input-{i}.ttl` (for i = 1 to 9) are sourced from [The World Avatar project](https://github.com/TheWorldAvatar/baselib/tree/main/src/test/resources/TBoxManagerTest)
 
 ### Complex Datatype Parsing
 The `complex_datatype_parsing/` directory contains:
@@ -65,7 +65,7 @@ The `complex_datatype_parsing/` directory contains:
 
 This end-to-end conversion demonstrates the pipeline's ability to handle both standard and highly customized datatypes. 
 
-## Ontology of Units of Measure (OM)
+### Ontology of Units of Measure (OM)
 
 During the development of `akg.parser`, special attention was given to the *Ontology of Units of Measure (OM)*,
 both for its application in scientific domains and its usefulness as a stress test for various features of the pipeline due to its size and complexity.
@@ -78,5 +78,3 @@ All relevant files can be found in the `end_to_end_testing/ontology_of_units_of_
 - **Code Generation**: The `cleaned_om.ttl` was processed through the `akg.parser` pipeline to generate `cleaned_om.py`, a complete Pythonic/OGM representation of the OM ontology.
 
 The successful conversion of OM to OGM Python code demonstrates the parser's capability to handle production-scale ontologies.
-
----
