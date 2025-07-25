@@ -270,7 +270,7 @@ class Metamodel(BaseModel):
     Top-level container for all classes, properties, individuals, and ontology metadata.
     """
     # Core components
-    ontologies: Dict[str, OntologyInfo] = Field(default_factory=dict)  # name -> OntologyInfo
+    ontologies: Dict[str, OntologyInfo] = Field(default_factory=dict)  # iri -> OntologyInfo
     classes: Dict[str, ClassInfo] = Field(default_factory=dict)  # name -> ClassInfo
     properties: Dict[str, PropertyInfo] = Field(default_factory=dict)  # name -> PropertyInfo
     instances: Dict[str, InstanceInfo] = Field(default_factory=dict)  # name -> InstanceInfo

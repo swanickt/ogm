@@ -102,6 +102,7 @@ def _ontology_range_to_python_type(ont_range: str) -> str:
         "null": "None",
         "nil": "None",
         "none": "None",
+
     }
 
     key = ont_range.strip().lower()
@@ -129,23 +130,7 @@ class ObjectPropertyDefinition(BaseModel):
 
     range: Union[str, List[str]] = Field(
         ...,
-        description="Name(s) of the target class(es) this property points to. MUST match ClassDefinition names.",
-        examples=["Atom", ["Reactant", "Product"], "Row"]
-    )
-
-    # Restriction/constraint fields (all optional, LLM can leave blank if not needed):
-    min_cardinality: Optional[int] = Field(
-        default=None,
-        description="Minimum number of targets (e.g., every Molecule must have at least 1 Atom).",
-
-    )
-    max_cardinality: Optional[int] = Field(
-        default=None,
-        description="Maximum number of targets (e.g., every WaterMolecule has at most 3 Atoms)."
-    )
-    exact_cardinality: Optional[int] = Field(
-        None,
-        description="Exact number of targets required (exclusive with min/max)."
+        description="Name(s) of the target class(es) this property points to. MUST match ClassDefinition names."
     )
 
     is_transitive: bool = Field(
@@ -162,17 +147,6 @@ class ObjectPropertyDefinition(BaseModel):
         None,
         description="One-sentence description/documentation for the property (e.g., 'Links a molecule to its constituent atoms.')."
     )
-
-    @model_validator(mode="after")
-    def _validate_cardinality_constraints(self) -> Self:
-        """Check that the combination of constraints makes sense semantically."""
-
-        # Ensure cardinality bounds make sense
-        if self.min_cardinality is not None and self.max_cardinality is not None:
-            if self.min_cardinality > self.max_cardinality:
-                raise ValueError(f"min_cardinality ({self.min_cardinality}) cannot exceed max_cardinality ({self.max_cardinality})")
-
-        return self
 
     model_config = ConfigDict(
         extra="forbid",
@@ -197,20 +171,6 @@ class DatatypePropertyDefinition(BaseModel):
         ...,
         description="Allowed data type(s) for this property (e.g. 'int', 'str', 'float', or a list thereof).",
         examples=["str", "int", ["int", "float"]]
-    )
-
-    # Restriction/constraint fields (all optional, LLM can leave blank if not needed):
-    min_cardinality: Optional[int] = Field(
-        default=None,
-        description="Minimum number of values per instance (e.g., every Matrix must have at least 1 row)."
-    )
-    max_cardinality: Optional[int] = Field(
-        default=None,
-        description="Maximum number of values per instance (e.g., an Atom may have at most 1 charge value)."
-    )
-    exact_cardinality: Optional[int] = Field(
-        None,
-        description="Exact number of values required (exclusive with min/max)."
     )
 
     label: Optional[str] = Field(
@@ -240,6 +200,52 @@ class DatatypePropertyDefinition(BaseModel):
         json_schema_extra={"description": __doc__}
     )
 
+
+class ClassPropertyUsage(BaseModel):
+    """
+    Defines how a specific class uses a property, including cardinality constraints.
+
+    This allows the same property to have different cardinalities in different classes.
+    For example, 'hasWheel' might have exactly 4 for Car but exactly 2 for Bicycle.
+    """
+    property_name: str = Field(
+        ...,
+        description="Name of the property being used. MUST match an ObjectPropertyDefinition or DatatypePropertyDefinition name.",
+        examples=["hasAtom", "hasName", "hasWheel"]
+    )
+    # Restriction/constraint fields (all optional, LLM can leave blank if not needed):
+    min_cardinality: Optional[int] = Field(
+        default=None,
+        description="Minimum number of values per instance (e.g., every Matrix must have at least 1 row)."
+    )
+    max_cardinality: Optional[int] = Field(
+        default=None,
+        description="Maximum number of values per instance (e.g., an Atom may have at most 1 charge value)."
+    )
+    exact_cardinality: Optional[int] = Field(
+        None,
+        description="Exact number of values required (exclusive with min/max)."
+    )
+
+    @model_validator(mode='after')
+    def _validate_cardinalities(self) -> Self:
+        """Ensure cardinality constraints are consistent."""
+        # If exact is set, it overrides min/max
+        if self.exact_cardinality is not None:
+            if self.min_cardinality is not None:
+                self.min_cardinality = None
+            if self.max_cardinality is not None:
+                self.max_cardinality = None
+
+        # If min and max are both set, min must not exceed max
+        if self.min_cardinality is not None and self.max_cardinality is not None:
+            if self.min_cardinality > self.max_cardinality:
+                raise ValueError(
+                    f"Property '{self.property_name}': min_cardinality ({self.min_cardinality}) "
+                    f"cannot exceed max_cardinality ({self.max_cardinality})"
+                )
+        return self
+
 class ClassDefinition(BaseModel):
     """
     Defines a class/type representing a concept in the ontology.
@@ -251,7 +257,7 @@ class ClassDefinition(BaseModel):
     name: str = Field(
         ...,
         description="Python-safe class name. Must follow UpperCamelCase.",
-        examples=["Molecule", "Atom", "Matrix", "Polynomial"]
+        examples=["Molecule", "Atom", "NumpyMatrix", "Polynomial"]
     )
 
     superclasses: List[str] = Field(
@@ -260,7 +266,18 @@ class ClassDefinition(BaseModel):
         examples=[[], ["ChemicalEntity"], ["Tensor"]]
     )
 
-    class_comment: Optional[str] = Field(
+    property_usage: List[ClassPropertyUsage] = Field(
+        default_factory=list,
+        description="Class-specific cardinality constraints on a given property."
+                    " Only instantiate ClassPropertyUsage for a given property if its use by this class requires cardinality restrictions."
+    )
+
+    label: Optional[str] = Field(
+        None,
+        description="Short label for the class (e.g., 'Numpy Matrix')."
+    )
+
+    comment: Optional[str] = Field(
         None,
         description="Optional one-sentence description of the class."
     )
@@ -280,6 +297,18 @@ class ClassDefinition(BaseModel):
         """A class cannot inherit from itself."""
         if self.name and self.name in self.superclasses:
             raise ValueError(f"Class '{self.name}' cannot inherit from itself")
+        return self
+
+    @model_validator(mode='after')
+    def _validate_property_usage_in_lists(self) -> Self:
+        """Ensure properties in usage are also in the property lists."""
+        all_props = set(self.object_properties + self.datatype_properties)
+        for usage in self.property_usage:
+            if usage.property_name not in all_props:
+                raise ValueError(
+                    f"Class '{self.name}' has cardinality for '{usage.property_name}' "
+                    f"but doesn't list it in object_properties or datatype_properties"
+                )
         return self
 
     model_config = ConfigDict(
@@ -314,6 +343,16 @@ class OntologySchema(BaseModel):
     datatype_properties: List[DatatypePropertyDefinition] = Field(
         default_factory=list,
         description="List of all datatype property definitions within this ontology/domain."
+    )
+
+    label: Optional[str] = Field(
+        None,
+        description="Short label for the ontology (e.g., 'Quantum Chemistry Ontology', 'Linear Algebra ontology')."
+    )
+
+    comment: Optional[str] = Field(
+        None,
+        description="One-sentence description/documentation for the ontology."
     )
 
     @model_validator(mode="after")

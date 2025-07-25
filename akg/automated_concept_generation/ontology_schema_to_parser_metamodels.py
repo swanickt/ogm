@@ -1,0 +1,132 @@
+from ontology_schema import OntologySchema
+from akg.parser.metamodels import Metamodel, OntologyInfo, ClassInfo, PropertyInfo, TypeInfo, RestrictionNode
+
+
+def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
+    """
+    Convert a validated OntologySchema into a Metamodel for the `akg.parser` OGM pipeline.
+    """
+    # Ontology Metadata
+    labels = [schema.label] if schema.label else []
+    comments = [schema.comment] if schema.comment else []
+
+    ontology = OntologyInfo(
+        python_name=schema.name,
+        namespace=schema.name,
+        namespace_iri=f"https://akg/{schema.name}",
+        base_url='https://akg/',
+        owl_version_info="1.0.0",
+        labels=labels,
+        comments=comments
+    )
+
+    ontologies = {ontology.namespace_iri: ontology}
+
+    # Property Metadata
+    properties = {}
+
+    for prop in schema.object_properties:
+        range_type_infos = []
+        if isinstance(prop.range, list):
+            for cls_name in prop.range:
+                range_type_infos.append(TypeInfo(name=cls_name, is_datatype=False))
+        else:
+            range_type_infos.append(TypeInfo(name=prop.range, is_datatype=False))
+
+        labels = [prop.label] if prop.label else []
+        comments = [prop.comment] if prop.comment else []
+
+        properties[prop.name] = PropertyInfo(
+            name=prop.name,
+            iri=f"{ontology.namespace_iri}/{prop.name}",
+            is_object_property=True,
+            is_datatype_property=False,
+            domains=[], # populated below per class
+            ranges=range_type_infos,
+            labels=labels,
+            comments=comments,
+            is_defined_by=ontology.namespace_iri,
+            is_transitive=prop.is_transitive
+        )
+
+    for prop in schema.datatype_properties:
+        range_type_infos = []
+        if isinstance(prop.datatype_range, list):
+            for type_name in prop.datatype_range:
+                range_type_infos.append(TypeInfo(name=type_name, is_datatype=True))
+        else:
+            range_type_infos.append(TypeInfo(name=prop.datatype_range, is_datatype=True))
+
+        labels = [prop.label] if prop.label else []
+        comments = [prop.comment] if prop.comment else []
+
+        properties[prop.name] = PropertyInfo(
+            name=prop.name,
+            iri=f"{ontology.namespace_iri}/{prop.name}",
+            is_object_property=False,
+            is_datatype_property=True,
+            domains=[],  # populated below per class
+            ranges=range_type_infos,
+            labels=labels,
+            comments=comments,
+            is_defined_by=ontology.namespace_iri
+        )
+
+    # Class Metadata
+    classes = {}
+    for cls in schema.classes:
+        restrictions = []
+        used_property_names = set(cls.object_properties + cls.datatype_properties)
+        for usage in cls.property_usage:
+            prop_name = usage.property_name
+            # Add class as domain for that property
+            if prop_name in properties and cls.name not in properties[prop_name].domains:
+                properties[prop_name].domains.append(cls.name)
+            # If there's any cardinality facets, add restriction
+            has_cardinality = (
+                    usage.min_cardinality is not None or
+                    usage.max_cardinality is not None or
+                    usage.exact_cardinality is not None
+            )
+            if has_cardinality:
+                restrictions.append(
+                    RestrictionNode(
+                        on_property=prop_name,
+                        min_cardinality=usage.min_cardinality,
+                        max_cardinality=usage.max_cardinality,
+                        exact_cardinality=usage.exact_cardinality,
+                    )
+                )
+            # Remove from used_property_names so that later we only add domains for props not in usage
+            used_property_names.discard(prop_name)
+        # Also set domain for properties used by this class (but without restrictions)
+        for prop_name in used_property_names:
+            if prop_name in properties and cls.name not in properties[prop_name].domains:
+                properties[prop_name].domains.append(cls.name)
+
+        labels = [cls.label] if cls.label else []
+        comments = [cls.comment] if cls.comment else []
+
+        # Build the ClassInfo instance
+        class_info = ClassInfo(
+            name=cls.name,
+            iri=f"{ontology.namespace_iri}/{cls.name}",
+            superclasses=cls.superclasses,
+            labels=labels,
+            comments=comments,
+            is_defined_by=ontology.namespace_iri,
+            properties=cls.object_properties + cls.datatype_properties,
+            restrictions=restrictions
+        )
+
+        classes[cls.name] = class_info
+
+
+    # final metamodel
+    model = Metamodel(
+        ontologies=ontologies,
+        classes=classes,
+        properties=properties
+    )
+
+    return model
