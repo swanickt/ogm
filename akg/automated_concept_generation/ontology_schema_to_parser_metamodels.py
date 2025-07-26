@@ -7,7 +7,6 @@ def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
     Convert a validated OntologySchema into a Metamodel for the `akg.parser` OGM pipeline.
     """
     # Ontology Metadata
-    labels = [schema.label] if schema.label else []
     comments = [schema.comment] if schema.comment else []
 
     ontology = OntologyInfo(
@@ -16,7 +15,6 @@ def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
         namespace_iri=f"https://akg/{schema.name}",
         base_url='https://akg/',
         owl_version_info="1.0.0",
-        labels=labels,
         comments=comments
     )
 

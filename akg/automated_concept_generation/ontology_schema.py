@@ -320,8 +320,6 @@ class OntologySchema(BaseModel):
     """
     Container for a full ontology/domain schema describing all relevant classes/concepts and properties/relationships.
 
-    A single property definition may be used by multiple classes.
-
     Example Names: QuantumChemistryOntology, LinearAlgebraOntology.
     """
     name: str = Field(
@@ -343,11 +341,6 @@ class OntologySchema(BaseModel):
     datatype_properties: List[DatatypePropertyDefinition] = Field(
         default_factory=list,
         description="List of all datatype property definitions within this ontology/domain."
-    )
-
-    label: Optional[str] = Field(
-        None,
-        description="Short label for the ontology (e.g., 'Quantum Chemistry Ontology', 'Linear Algebra ontology')."
     )
 
     comment: Optional[str] = Field(
