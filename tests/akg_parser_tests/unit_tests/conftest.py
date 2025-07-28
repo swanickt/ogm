@@ -2,7 +2,7 @@
 Pytest fixtures and helpers for the Ontology→OGM pipeline tests (testing the akg.parser folder).
 
 Defines:
-  - Test‐data constants (TURTLE_MIN, NTRIPLES_MIN, …)
+  - Test-data constants (TURTLE_MIN, NTRIPLES_MIN, …)
   - File/graph factory functions (temp_rdf_file, make_simple_graph, …)
   - Mock contexts (DummyCtx, ExtractionContext, …)
   - Metamodel factory helpers (make_metamodel_classes_props, …)

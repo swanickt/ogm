@@ -1,3 +1,4 @@
+import warnings
 import pytest
 import keyword
 import builtins
@@ -3199,6 +3200,47 @@ def test_extract_classes_handles_blank_node_class(context_and_ont):
     g.add((bnode, RDF.type, OWL.Class))
     out = extract_classes(g, known_ontologies, ctx)
     assert "BNodeClass" in out
+
+
+def test_external_superclass_handling():
+    """Test handling of classes that inherit from undefined external classes."""
+
+    ttl_content = """
+    @prefix : <http://example.org/> .
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    @prefix other: <http://example.org/other/> .
+
+    :MyOntology a owl:Ontology ;
+        rdfs:label "My Ontology" .
+
+    :MyClass a owl:Class ;
+        rdfs:subClassOf other:ExternalClass ;
+        rdfs:label "My class" ;
+        rdfs:comment "Subclass of external class" ;
+        rdfs:isDefinedBy :MyOntology .
+    """
+
+    g = Graph()
+    g.parse(data=ttl_content, format="turtle")
+
+    # Test with warning approach
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        metamodel = extract_complete_ontology(g)
+
+        # Check that a warning was issued
+        assert len(w) == 1
+        assert "ExternalClass" in str(w[0].message)
+        assert "not defined" in str(w[0].message)
+        assert ("in the file or endpoint being parsed. This superclass will be ignored. "
+        "Consider including the external ontology or defining the class locally."
+        "In this current version, owl:imports statements are parsed and documented in ontology class docstrings but not fetched or dereferenced.") in str(w[0].message)
+
+        # Check that MyClass has no superclasses
+        my_class = metamodel.classes.get("MyClass")
+        assert my_class is not None
+        assert len(my_class.superclasses) == 0
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Property Extraction =======================================================================================================================================================================================

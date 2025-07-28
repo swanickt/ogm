@@ -117,6 +117,7 @@ import builtins
 import keyword
 import unicodedata
 import re
+import warnings
 
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -1922,8 +1923,29 @@ def extract_classes(graph: Graph, known_ontologies: Dict[str, OntologyInfo], ctx
         for sup in graph.objects(class_node, RDFS.subClassOf):
             if isinstance(sup, URIRef):
                 sup_name = ctx.iri2name_cls.get(str(sup))
-                if sup_name and sup_name not in class_info.superclasses and sup_name != py_name:
-                    class_info.superclasses.append(sup_name)
+                if sup_name:
+                    if sup_name not in class_info.superclasses and sup_name != py_name:
+                        class_info.superclasses.append(sup_name)
+                else:
+                    # Superclass not found in current context
+                    sup_iri = str(sup)
+
+                    # Check if this is a known OWL/RDFS built-in class we should ignore
+                    builtin_classes = {
+                        str(OWL.Thing),
+                        str(RDFS.Resource),
+                        str(OWL.Nothing)
+                    }
+
+                    if sup_iri not in builtin_classes:
+                        # This is an external class reference
+                        warning_msg = (
+                            f"Class '{py_name}' has superclass '{sup_iri}' which is not defined "
+                            "in the file or endpoint being parsed. This superclass will be ignored. "
+                            "Consider including the external ontology or defining the class locally."
+                            "In this current version, owl:imports statements are parsed and documented in ontology class docstrings but not fetched or dereferenced."
+                        )
+                        warnings.warn(warning_msg, UserWarning)
 
             elif isinstance(sup, BNode):
                 # Attach property name from restriction even if parsed complex expression is not kept
