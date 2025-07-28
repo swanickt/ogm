@@ -15,7 +15,6 @@ _For full details on the OGM framework, see [`akg/ogm.py`](https://github.com/jb
 - [OWL to Python Mapping Samples](#owl-to-python-mapping-samples)
 - [Supported Features](#supported-features)
 - [Unsupported Features](#unsupported-features)
-- [Usage Guide](#usage-guide)
 - [Examples](#examples)
 
 ---
@@ -279,39 +278,6 @@ In this section we outline some of the most common examples of mappings from OWL
 
 ### Ontology Management
 - `owl:imports` (parsed but not dereferenced)
-
----
-
-## Usage Guide
-
-### Basic Usage
-```python
-from akg.parser.ontology_to_ogm import convert_ontology_to_ogm
-
-# Simple conversion
-convert_ontology_to_ogm("ontology.ttl")
-
-# With options
-convert_ontology_to_ogm(
-    input_file="ontology.rdf",
-    output_file="generated_code.py",
-    rdf_format="xml",  # Force format (auto-detected by default)
-    property_style="explicit",  # or "compact"
-    print_process=True  # Show progress
-)
-```
-### Property Generation Styles
-#### Explicit Style (default):
-```python
-class hasAge(DatatypeProperty):
-    rdfs_isDefinedBy = MyOntology
-    rdfs_label_clz = {"has age"}
-```
-#### Compact Style:
-```python
-hasAge = MyOntology.create_datatype_property('hasAge')
-hasAge.rdfs_label_clz = {"has age"}
-```
 
 ---
 

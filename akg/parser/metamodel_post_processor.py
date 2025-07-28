@@ -34,10 +34,10 @@ Functions are grouped by utility:
     - **clean_class_properties_and_restrictions**: Removes redundant properties and restrictions from classes, ensuring each class has only the minimal necessary set.
 
 3. Clean Instances
-   - **clean_instance_types**: Cleans each instance’s type list by removing invalid references, eliminating redundant supertypes, and keeping only the most specific (deepest) type.
+   - **clean_instance_types**: Cleans each instance's type list by removing invalid references, eliminating redundant supertypes, and keeping only the most specific (deepest) type.
    - **collect_class_properties**: Aggregates all properties available to a class, including those inherited from ancestors.
-   - **clean_instance_properties**: Removes invalid property assignments from instances, keeping only those properties that exist in the metamodel and are allowed by the instance’s type.
-   - **infer_class_properties_from_instance_usage**: Infers class properties by analyzing instance usage, and adds any property used by an instance to its class’s property list if not already present.
+   - **clean_instance_properties**: Removes invalid property assignments from instances, keeping only those properties that exist in the metamodel and are allowed by the instance's type.
+   - **infer_class_properties_from_instance_usage**: Infers class properties by analyzing instance usage, and adds any property used by an instance to its class's property list if not already present.
 
 4. Clean Ontologies
    - **remove_unreferenced_ontologies**: Removes any ontology from the metamodel that is not referenced by at least one class or property, ensuring that only actively used ontologies are retained in the final output.
@@ -290,12 +290,14 @@ def analyze_class_instance_references(metamodel: Metamodel) -> Dict[str, Set[str
     for class_name, class_info in metamodel.classes.items():
         referenced_instances = set()
 
-        # TODO: Update this if the OGM begins supporting enmerations or strict value constructs
         # Check owl:hasValue restrictions
         for restriction in class_info.restrictions:
             if restriction.has_value:
                 if restriction.has_value in metamodel.instances or restriction.has_value in metamodel.classes:
                     referenced_instances.add(restriction.has_value)
+
+        # TODO: Update this if the OGM begins supporting enumerations
+        # https://github.com/jb2197/akg4pyscf/issues/5
 
         # Check enumeration members (owl:oneOf)
         # for member in class_info.enumeration_members:

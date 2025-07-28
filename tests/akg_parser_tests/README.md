@@ -72,7 +72,7 @@ both for its application in scientific domains and its usefulness as a stress te
 
 All relevant files can be found in the `end_to_end_testing/ontology_of_units_of_measure/` directory.
 
-- **Original Source**: The `om-2.0.rdf` file comes from the [official OM repository](https://github.com/HajoRijgersberg/OM).
+- **Original Source**: The [om-2.0.rdf](https://github.com/HajoRijgersberg/OM/blob/0ae80866e9bc3e1d430cdeec82af8d7b019b8793/om-2.0.rdf) file comes from the [official OM repository](https://github.com/HajoRijgersberg/OM).
 - **Format Conversion**: We converted `om-2.0.rdf` (RDF/XML format) to `om-2.0.ttl` (Turtle format) using RDFLib for improved readability and easier manual inspection.
 - **Ontology Cleaning**: Created `cleaned_om.ttl` with minimal modifications to resolve certain issues that prevent representation in Python/OGM. These changes are explicitly outlined in `om_changes.md` and the modified ontology script is `cleaned_om.ttl`.
 - **Code Generation**: The `cleaned_om.ttl` was processed through the `akg.parser` pipeline to generate `cleaned_om.py`, a complete Pythonic/OGM representation of the OM ontology.

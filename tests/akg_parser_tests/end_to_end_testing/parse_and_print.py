@@ -6,11 +6,12 @@ the ontologies in akg_parser_tests/end_to_end_testing/serialized_ontologies_for_
 - Can then manually compare the resulting Metamodel instance to the ontology file or the final generated script,
   produced when passing the ontology through the akg.parser pipeline.
 """
+from pathlib import Path
+from rich.console import Console
+
 import akg.parser.parsing_helpers as parsing_helpers
 from akg.parser.metamodel_post_processor import post_process_metamodel
-
 from akg.parser.load_ontology import load_ontology_graph
-from rich.console import Console
 
 def parse_and_print(ontology_file: str):
     """
@@ -31,5 +32,6 @@ def parse_and_print(ontology_file: str):
 if __name__ == '__main__':
     # Change this file name as desired
     file_name = "simple_test.ttl"
-    path = "serialized_ontologies_for_testing/"
-    parse_and_print(path + file_name)
+    THIS_DIR = Path(__file__).parent.resolve()
+    path = THIS_DIR / "serialized_ontologies_for_testing/"
+    parse_and_print(str(path / file_name))

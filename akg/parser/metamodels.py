@@ -243,7 +243,7 @@ class InstanceInfo(BaseModel):
 # ---- Ontology Info ----
 class OntologyInfo(BaseModel):
     """
-    Top‐level ontology metadata.
+    Top-level ontology metadata.
     """
     python_name: str
     namespace: str

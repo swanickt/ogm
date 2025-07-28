@@ -1,6 +1,9 @@
 # OM Ontology Modifications
 
-This document explains the minimal, targeted edits applied to the [Ontology of Units of Measure (OM)](https://github.com/HajoRijgersberg/OM) in order to produce a “Pythonic” Turtle file (`cleaned_om.ttl`) and its corresponding OGM/Pydantic code (`cleaned_om.py`). 
+This document explains the minimal, targeted edits applied to the [Ontology of Units of Measure (OM)](https://github.com/HajoRijgersberg/OM) in order to produce a “Pythonic” Turtle file (`cleaned_om.ttl`) and its corresponding OGM/Pydantic code (`cleaned_om.py`).
+
+Original ontology file: [om-2.0.rdf](https://github.com/HajoRijgersberg/OM/blob/0ae80866e9bc3e1d430cdeec82af8d7b019b8793/om-2.0.rdf)
+
 All changes preserve the original ontology’s expressive power while removing constructs that:
 1. Form unsupportable reference cycles in Python classes or instances.
 2. Introduce semantic inconsistencies when rendered as OGM classes.

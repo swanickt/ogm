@@ -347,7 +347,7 @@ def generate_datatype_properties(metamodel: Metamodel, ordered_ontology_data: di
     """
     Supports two styles for property generation:
     - explicit (default): Each property as a Python class with metadata.
-    - compact: Properties registered via the ontology object’s factory method for conciseness.
+    - compact: Properties registered via the ontology object's factory method for conciseness.
     """
     lines = [
         "",

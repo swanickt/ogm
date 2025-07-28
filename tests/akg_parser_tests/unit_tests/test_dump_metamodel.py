@@ -420,7 +420,3 @@ def test_generate_imports_with_everything():
     assert "from akg.ogm import GraphBaseModel, ObjectProperty" in out
     # ends with blank
     assert out[-1] == ""
-
-
-
-
