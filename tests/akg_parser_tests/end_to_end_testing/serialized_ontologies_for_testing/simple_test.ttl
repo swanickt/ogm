@@ -1,0 +1,33 @@
+@prefix : <http://example.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+:MyOntology a owl:Ontology ;
+    rdfs:label "My Ontology" .
+
+:Person a owl:Class ;
+    rdfs:label "Person" ;
+    rdfs:comment "Represents a human being" ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> .
+
+:hasAge a owl:DatatypeProperty ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> ;
+    rdfs:domain :Person ;
+    rdfs:range xsd:integer ;
+    rdfs:label "has age" .
+
+:hasChild a owl:ObjectProperty ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> ;
+    rdfs:domain :Person ;
+    rdfs:range :Person ;
+    rdfs:label "has child" .
+
+:Employee a owl:Class ;
+    rdfs:isDefinedBy <http://example.org/MyOntology> ;
+    rdfs:subClassOf :Person ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty :hasAge ;
+        owl:minCardinality 18
+    ] .

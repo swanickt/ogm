@@ -1,0 +1,47 @@
+@prefix : <http://example.org/ontology#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# Classes
+:Person a owl:Class ;
+    rdfs:label "Person" ;
+    rdfs:comment "A human being" .
+
+:Employee a owl:Class ;
+    rdfs:subClassOf :Person ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty :hasEmployeeID ;
+        owl:cardinality 1
+    ] ;
+    rdfs:subClassOf [
+        a owl:Restriction ;
+        owl:onProperty :worksFor ;
+        owl:minCardinality 1
+    ] .
+
+:Company a owl:Class ;
+    rdfs:label "Company" ;
+    owl:disjointWith :Person .
+
+# Properties
+:hasEmployeeID a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain :Employee ;
+    rdfs:range xsd:string ;
+    rdfs:label "employee ID" .
+
+:worksFor a owl:ObjectProperty ;
+    rdfs:domain :Employee ;
+    rdfs:range :Company ;
+    owl:inverseOf :employs .
+
+:employs a owl:ObjectProperty ;
+    rdfs:domain :Company ;
+    rdfs:range :Employee .
+
+:name a owl:DatatypeProperty ;
+    rdfs:domain :Person ;
+    rdfs:range xsd:string ;
+    rdfs:label "name" .

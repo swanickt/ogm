@@ -1,0 +1,108 @@
+@prefix bibo: <http://purl.org/ontology/bibo/> .
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix om: <http://www.ontology-of-units-of-measure.org/resource/om-2/> .
+@prefix ombibo: <http://www.wurvoc.org/bibliography/om-2/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix wv: <http://www.wurvoc.org/vocabularies/WV/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://www.ontology-of-units-of-measure.org/resource/om-2> a owl:Ontology ;
+    dc:creator "Hajo Rijgersberg, Don Willems, Jan Top"@en ;
+    dc:date "2025/02/24" ;
+    dc:description "The Ontology of units of Measure (OM) 2.0 models concepts and relations important to scientific research. It has a strong focus on units, quantities, measures, and dimensions."@en,
+        "測定単位のオントロジー (Ontology of units of Measure; OM) は，科学技術にとって重要な概念及び関係をモデル化する。OMは，単位・量・測定・次元に特に焦点を当てている。"@ja,
+        "De Ontologie van Maateenheden (OM) 2.0 modelleert concepten en relaties die belangrijk zijn voor wetenschappelijk onderzoek. Het heeft een sterke focus op eenheden, grootheden, maten, en dimensies."@nl ;
+    dc:format "OWL"@en ;
+    dc:identifier "http://www.ontology-of-units-of-measure.org/vocabularies/om-2/" ;
+    dc:title "Ontology of units of Measure (OM)"@en,
+        "測定単位のオントロジー (OM)"@ja,
+        "Ontologie van Maateenheden (OM)"@nl ;
+    dcterms:license <https://creativecommons.org/licenses/by/4.0/> ;
+    owl:versionInfo "2.0.59"@en ;
+    ombibo:reference <http://www.openisbn.com/isbn/9789462280618/> .
+
+om:PrefixedMetrePrefixedGram a owl:Class ;
+    rdfs:label "prefixed metre prefixed gram"@en ;
+    rdfs:subClassOf om:UnitMultiplication ;
+    owl:equivalentClass [ a owl:Class ;
+            owl:intersectionOf ( [ a owl:Restriction ;
+                        owl:allValuesFrom om:PrefixedMetre ;
+                        owl:onProperty om:hasTerm1 ] [ a owl:Restriction ;
+                        owl:cardinality "1"^^xsd:nonNegativeInteger ;
+                        owl:onProperty om:hasTerm1 ] [ a owl:Restriction ;
+                        owl:allValuesFrom om:PrefixedGram ;
+                        owl:onProperty om:hasTerm2 ] [ a owl:Restriction ;
+                        owl:cardinality "1"^^xsd:nonNegativeInteger ;
+                        owl:onProperty om:hasTerm2 ] ) ] .
+
+om:PrefixedMolePerPrefixedMetre a owl:Class ;
+    rdfs:label "prefixed mole per prefixed metre"@en ;
+    rdfs:subClassOf om:UnitDivision ;
+    owl:equivalentClass [ a owl:Class ;
+            owl:intersectionOf ( [ a owl:Restriction ;
+                        owl:allValuesFrom om:PrefixedMole ;
+                        owl:onProperty om:hasNumerator ] [ a owl:Restriction ;
+                        owl:cardinality "1"^^xsd:nonNegativeInteger ;
+                        owl:onProperty om:hasNumerator ] [ a owl:Restriction ;
+                        owl:allValuesFrom om:PrefixedMetre ;
+                        owl:onProperty om:hasDenominator ] [ a owl:Restriction ;
+                        owl:cardinality "1"^^xsd:nonNegativeInteger ;
+                        owl:onProperty om:hasDenominator ] ) ] .
+
+om:AbsorbedDoseRateUnit a owl:Class ;
+    rdfs:label "absorbed dose rate unit"@en ;
+    rdfs:subClassOf om:Unit ;
+    owl:equivalentClass [ a owl:Class ;
+            owl:oneOf ( om:grayPerSecond-Time om:milligrayPerSecond-Time ) ] .
+
+om:AbsorbedDoseUnit a owl:Class ;
+    rdfs:label "absorbed dose unit"@en ;
+    rdfs:subClassOf om:Unit ;
+    owl:equivalentClass [ a owl:Class ;
+            owl:unionOf ( [ a owl:Class ;
+                        owl:oneOf ( om:gray om:rad om:joulePerKilogram om:kilojoulePerHectogram ) ] om:PrefixedGray ) ] .
+
+om:ActivityUnit a owl:Class ;
+    rdfs:label "activity unit"@en ;
+    rdfs:subClassOf om:Unit ;
+    owl:equivalentClass [ a owl:Class ;
+            owl:unionOf ( [ a owl:Class ;
+                        owl:oneOf ( om:becquerel om:curie om:reciprocalSecond-Time ) ] om:PrefixedBecquerel ) ] .
+
+om:AlfvenNumber a owl:Class ;
+    rdfs:label "Alfvén number"@en ;
+    om:commonlyHasUnit om:one ;
+    om:symbol "Al" ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:allValuesFrom [ a owl:Restriction ;
+                    owl:allValuesFrom om:AlfvenNumberUnit ;
+                    owl:onProperty om:hasUnit ] ;
+            owl:onProperty om:hasValue ],
+        [ a owl:Restriction ;
+            owl:hasValue om:dimensionOne ;
+            owl:onProperty om:hasDimension ],
+        om:Quantity .
+
+om:AmountOfSubstanceFlow a owl:Class ;
+    rdfs:label "amount of substance flow"@en ;
+    om:alternativeLabel "amount-of-substance flow"@en,
+        "molar flow"@en ;
+    om:commonlyHasUnit om:micromolePerSecond-Time,
+        om:molePerSecond-Time ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:allValuesFrom [ a owl:Restriction ;
+                    owl:allValuesFrom om:AmountOfSubstanceFlowUnit ;
+                    owl:onProperty om:hasUnit ] ;
+            owl:onProperty om:hasValue ],
+        om:Quantity .
+
+om:symbol a owl:AnnotationProperty ;
+    rdfs:label "symbol"@en,
+        "記号"@ja ;
+    om:alternativeLabel "has symbol"@en,
+        "記号を持つ"@ja .

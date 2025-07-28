@@ -1,0 +1,408 @@
+@prefix ex:     <http://example.org/ontology#> .
+@prefix owl:    <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .
+
+############################
+# Class Declarations
+############################
+
+# Person is a basic class
+ex:Person
+    a               owl:Class ;
+    rdfs:label      "Person" ;
+    rdfs:comment    "Any human being." .
+
+# Employee is a subclass of Person
+ex:Employee
+    a               owl:Class ;
+    rdfs:label      "Employee" ;
+    rdfs:subClassOf ex:Person ;
+    rdfs:comment    "A Person who works for an organization." .
+
+# Manager is a subclass of Employee
+ex:Manager
+    a               owl:Class ;
+    rdfs:label      "Manager" ;
+    rdfs:subClassOf ex:Employee ;
+    rdfs:comment    "An Employee who manages other employees." .
+
+# Project is a standalone class
+ex:Project
+    a               owl:Class ;
+    rdfs:label      "Project" ;
+    rdfs:comment    "A work project." .
+
+# Address and Country classes
+ex:Address
+    a               owl:Class ;
+    rdfs:label      "Address" ;
+    rdfs:comment    "A postal address." .
+
+ex:Country
+    a               owl:Class ;
+    rdfs:label      "Country" ;
+    rdfs:comment    "A nation-state." .
+
+# SeniorEmployee defined via equivalentClass (intersectionOf + correct data restriction)
+ex:SeniorEmployee
+    a               owl:Class ;
+    rdfs:label      "Senior Employee" ;
+    rdfs:comment    "Employee with at least 5 years of experience." ;
+    owl:equivalentClass [
+        a               owl:Class ;
+        owl:intersectionOf (
+            ex:Employee
+            [   a                   owl:Restriction ;
+                owl:onProperty       ex:yearsExperience ;
+                owl:someValuesFrom   [
+                    a                   rdfs:Datatype ;
+                    owl:onDatatype      xsd:integer ;
+                    owl:withRestrictions (
+                        [ xsd:minInclusive "5"^^xsd:integer ]
+                    )
+                ]
+            ]
+        )
+    ] .
+
+# Passport class
+ex:Passport
+    a               owl:Class ;
+    rdfs:label      "Passport" ;
+    rdfs:comment    "A travel document belonging to exactly one Person." .
+
+# TeamMember class
+ex:TeamMember
+    a               owl:Class ;
+    rdfs:label      "Team Member" ;
+    rdfs:comment    "A Person who plays sports." .
+
+# Judge class
+ex:Judge
+    a               owl:Class ;
+    rdfs:label      "Judge" ;
+    rdfs:comment    "A Person who rules on cases." .
+
+# Director class
+ex:Director
+    a               owl:Class ;
+    rdfs:label      "Director" ;
+    rdfs:subClassOf ex:Manager ;
+    rdfs:comment    "A Manager in charge of a division." .
+
+############################
+# Property Declarations
+############################
+
+# Datatype property: hasName
+ex:hasName
+    a               owl:DatatypeProperty ;
+    rdfs:domain     ex:Person ;
+    rdfs:range      xsd:string ;
+    rdfs:label      "has name" ;
+    rdfs:comment    "The full name of a Person." .
+
+# Datatype property: age
+ex:age
+    a               owl:DatatypeProperty ;
+    rdfs:domain     ex:Person ;
+    rdfs:range      xsd:integer ;
+    rdfs:label      "age" ;
+    rdfs:comment    "Age of a Person." .
+
+# Datatype property: yearsExperience
+ex:yearsExperience
+    a               owl:DatatypeProperty ;
+    rdfs:domain     ex:Employee ;
+    rdfs:range      xsd:integer ;
+    rdfs:label      "years of experience" ;
+    rdfs:comment    "Number of years an Employee has worked." .
+
+# Datatype property: hasSSN (FunctionalProperty)
+ex:hasSSN
+    a               owl:DatatypeProperty , owl:FunctionalProperty ;
+    rdfs:domain     ex:Person ;
+    rdfs:range      xsd:string ;
+    rdfs:label      "has SSN" ;
+    rdfs:comment    "Social Security Number, must be exactly one string." .
+
+# Datatype property: hasNationality
+ex:hasNationality
+    a               owl:DatatypeProperty ;
+    rdfs:domain     ex:Person ;
+    rdfs:range      xsd:string ;
+    rdfs:label      "has nationality" ;
+    rdfs:comment    "Nationality of a Person." .
+
+# Object property: worksOn
+ex:worksOn
+    a               owl:ObjectProperty ;
+    rdfs:domain     ex:Employee ;
+    rdfs:range      ex:Project ;
+    rdfs:label      "works on" ;
+    rdfs:comment    "Employee works on Project(s)." .
+
+# Object property: manages
+ex:manages
+    a               owl:ObjectProperty ;
+    rdfs:domain     ex:Manager ;
+    rdfs:range      ex:Employee ;
+    rdfs:label      "manages" ;
+    rdfs:comment    "Manager manages Employee(s)." .
+
+# Object property: hasAddress
+ex:hasAddress
+    a               owl:ObjectProperty ;
+    rdfs:domain     ex:Person ;
+    rdfs:range      ex:Address ;
+    rdfs:label      "has address" ;
+    rdfs:comment    "Person's postal address." .
+
+# Object property: hasChild (IrreflexiveProperty - removed SymmetricProperty as it's illogical)
+ex:hasChild
+    a               owl:ObjectProperty , owl:IrreflexiveProperty ;
+    rdfs:domain     ex:Person ;
+    rdfs:range      ex:Person ;
+    rdfs:label      "has child" ;
+    rdfs:comment    "Parent-child relationship." .
+
+# Object property: knows (SymmetricProperty, ReflexiveProperty)
+ex:knows
+    a               owl:ObjectProperty , owl:SymmetricProperty , owl:ReflexiveProperty ;
+    rdfs:domain     ex:Person ;
+    rdfs:range      ex:Person ;
+    rdfs:label      "knows" ;
+    rdfs:comment    "Persons who know each other." .
+
+# Object property: email (InverseFunctionalProperty)
+ex:email
+    a               owl:DatatypeProperty , owl:InverseFunctionalProperty ;
+    rdfs:domain     ex:Person ;
+    rdfs:range      xsd:string ;
+    rdfs:label      "email address" ;
+    rdfs:comment    "Email address uniquely identifies a Person." .
+
+# Object property: partOf (TransitiveProperty)
+ex:partOf
+    a               owl:ObjectProperty , owl:TransitiveProperty ;
+    rdfs:domain     ex:Project ;
+    rdfs:range      ex:Project ;
+    rdfs:label      "part of" ;
+    rdfs:comment    "Project hierarchy: subproject partOf main project." .
+
+# Object property: livesIn
+ex:livesIn
+    a               owl:ObjectProperty ;
+    rdfs:domain     ex:Person ;
+    rdfs:range      ex:Country ;
+    rdfs:label      "lives in" ;
+    rdfs:comment    "Country where Person resides." .
+
+# Object property: belongsTo
+ex:belongsTo
+    a               owl:ObjectProperty ;
+    rdfs:domain     ex:Passport ;
+    rdfs:range      ex:Person ;
+    rdfs:label      "belongs to" ;
+    rdfs:comment    "Passport belongs to exactly one Person." .
+
+# Object property: playsSport
+ex:playsSport
+    a               owl:ObjectProperty ;
+    rdfs:domain     ex:TeamMember ;
+    rdfs:range      ex:Sport ;
+    rdfs:label      "plays sport" ;
+    rdfs:comment    "TeamMember plays Sport(s)." .
+
+# Class Sport for playsSport
+ex:Sport
+    a               owl:Class ;
+    rdfs:label      "Sport" ;
+    rdfs:comment    "A sport like basketball, soccer, etc." .
+
+# Object property: ruling
+ex:ruling
+    a               owl:ObjectProperty ;
+    rdfs:domain     ex:Judge ;
+    rdfs:range      ex:Case ;
+    rdfs:label      "rules on" ;
+    rdfs:comment    "Judge rules on Case(s)." .
+
+# Class Case for ruling
+ex:Case
+    a               owl:Class ;
+    rdfs:label      "Case" ;
+    rdfs:comment    "A legal case." .
+
+############################
+# Restrictions on Classes
+############################
+
+# 1. Manager must manage at least one Employee (owl:someValuesFrom)
+ex:Manager
+    rdfs:subClassOf [
+        a                   owl:Restriction ;
+        owl:onProperty       ex:manages ;
+        owl:someValuesFrom   ex:Employee
+    ] .
+
+# 2. Employee works on at least one Project and at most three (minCardinality, maxCardinality)
+ex:Employee
+    rdfs:subClassOf [
+        a                       owl:Restriction ;
+        owl:onProperty           ex:worksOn ;
+        owl:minCardinality      "1"^^xsd:nonNegativeInteger ;
+        owl:maxCardinality      "3"^^xsd:nonNegativeInteger
+    ] .
+
+# 3. Person's address must always be an Address (owl:allValuesFrom)
+ex:Person
+    rdfs:subClassOf [
+        a                   owl:Restriction ;
+        owl:onProperty       ex:hasAddress ;
+        owl:allValuesFrom    ex:Address
+    ] .
+
+# 4. Passport belongs to exactly one Person (owl:cardinality = 1)
+ex:Passport
+    rdfs:subClassOf [
+        a               owl:Restriction ;
+        owl:onProperty   ex:belongsTo ;
+        owl:cardinality  "1"^^xsd:nonNegativeInteger
+    ] .
+
+# 5. TeamMember must play at least one Sport (owl:minCardinality)
+ex:TeamMember
+    rdfs:subClassOf [
+        a                     owl:Restriction ;
+        owl:onProperty         ex:playsSport ;
+        owl:minCardinality     "1"^^xsd:nonNegativeInteger
+    ] .
+
+# 6. Judge can rule on at most five Cases (owl:maxCardinality)
+ex:Judge
+    rdfs:subClassOf [
+        a                     owl:Restriction ;
+        owl:onProperty         ex:ruling ;
+        owl:maxCardinality     "5"^^xsd:nonNegativeInteger
+    ] .
+
+ex:Country a owl:Class .
+
+############################
+# Equivalent Class via IntersectionOf
+############################
+
+# SeniorEmployee already defined above as intersectionOf Employee and yearsExperience ≥ 5.
+
+############################
+# Additional Complex Class Expression
+############################
+
+# Director: must manage exactly two Employees AND be a Manager
+ex:Director
+    a               owl:Class ;
+    rdfs:label      "Director" ;
+    rdfs:subClassOf [
+        a                   owl:Restriction ;
+        owl:onProperty       ex:manages ;
+        owl:cardinality      "2"^^xsd:nonNegativeInteger
+    ] ;
+    rdfs:subClassOf ex:Manager .
+
+############################
+# Example of owl:equivalentClass with IntersectionOf
+############################
+
+# VIP: equivalent to Person AND hasSSN and livesIn Canada
+ex:VIP
+    a                   owl:Class ;
+    rdfs:label          "VIP Person" ;
+    owl:equivalentClass [
+        a               owl:Class ;
+        owl:intersectionOf (
+            ex:Person
+            [   a                   owl:Restriction ;
+                owl:onProperty       ex:hasSSN ;
+                owl:minCardinality   "1"^^xsd:nonNegativeInteger ;
+                owl:maxCardinality   "1"^^xsd:nonNegativeInteger
+            ]
+            [   a                   owl:Restriction ;
+                owl:onProperty       ex:livesIn ;
+                owl:hasValue         ex:Canada  # must live in Canada instance
+            ]
+        )
+    ] .
+
+############################
+# Unions (optional; rare for OGM but shown)
+############################
+
+# AwardWinner: either an Employee or a Person with nationality "Canada"
+ex:AwardWinner
+    a                   owl:Class ;
+    rdfs:label          "Award Winner" ;
+    owl:equivalentClass [
+        a               owl:Class ;
+        owl:unionOf        (
+            ex:Employee
+            [   a                   owl:Class ;
+                owl:intersectionOf  (
+                    ex:Person
+                    [   a                   owl:Restriction ;
+                        owl:onProperty       ex:hasNationality ;
+                        owl:hasValue         "Canada"
+                    ]
+                )
+            ]
+        )
+    ] .
+
+############################
+# Instances (NamedIndividuals) for demonstration
+############################
+
+# A specific country
+ex:Canada
+    a               ex:Country ;
+    rdfs:label      "Canada" .
+
+# A specific project
+ex:ProjectX
+    a               ex:Project ;
+    rdfs:label      "Project X" .
+
+# A specific person
+ex:Alice
+    a               ex:Person ;
+    rdfs:label      "Alice" ;
+    ex:hasName       "Alice Smith" ;
+    ex:age           "30"^^xsd:integer ;
+    ex:hasSSN        "123-45-6789" ;
+    ex:livesIn       ex:Canada .
+
+# A specific employee
+ex:Bob
+    a               ex:Employee ;
+    rdfs:label      "Bob" ;
+    ex:hasName       "Bob Jones" ;
+    ex:age           "40"^^xsd:integer ;
+    ex:hasSSN        "987-65-4321" ;
+    ex:yearsExperience "10"^^xsd:integer ;
+    ex:worksOn       ex:ProjectX .
+
+# A specific manager
+ex:Carol
+    a               ex:Manager ;
+    rdfs:label      "Carol" ;
+    ex:hasName       "Carol Lee" ;
+    ex:age           "45"^^xsd:integer ;
+    ex:hasSSN        "555-55-5555" ;
+    ex:yearsExperience "20"^^xsd:integer ;
+    ex:manages       ex:Bob ;
+    ex:worksOn       ex:ProjectX .
+
+############################
+# End of Example Ontology
+############################

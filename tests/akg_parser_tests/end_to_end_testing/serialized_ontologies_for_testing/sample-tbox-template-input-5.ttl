@@ -1,0 +1,29 @@
+@prefix : <http://www.theworldavatar.com/ontology/ontokin/OntoKin.owl#> .
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+dc:date a owl:AnnotationProperty .
+
+<http://www.theworldavatar.com/ontology/ontocape/chemical_process_system/CPS_behavior/behavior.owl#ReactionRateCoefficient> a owl:Class ;
+    owl:equivalentClass :RateCoefficient .
+
+<http://www.theworldavatar.com/ontology/ontocape/material/substance/substance.owl#ChemicalSpecies> a owl:Class ;
+    owl:equivalentClass :Species .
+
+:gitCommitHash a owl:AnnotationProperty .
+
+:RateCoefficient a owl:Class ;
+    rdfs:comment "The coefficients used to evaluate the reaction rate expression." ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/ontokin/OntoKin.owl> .
+
+:Species a owl:Class ;
+    rdfs:comment "An ensemble of chemically identical molecular entities (McNaught & Wilkinson, 1997)." ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/ontokin/OntoKin.owl> .
+
+<http://www.theworldavatar.com/ontology/ontokin/OntoKin.owl> a owl:Ontology ;
+    dc:date "09 November 2023" ;
+    :gitCommitHash "c0599beca8df55873a1ab061dee64e52c510c6a0" ;
+    rdfs:comment "OntoKin is an ontology developed for representing chemical kinetic reaction mechanisms." ;
+    owl:versionInfo "1" .
+

@@ -1,0 +1,235 @@
+@prefix : <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl#> .
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+dc:date a owl:AnnotationProperty .
+
+:H a owl:Class ;
+    rdfs:label "H" ;
+    rdfs:comment "Comment for H" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:gitCommitHash a owl:AnnotationProperty .
+
+:C a owl:Class ;
+    rdfs:label "C" ;
+    rdfs:comment "Comment for C" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:allValuesFrom :Z ;
+            owl:onProperty :has ],
+        :B .
+
+:D a owl:Class ;
+    rdfs:label "D" ;
+    rdfs:comment "Comment for D" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:onProperty :has ;
+            owl:someValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :E :Y ) ] ] .
+
+:F a owl:Class ;
+    rdfs:label "F" ;
+    rdfs:comment "Comment for F" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:allValuesFrom :Z ;
+            owl:onProperty :has ] .
+
+:G a owl:Class ;
+    rdfs:label "G" ;
+    rdfs:comment "Comment for G" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:onProperty :hasR ;
+            owl:someValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :I :J ) ] ] .
+
+:K a owl:Class ;
+    rdfs:label "K" ;
+    rdfs:comment "Comment for K" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:onProperty :hasRel ;
+            owl:someValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :M :N :O ) ] ],
+        [ a owl:Restriction ;
+            owl:allValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :M :N :O ) ] ;
+            owl:onProperty :hasRel ] .
+
+:L a owl:Class ;
+    rdfs:label "L" ;
+    rdfs:comment "Comment for L" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:allValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :M :N :O ) ] ;
+            owl:onProperty :hasRel ],
+        [ a owl:Restriction ;
+            owl:onProperty :hasRel ;
+            owl:someValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :M :N :O ) ] ] .
+
+:P a owl:Class ;
+    rdfs:label "P" ;
+    rdfs:comment "Comment for P" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:onProperty :hasRelation ;
+            owl:someValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :S :T :U ) ] ],
+        [ a owl:Restriction ;
+            owl:allValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :S :T :U ) ] ;
+            owl:onProperty :hasRelation ] .
+
+:Q a owl:Class ;
+    rdfs:label "Q" ;
+    rdfs:comment "Comment for Q" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:onProperty :hasRelation ;
+            owl:someValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :S :T :U ) ] ],
+        [ a owl:Restriction ;
+            owl:allValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :S :T :U ) ] ;
+            owl:onProperty :hasRelation ] .
+
+:R a owl:Class ;
+    rdfs:label "R" ;
+    rdfs:comment "Comment for R" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:allValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :S :T :U ) ] ;
+            owl:onProperty :hasRelation ],
+        [ a owl:Restriction ;
+            owl:onProperty :hasRelation ;
+            owl:someValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :S :T :U ) ] ] .
+
+:hasR a owl:ObjectProperty ;
+    rdfs:label "hasR" ;
+    rdfs:comment "Comment for G hasR I Union J" ;
+    rdfs:domain :G ;
+    rdfs:range [ a owl:Class ;
+            owl:intersectionOf ( :I :J ) ] .
+
+:A a owl:Class ;
+    rdfs:label "A" ;
+    rdfs:comment "Comment for A" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:B a owl:Class ;
+    rdfs:label "B" ;
+    rdfs:comment "Comment for B" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf [ a owl:Restriction ;
+            owl:onProperty :has ;
+            owl:someValuesFrom [ a owl:Class ;
+                    owl:intersectionOf ( :E :Y ) ] ],
+        :A .
+
+:I a owl:Class ;
+    rdfs:label "I" ;
+    rdfs:comment "Comment for I" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:J a owl:Class ;
+    rdfs:label "J" ;
+    rdfs:comment "Comment for J" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:X a owl:Class ;
+    rdfs:label "X" ;
+    rdfs:comment "Comment for X" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:E a owl:Class ;
+    rdfs:label "E" ;
+    rdfs:comment "Comment for E" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:Z a owl:Class ;
+    rdfs:label "Z" ;
+    rdfs:comment "Comment for Z" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf :Y .
+
+:Y a owl:Class ;
+    rdfs:label "Y" ;
+    rdfs:comment "Comment for Y" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:subClassOf :X .
+
+:has a owl:ObjectProperty ;
+    rdfs:label "has" ;
+    rdfs:comment "Comment for A has X",
+        "Comment for B has Y",
+        "Comment for C has Z" ;
+    rdfs:domain [ a owl:Class ;
+            owl:intersectionOf ( :C :F ) ],
+        [ a owl:Class ;
+            owl:intersectionOf ( :B :D ) ],
+        :A ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> ;
+    rdfs:range [ a owl:Class ;
+            owl:intersectionOf ( :E :Y ) ],
+        :X,
+        :Z .
+
+:hasRel a owl:ObjectProperty ;
+    rdfs:label "hasRel" ;
+    rdfs:domain [ a owl:Class ;
+            owl:intersectionOf ( :K :L ) ] ;
+    rdfs:range [ a owl:Class ;
+            owl:intersectionOf ( :M :N :O ) ] .
+
+:M a owl:Class ;
+    rdfs:label "M" ;
+    rdfs:comment "Comment for M" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:N a owl:Class ;
+    rdfs:label "N" ;
+    rdfs:comment "Comment for N" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:O a owl:Class ;
+    rdfs:label "O" ;
+    rdfs:comment "Comment for O" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:hasRelation a owl:ObjectProperty ;
+    rdfs:label "hasRelation" ;
+    rdfs:domain [ a owl:Class ;
+            owl:intersectionOf ( :P :Q :R ) ] ;
+    rdfs:range [ a owl:Class ;
+            owl:intersectionOf ( :S :T :U ) ] .
+
+:S a owl:Class ;
+    rdfs:label "S" ;
+    rdfs:comment "Comment for S" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:T a owl:Class ;
+    rdfs:label "T" ;
+    rdfs:comment "Comment for T" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+:U a owl:Class ;
+    rdfs:label "U" ;
+    rdfs:comment "Comment for U" ;
+    rdfs:isDefinedBy <http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> .
+
+<http://www.theworldavatar.com/ontology/testtbox/TestTBox.owl> a owl:Ontology ;
+    dc:date "09 November 2023" ;
+    :gitCommitHash "c0599beca8df55873a1ab061dee64e52c510c6a0" ;
+    rdfs:comment "OntoKin is an ontology developed for representing chemical kinetic reaction mechanisms." ;
+    owl:versionInfo "1" .
+

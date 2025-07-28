@@ -1,0 +1,101 @@
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/email> a owl:DatatypeProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontoresearchgroup/Researcher> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:range xsd:string .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/establishedYear> a owl:DatatypeProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchGroup> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:range xsd:integer .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/fieldName> a owl:DatatypeProperty ;
+    rdfs:domain [ a owl:Class ;
+            owl:unionOf ( <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchField> <https://www.theworldavatar.com/kg/ontoresearchgroup/MachineLearning> <https://www.theworldavatar.com/kg/ontoresearchgroup/ArtificialIntelligence> <https://www.theworldavatar.com/kg/ontoresearchgroup/Chemistry> <https://www.theworldavatar.com/kg/ontoresearchgroup/MaterialsScience> <https://www.theworldavatar.com/kg/ontoresearchgroup/Automation> ) ] ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:range xsd:string .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/focusesOn> a owl:ObjectProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchGroup> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:range <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchField> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/groupName> a owl:DatatypeProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchGroup> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:range xsd:string .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/hasMember> a owl:ObjectProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchGroup> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:range <https://www.theworldavatar.com/kg/ontoresearchgroup/Researcher> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/name> a owl:DatatypeProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontoresearchgroup/Researcher> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:range xsd:string .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/position> a owl:DatatypeProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontoresearchgroup/Researcher> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:range xsd:string .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/relatedTo> a owl:ObjectProperty ;
+    rdfs:domain [ a owl:Class ;
+            owl:unionOf ( <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchField> <https://www.theworldavatar.com/kg/ontoresearchgroup/MachineLearning> <https://www.theworldavatar.com/kg/ontoresearchgroup/ArtificialIntelligence> <https://www.theworldavatar.com/kg/ontoresearchgroup/Chemistry> <https://www.theworldavatar.com/kg/ontoresearchgroup/MaterialsScience> <https://www.theworldavatar.com/kg/ontoresearchgroup/Automation> ) ] ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:range <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchField> ;
+    rdfs:subPropertyOf owl:TransitiveProperty .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/worksIn> a owl:ObjectProperty ;
+    rdfs:domain <https://www.theworldavatar.com/kg/ontoresearchgroup/Researcher> ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:range <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchGroup> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/Automation> a owl:Class ;
+    rdfs:comment "The field focused on the automation of scientific workflows." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:subClassOf <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchField> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/Chemistry> a owl:Class ;
+    rdfs:comment "The field of chemistry within the research group." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:subClassOf <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchField> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/MachineLearning> a owl:Class ;
+    rdfs:comment "A subfield of artificial intelligence focused on machine learning." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:subClassOf <https://www.theworldavatar.com/kg/ontoresearchgroup/ArtificialIntelligence> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/MaterialsScience> a owl:Class ;
+    rdfs:comment "The field of materials science within the research group." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:subClassOf <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchField> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/ArtificialIntelligence> a owl:Class ;
+    rdfs:comment "The field of artificial intelligence within the research group." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> ;
+    rdfs:subClassOf <https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchField> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchGroup> a owl:Class ;
+    rdfs:comment "A group of researchers working together in a specialized field." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/Researcher> a owl:Class ;
+    rdfs:comment "An individual who conducts research within the group." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup/ResearchField> a owl:Class ;
+    rdfs:comment "A specific area of study or research." ;
+    rdfs:isDefinedBy <https://www.theworldavatar.com/kg/ontoresearchgroup> .
+
+<https://www.theworldavatar.com/kg/ontoresearchgroup> a owl:Ontology ;
+    dc:date "2025-06-06T14:10:54.499594" ;
+    rdfs:comment "An ontology to represent a research group specializing in chemistry, materials science, AI/ML, and the automation of scientific workflows." ;
+    owl:versionInfo "1.0.0" .
+
