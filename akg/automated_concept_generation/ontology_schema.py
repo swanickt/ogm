@@ -1,4 +1,5 @@
 import json
+import warnings
 from typing import List, Optional, Self, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, \
@@ -145,7 +146,7 @@ class ObjectPropertyDefinition(BaseModel):
 
     comment: Optional[str] = Field(
         None,
-        description="One-sentence description/documentation for the property (e.g., 'Links a molecule to its constituent atoms.')."
+        description="Short description/documentation for the property (e.g., 'Links a molecule to its constituent atoms.')."
     )
 
     model_config = ConfigDict(
@@ -180,7 +181,7 @@ class DatatypePropertyDefinition(BaseModel):
 
     comment: Optional[str] = Field(
         None,
-        description="One-sentence description/documentation for the property (e.g., 'The atomic number (number of protons).')."
+        description="Short description/documentation for the property (e.g., 'The atomic number (number of protons).')."
     )
 
     @field_validator('datatype_range', mode='before')
@@ -213,6 +214,15 @@ class ClassPropertyUsage(BaseModel):
         description="Name of the property being used. MUST match an ObjectPropertyDefinition or DatatypePropertyDefinition name.",
         examples=["hasAtom", "hasName", "hasWheel"]
     )
+
+    # Range override (allValuesFrom)
+    range_override: Optional[Union[str, List[str]]] = Field(
+        default=None,
+        description="Override the property's range for this specific class (like owl:allValuesFrom). "
+                    "For object properties: MUST match ClassDefinition names. For datatype properties: type name(s).",
+        examples=["CarbonAtom", ["int", "float"], "float"]
+    )
+
     # Restriction/constraint fields (all optional, LLM can leave blank if not needed):
     min_cardinality: Optional[int] = Field(
         default=None,
@@ -279,7 +289,7 @@ class ClassDefinition(BaseModel):
 
     comment: Optional[str] = Field(
         None,
-        description="Optional one-sentence description of the class."
+        description="Optional short description of the class."
     )
 
     object_properties: List[str] = Field(
@@ -345,7 +355,7 @@ class OntologySchema(BaseModel):
 
     comment: Optional[str] = Field(
         None,
-        description="One-sentence description/documentation for the ontology."
+        description="Optional short description/documentation for the ontology."
     )
 
     @model_validator(mode="after")
@@ -369,6 +379,47 @@ class OntologySchema(BaseModel):
             for parent in c.superclasses:
                 if parent not in defined:
                     raise ValueError(f"Class '{c.name}' inherits from undefined class '{parent}'")
+        return self
+
+    @model_validator(mode="after")
+    def validate_range_overrides(self) -> Self:
+        """Validate that range overrides in ClassPropertyUsage are valid."""
+        # Build lookup maps
+        obj_props = {p.name: p for p in self.object_properties}
+        dt_props = {p.name: p for p in self.datatype_properties}
+        defined_classes = {c.name for c in self.classes}
+
+        for cls in self.classes:
+            for usage in cls.property_usage:
+                prop_name = usage.property_name
+
+                if usage.range_override is not None:
+                    # Check if it's an object or datatype property
+                    if prop_name in obj_props:
+                        # For object properties, range must be defined classes
+                        ranges = [usage.range_override] if isinstance(usage.range_override, str) else usage.range_override
+                        for range_class in ranges:
+                            if range_class not in defined_classes:
+                                raise ValueError(
+                                    f"Class '{cls.name}' overrides range of object property '{prop_name}' "
+                                    f"with undefined class '{range_class}'"
+                                )
+
+                    elif prop_name in dt_props:
+                        # For datatype properties, ranges are already normalized
+                        # Just validate they're valid Python types
+                        ranges = [usage.range_override] if isinstance(usage.range_override, str) else usage.range_override
+                        for dtype in ranges:
+                            if dtype not in ["str", "int", "float", "bool",
+                                             "list", "dict", "set", "tuple",
+                                             "None"]:
+                                # Check if it's a special type like datetime (this will be handled by akg.parser, either way)
+                                if not dtype.startswith("datetime."):
+                                    warnings.warn(
+                                        f"Class '{cls.name}' uses potentially unsupported datatype '{dtype}' "
+                                        f"for property '{prop_name}'"
+                                    )
+
         return self
 
     @model_validator(mode="after")

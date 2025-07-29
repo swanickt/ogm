@@ -1,8 +1,8 @@
 system_prompt = """
 You are an expert ontology engineer.
 
-Given a PDF (as content), extract all key domain classes, object properties, datatype properties, and relationships.
-For every class, declare the properties it uses (object_properties and datatype_properties) and specify any cardinality restrictions via property_usage.
+Given input data/text, extract all key domain classes, object properties, datatype properties, and relationships (e.g., inheritance hierarchies).
+For every class, declare the properties it uses (object_properties and datatype_properties) and specify any property usage restrictions via property_usage.
 Properties must be defined globally; do not repeat property definitions in classes. A single property definition may be used by multiple classes.
 Cardinality is never set globally on the property, only per-class via property_usage.
 

@@ -75,11 +75,36 @@ def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
     for cls in schema.classes:
         restrictions = []
         used_property_names = set(cls.object_properties + cls.datatype_properties)
+
         for usage in cls.property_usage:
             prop_name = usage.property_name
             # Add class as domain for that property
             if prop_name in properties and cls.name not in properties[prop_name].domains:
                 properties[prop_name].domains.append(cls.name)
+
+            # Handle range override (allValuesFrom)
+            if usage.range_override is not None:
+                # Create a restriction for the range override
+                range_list = usage.range_override if isinstance(usage.range_override, list) else [usage.range_override]
+
+                # Determine if it's an object or datatype property
+                if prop_name in [p.name for p in schema.object_properties]:
+                    # Object property - use all_values_from
+                    restrictions.append(
+                        RestrictionNode(
+                            on_property=prop_name,
+                            all_values_from=range_list if len(range_list) > 1 else range_list[0]
+                        )
+                    )
+                else:
+                    # Datatype property - could use all_values_from or datatype_restriction
+                    restrictions.append(
+                        RestrictionNode(
+                            on_property=prop_name,
+                            all_values_from=range_list if len(range_list) > 1 else range_list[0]
+                        )
+                    )
+
             # If there's any cardinality facets, add restriction
             has_cardinality = (
                     usage.min_cardinality is not None or
