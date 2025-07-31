@@ -1,5 +1,5 @@
 from ontology_schema import OntologySchema
-from akg.parser.metamodels import Metamodel, OntologyInfo, ClassInfo, PropertyInfo, TypeInfo, RestrictionNode
+from akg.parser.metamodels import DatatypeFacet, DatatypeRestriction, Metamodel, OntologyInfo, ClassInfo, PropertyInfo, TypeInfo, RestrictionNode
 
 
 def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
@@ -49,11 +49,34 @@ def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
 
     for prop in schema.datatype_properties:
         range_type_infos = []
+        # Compose facets into a DatatypeRestriction if present
+        restriction = None
+
+        # Collect facets from prop.string_facets or prop.numeric_facets
+        facets = []
+        if prop.string_facets is not None:
+            for facet_name in ['pattern', 'length', 'minLength', 'maxLength']:
+                value = getattr(prop.string_facets, facet_name)
+                if value is not None:
+                    facets.append(DatatypeFacet(facet=facet_name, value=value, value_datatype="xsd:string"))
+        if prop.numeric_facets is not None:
+            for facet_name in ['minInclusive', 'maxInclusive', 'minExclusive', 'maxExclusive']:
+                value = getattr(prop.numeric_facets, facet_name)
+                if value is not None:
+                    if prop.datatype_range == 'float':
+                        facets.append(DatatypeFacet(facet=facet_name, value=value, value_datatype="xsd:float"))
+                    elif prop.datatype_range == 'int':
+                        facets.append(DatatypeFacet(facet=facet_name, value=value, value_datatype="xsd:integer"))
+
+        # Create DatatypeRestriction if any facets
+        if facets and isinstance(prop.datatype_range, str):
+            restriction = DatatypeRestriction(base=prop.datatype_range, facets=facets)
+
         if isinstance(prop.datatype_range, list):
             for type_name in prop.datatype_range:
                 range_type_infos.append(TypeInfo(name=type_name, is_datatype=True))
         else:
-            range_type_infos.append(TypeInfo(name=prop.datatype_range, is_datatype=True))
+            range_type_infos.append(TypeInfo(name=prop.datatype_range, is_datatype=True, datatype_restriction=restriction))
 
         labels = [prop.label] if prop.label else []
         comments = [prop.comment] if prop.comment else []
