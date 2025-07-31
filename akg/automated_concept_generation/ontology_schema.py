@@ -2,8 +2,7 @@ import json
 import warnings
 from typing import List, Optional, Self, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, \
-    model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 # ─── Helper Functions ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -154,6 +153,22 @@ class ObjectPropertyDefinition(BaseModel):
         json_schema_extra={"description": __doc__}
     )
 
+class StringFacets(BaseModel):
+    pattern: Optional[str] = Field(
+        None,
+        description="Regex pattern the string must match.",
+        examples=['^[A-Z][0-9][A-Z] [0-9][A-Z][0-9]$']
+    )
+    length: Optional[int] = Field(None, description="Exact string length.")
+    minLength: Optional[int] = Field(None, description="Minimum string length.")
+    maxLength: Optional[int] = Field(None, description="Maximum string length.")
+
+class NumericFacets(BaseModel):
+    minInclusive: Optional[float] = Field(None, description="Minimum allowed value (inclusive).")
+    maxInclusive: Optional[float] = Field(None, description="Maximum allowed value (inclusive).")
+    minExclusive: Optional[float] = Field(None, description="Minimum allowed value (exclusive).")
+    maxExclusive: Optional[float] = Field(None, description="Maximum allowed value (exclusive).")
+
 class DatatypePropertyDefinition(BaseModel):
     """
     Object-to-data relationship which links a class instance to a data value (e.g., an atom's charge or a matrix's dimension).
@@ -170,8 +185,24 @@ class DatatypePropertyDefinition(BaseModel):
 
     datatype_range: Union[str, List[str]] = Field(
         ...,
-        description="Allowed data type(s) for this property (e.g. 'int', 'str', 'float', or a list thereof).",
-        examples=["str", "int", ["int", "float"]]
+        description="Allowed data type(s) for this property (e.g. 'int', 'str', 'float', 'bool', or a list thereof)."
+        " If you wish to specify a facet, only a single type (not a list) is allowed.",
+        examples=["str", "int", ["str", "float"]]
+    )
+
+    string_facets: Optional[StringFacets] = Field(
+        None,
+        description=(
+            "If the property is of type 'str', you may specify 'string_facets'."
+            " Only instantiate this if you are certain the restriction applies."
+        )
+    )
+    numeric_facets: Optional[NumericFacets] = Field(
+        None,
+        description=(
+            "If the datatype_range is of type 'int' or 'float', you may specify 'numeric_facets'."
+            "O nly instantiate this if you are certain the restriction applies."
+        )
     )
 
     label: Optional[str] = Field(
@@ -195,6 +226,29 @@ class DatatypePropertyDefinition(BaseModel):
             return [_ontology_range_to_python_type(value) for value in raw_range]
 
         return _ontology_range_to_python_type(raw_range)
+
+    @model_validator(mode="after")
+    def _validate_facets(self) -> Self:
+        # 1. Facets only if datatype_range is a single type (str, not list)
+        if isinstance(self.datatype_range, list) and (self.string_facets or self.numeric_facets):
+            raise ValueError(
+                "Facets may only be set when 'datatype_range' is a single type (not a list)."
+            )
+        # 2. Facet-Type Cross-Checks
+        if self.string_facets and self.datatype_range != "str":
+            raise ValueError(
+                "string_facets may only be set when 'datatype_range' is 'str'."
+            )
+        if self.numeric_facets and self.datatype_range not in {"int", "float"}:
+            raise ValueError(
+                "numeric_facets may only be set when 'datatype_range' is 'int' or 'float'."
+            )
+        # 3. Both Facet Fields Set (invalid)
+        if self.string_facets and self.numeric_facets:
+            raise ValueError(
+                "Only one of 'string_facets' or 'numeric_facets' may be set for a property."
+            )
+        return self
 
     model_config = ConfigDict(
         extra="forbid",
@@ -261,8 +315,8 @@ class ClassDefinition(BaseModel):
     Defines a class/type representing a concept in the ontology.
 
     Examples:
-    - Chemistry: 'Molecule', 'Atom', 'Ion'
-    - Mathematics: 'Matrix', 'Polynomial'
+    - Chemistry-related Ontology: 'Molecule', 'Atom', 'Ion'
+    - Mathematics-related Ontology: 'Matrix', 'Polynomial'
     """
     name: str = Field(
         ...,
