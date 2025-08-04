@@ -5,6 +5,12 @@ from typing import List, Optional, Self, Union
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+# ─── Custom Exception ──────────────────────────────────────────────────────
+
+class OntologySchemaValidationError(ValueError):
+    """Custom error for failed ontology schema validation."""
+    pass
+
 # ─── Helper Functions ──────────────────────────────────────────────────────────────────────────────────────────────
 
 def _ontology_range_to_python_type(ont_range: str) -> str:
@@ -107,7 +113,7 @@ def _ontology_range_to_python_type(ont_range: str) -> str:
 
     key = ont_range.strip().lower()
     if key not in mapping:
-        raise ValueError(f"Unknown ontology range: '{ont_range}'. Please extend the mapping if needed.")
+        raise OntologySchemaValidationError(f"Unknown ontology range: '{ont_range}'. Please extend the mapping if needed.")
     return mapping[key]
 
 # ─── models ────────────────────────────────────────────────────────────────
@@ -231,21 +237,21 @@ class DatatypePropertyDefinition(BaseModel):
     def _validate_facets(self) -> Self:
         # 1. Facets only if datatype_range is a single type (str, not list)
         if isinstance(self.datatype_range, list) and (self.string_facets or self.numeric_facets):
-            raise ValueError(
+            raise OntologySchemaValidationError(
                 "Facets may only be set when 'datatype_range' is a single type (not a list)."
             )
         # 2. Facet-Type Cross-Checks
         if self.string_facets and self.datatype_range != "str":
-            raise ValueError(
+            raise OntologySchemaValidationError(
                 "string_facets may only be set when 'datatype_range' is 'str'."
             )
         if self.numeric_facets and self.datatype_range not in {"int", "float"}:
-            raise ValueError(
+            raise OntologySchemaValidationError(
                 "numeric_facets may only be set when 'datatype_range' is 'int' or 'float'."
             )
         # 3. Both Facet Fields Set (invalid)
         if self.string_facets and self.numeric_facets:
-            raise ValueError(
+            raise OntologySchemaValidationError(
                 "Only one of 'string_facets' or 'numeric_facets' may be set for a property."
             )
         return self
@@ -304,7 +310,7 @@ class ClassPropertyUsage(BaseModel):
         # If min and max are both set, min must not exceed max
         if self.min_cardinality is not None and self.max_cardinality is not None:
             if self.min_cardinality > self.max_cardinality:
-                raise ValueError(
+                raise OntologySchemaValidationError(
                     f"Property '{self.property_name}': min_cardinality ({self.min_cardinality}) "
                     f"cannot exceed max_cardinality ({self.max_cardinality})"
                 )
@@ -360,7 +366,7 @@ class ClassDefinition(BaseModel):
     def validate_no_self_inheritance(self) -> Self:
         """A class cannot inherit from itself."""
         if self.name and self.name in self.superclasses:
-            raise ValueError(f"Class '{self.name}' cannot inherit from itself")
+            raise OntologySchemaValidationError(f"Class '{self.name}' cannot inherit from itself")
         return self
 
     @model_validator(mode='after')
@@ -369,7 +375,7 @@ class ClassDefinition(BaseModel):
         all_props = set(self.object_properties + self.datatype_properties)
         for usage in self.property_usage:
             if usage.property_name not in all_props:
-                raise ValueError(
+                raise OntologySchemaValidationError(
                     f"Class '{self.name}' has cardinality for '{usage.property_name}' "
                     f"but doesn't list it in object_properties or datatype_properties"
                 )
@@ -418,11 +424,22 @@ class OntologySchema(BaseModel):
         # Validate unique class names
         class_names = [c.name for c in self.classes]
         if len(class_names) != len(set(class_names)):
-            raise ValueError(f"Duplicate class names detected: {class_names}")
+            raise OntologySchemaValidationError(f"Duplicate class names detected: {class_names}")
         # Validate unique property names (object, transitive, datatype)
         prop_names = [p.name for p in self.object_properties + self.datatype_properties]
         if len(prop_names) != len(set(prop_names)):
-            raise ValueError(f"Duplicate property names detected: {prop_names}")
+            raise OntologySchemaValidationError(f"Duplicate property names detected: {prop_names}")
+        return self
+
+    @model_validator(mode="after")
+    def validate_case_insensitive_uniqueness(self) -> Self:
+        """Check for case-insensitive collisions in class/property names."""
+        lower_classes = [c.name.lower() for c in self.classes]
+        if len(lower_classes) != len(set(lower_classes)):
+            raise OntologySchemaValidationError(f"Case-insensitive duplicate class names detected: {lower_classes}")
+        lower_props = [p.name.lower() for p in self.object_properties + self.datatype_properties]
+        if len(lower_props) != len(set(lower_props)):
+            raise OntologySchemaValidationError(f"Case-insensitive duplicate property names detected: {lower_props}")
         return self
 
     @model_validator(mode="after")
@@ -432,7 +449,7 @@ class OntologySchema(BaseModel):
         for c in self.classes:
             for parent in c.superclasses:
                 if parent not in defined:
-                    raise ValueError(f"Class '{c.name}' inherits from undefined class '{parent}'")
+                    raise OntologySchemaValidationError(f"Class '{c.name}' inherits from undefined class '{parent}'")
         return self
 
     @model_validator(mode="after")
@@ -454,7 +471,7 @@ class OntologySchema(BaseModel):
                         ranges = [usage.range_override] if isinstance(usage.range_override, str) else usage.range_override
                         for range_class in ranges:
                             if range_class not in defined_classes:
-                                raise ValueError(
+                                raise OntologySchemaValidationError(
                                     f"Class '{cls.name}' overrides range of object property '{prop_name}' "
                                     f"with undefined class '{range_class}'"
                                 )
@@ -464,9 +481,7 @@ class OntologySchema(BaseModel):
                         # Just validate they're valid Python types
                         ranges = [usage.range_override] if isinstance(usage.range_override, str) else usage.range_override
                         for dtype in ranges:
-                            if dtype not in ["str", "int", "float", "bool",
-                                             "list", "dict", "set", "tuple",
-                                             "None"]:
+                            if dtype not in ["str", "int", "float", "bool", "list", "dict", "set", "tuple", "None"]:
                                 # Check if it's a special type like datetime (this will be handled by akg.parser, either way)
                                 if not dtype.startswith("datetime."):
                                     warnings.warn(
@@ -485,10 +500,10 @@ class OntologySchema(BaseModel):
             if isinstance(rng, list):
                 for cls_name in rng:
                     if cls_name not in defined:
-                        raise ValueError(f"Object property '{prop.name}' refers to undefined range class '{cls_name}'")
+                        raise OntologySchemaValidationError(f"Object property '{prop.name}' refers to undefined range class '{cls_name}'")
             elif isinstance(rng, str):
                 if rng not in defined:
-                    raise ValueError(f"Object property '{prop.name}' refers to undefined range class '{rng}'")
+                    raise OntologySchemaValidationError(f"Object property '{prop.name}' refers to undefined range class '{rng}'")
         return self
 
     @model_validator(mode="after")
@@ -498,10 +513,10 @@ class OntologySchema(BaseModel):
         for c in self.classes:
             for p in c.object_properties:
                 if p not in obj_defs:
-                    raise ValueError(f"Class '{c.name}' uses undefined object property '{p}'")
+                    raise OntologySchemaValidationError(f"Class '{c.name}' uses undefined object property '{p}'")
             for p in c.datatype_properties:
                 if p not in dt_defs:
-                    raise ValueError(f"Class '{c.name}' uses undefined datatype property '{p}'")
+                    raise OntologySchemaValidationError(f"Class '{c.name}' uses undefined datatype property '{p}'")
         return self
 
     @model_validator(mode="after")
@@ -516,8 +531,8 @@ class OntologySchema(BaseModel):
         def dfs(node: str):
             if node in stack:
                 idx = stack.index(node)
-                cycle_path = " → ".join(stack[idx:] + [node])
-                raise ValueError(f"Inheritance cycle detected: {cycle_path}")
+                cycle_path = " -> ".join(stack[idx:] + [node])
+                raise OntologySchemaValidationError(f"Inheritance cycle detected: {cycle_path}")
             if node in visited:
                 return
             stack.append(node)
@@ -531,11 +546,103 @@ class OntologySchema(BaseModel):
 
         return self
 
+    @model_validator(mode="after")
+    def validate_pipeline_compatibility(self) -> Self:
+        """
+        Validate that this schema can successfully pass through the metamodel conversion
+        and post-processing pipeline without errors.
+        """
+        try:
+            from akg.automated_concept_generation.ontology_schema_to_parser_metamodels import ontology_schema_to_metamodel
+            from akg.parser.metamodel_post_processor import post_process_metamodel
+
+            # Test conversion to metamodel
+            metamodel = ontology_schema_to_metamodel(self)
+
+            # Test post-processing
+            ordered_ontology_data, sorted_instances_and_classes = post_process_metamodel(metamodel)
+
+            # Validate that post-processing didn't break anything
+            if not metamodel.ontologies:
+                raise OntologySchemaValidationError("Pipeline validation failed: No ontologies in metamodel")
+
+            if not metamodel.classes and self.classes:
+                raise OntologySchemaValidationError("Pipeline validation failed: Classes lost during conversion")
+
+            if not metamodel.properties and (self.object_properties or self.datatype_properties):
+                raise OntologySchemaValidationError("Pipeline validation failed: Properties lost during conversion")
+
+            # Validate ordering results
+            if not ordered_ontology_data:
+                raise OntologySchemaValidationError("Pipeline validation failed: No ontology ordering data generated")
+
+            # All validations passed
+            return self
+
+        except ImportError as e:
+            # If imports fail, skip validation (during development/testing)
+            import warnings
+            warnings.warn(f"Pipeline validation skipped due to import error: {e}", UserWarning)
+            return self
+        except Exception as e:
+            raise OntologySchemaValidationError(f"Pipeline validation failed: {str(e)}") from e
+
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"description": __doc__}
+    )
+
+### Ontology Patch Schema ###
+
+class ClassExtension(BaseModel):
+    class_name: str = Field(..., description="Name of existing class to extend")
+
+    add_object_properties: List[str] = Field(
+        default_factory=list,
+        description="List of object property definitions used by this class. MUST match ObjectPropertyDefinition names in OntologyPatchSchema or object property name in existing MetamodelSchema."
+    )
+
+    add_datatype_properties: List[str] = Field(
+        default_factory=list,
+        description="List of datatype property definitions used by this class. MUST match DatatypePropertyDefinition names OntologyPatchSchema or datatype property name in existing MetamodelSchema."
+    )
+
+    property_usage: List[ClassPropertyUsage] = Field(
+        default_factory=list,
+        description="Class-specific cardinality constraints on a new property for this class extension."
+                    " Only instantiate ClassPropertyUsage for a given property if its use by this class requires cardinality restrictions."
+    )
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"description": __doc__}
+    )
+
+class OntologyPatchSchema(BaseModel):
+    """
+    Patch for additions/extensions to an existing ontology.
+    """
+    # To support deletions or modifications in the future, we could add:
+    #   delete_classes: List[str]
+    #   delete_properties: List[str]
+    #   modify_classes: List[ClassDefinition]
+    #   modify_object_properties: List[ObjectPropertyDefinition]
+    #   modify_datatype_properties: List[DatatypePropertyDefinition]
+
+    add_classes: List[ClassDefinition] = Field(default_factory=list, description="New classes to add")
+    add_object_properties: List[ObjectPropertyDefinition] = Field(default_factory=list, description="New object properties to add")
+    add_datatype_properties: List[DatatypePropertyDefinition] = Field(default_factory=list, description="New datatype properties to add")
+    extend_classes: List[ClassExtension] = Field(default_factory=list, description="List of extensions for existing classes")
+
     model_config = ConfigDict(
         extra="forbid",
         json_schema_extra={"description": __doc__}
     )
 
 if __name__ == "__main__":
-    # view the json for the OntologySchema model
+    # view the json for the OntologySchema and OntologyPatchSchema models
+    print("\nOntologySchema JSON schema:\n")
     print(json.dumps(OntologySchema.model_json_schema(), indent=3))
+    print("\nOntologyPatchSchema JSON schema:\n")
+    print(json.dumps(OntologyPatchSchema.model_json_schema(), indent=3))
