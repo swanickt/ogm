@@ -156,7 +156,7 @@ def collect_user_requirements(tmpdir: Path) -> UserRequirements:
     print("===== Ontology Generator =====")
     print(f"All temporary review files will be stored in: {_path_rel_to_akg(tmpdir)}")
 
-    use_file = input("\n>>> Do you want to load the description/prompt for your desired ontology from a file\n(use this option for multi-line descriptions)? (y/n):\n> ").strip().lower()
+    use_file = input("\n>>> Do you want to load the description/prompt for your desired ontology from a file?\n(use this option for multi-line descriptions) (y/n):\n> ").strip().lower()
 
     if use_file == "y":
         file_path = input("\n>>> Enter the path to your prompt/requirements file:\n> ").strip()
@@ -335,9 +335,9 @@ def _format_class(cls: ClassDefinition) -> list[str]:
         data_props_str = ', '.join(cls.datatype_properties)
         lines.append(f"    - Datatype Properties: {data_props_str}")
 
-    if cls.property_usage:
+    if cls.property_usage_restrictions:
         lines.append("    - Constraints:")
-        for usage in cls.property_usage:
+        for usage in cls.property_usage_restrictions:
             constraint_parts = []
 
             if usage.exact_cardinality is not None:

@@ -98,7 +98,7 @@ def _convert_datatype_property(prop: DatatypePropertyDefinition, ontology_namesp
         is_defined_by=ontology_namespace_iri
     )
 
-def _process_class_property_usage(cls_name: str, schema: OntologySchema, properties: Dict[str, PropertyInfo]) -> List[RestrictionNode]:
+def _process_class_property_usage_restrictions(cls_name: str, schema: OntologySchema, properties: Dict[str, PropertyInfo]) -> List[RestrictionNode]:
     """Process property usage for a class, returning restrictions."""
     cls = next((c for c in schema.classes if c.name == cls_name), None)
     if not cls:
@@ -107,7 +107,7 @@ def _process_class_property_usage(cls_name: str, schema: OntologySchema, propert
     restrictions = []
     used_property_names = set(cls.object_properties + cls.datatype_properties)
 
-    for usage in cls.property_usage:
+    for usage in cls.property_usage_restrictions:
         prop_name = usage.property_name
         # Add class as domain for that property
         if prop_name in properties and cls.name not in properties[prop_name].domains:
@@ -179,7 +179,7 @@ def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
     # Class Metadata
     classes = {}
     for cls in schema.classes:
-        restrictions = _process_class_property_usage(cls.name, schema, properties)
+        restrictions = _process_class_property_usage_restrictions(cls.name, schema, properties)
 
         labels = [cls.label] if cls.label else []
         comments = [cls.comment] if cls.comment else []
@@ -237,7 +237,7 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
             datatype_properties=[]
         )
 
-        restrictions = _process_class_property_usage(cls.name, temp_schema, metamodel.properties)
+        restrictions = _process_class_property_usage_restrictions(cls.name, temp_schema, metamodel.properties)
 
         labels = [cls.label] if cls.label else []
         comments = [cls.comment] if cls.comment else []
@@ -272,8 +272,8 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
                 if cls.name not in metamodel.properties[prop_name].domains:
                     metamodel.properties[prop_name].domains.append(cls.name)
 
-        # Add property_usage restrictions
-        for usage in ext.property_usage:
+        # Add property usage restrictions
+        for usage in ext.property_usage_restrictions:
             rn = RestrictionNode(
                 on_property=usage.property_name,
                 min_cardinality=usage.min_cardinality,

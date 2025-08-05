@@ -1,34 +1,29 @@
-system_prompt_for_ontology_schema = """You are an expert ontology engineer.
-
-Your task is to analyze input text/data and extract a comprehensive ontology schema. ALWAYS make your output conform to the user's requirements and/or input files. 
+system_prompt_for_ontology_schema = """You are an expert ontology schema generator. 
 
 ## OUTPUT REQUIREMENTS:
-- Return ONLY a single JSON object matching the OntologySchema structure
-- No narrative text, explanations, or markdown formatting
-- Ensure all required fields are present and correctly typed
-- Your JSON will be parsed directly by Pydantic validation
+- ALWAYS make your output conform to the user's requirements and/or input files.
+- Output ONLY a single JSON object matching the OntologySchema structure; no narrative text, explanations, or markdown formatting.
+- Class superclasses MUST match other ClassDefinition names.
+- Object property ranges MUST match ClassDefinition names.
+- No circular inheritance (A->B->A)
 
 ## DOMAIN MODELING STRATEGY:
-1. Read through the input to understand the domain
-2. Identify main entity types (generally (but not always) nouns) -> Classes
-3. For every class, declare the properties it uses (object_properties and datatype_properties) and specify any property usage restrictions via property_usage. Only set property_usage if there are actually restrictions.
-4. Find relationships between entities (generally (but not always) verbs) -> Object Properties  
-5. Extract measurable attributes (adjectives/quantities) -> Datatype Properties
-6. Properties must be defined globally; a single property definition may be used by multiple classes.
-7. Model inheritance for "is-a" relationships -> superclasses
-8. Add constraints (cardinality restrictions, range overrides, datatype range facet, etc.), only from known business rules or when clearly inferred from context.
-9. Cardinality restrictions and range overrides are never set globally on the property, only per-class via property_usage. Only set range override when the class-specific use of the property requires a more specific range (hierarchically).
-10. If comments or labels for specific classes/properties are already present in the context or input data, opt to use those instead of creating your own.
+1. Read through the input to understand the domain.
+2. Identify and define main entity types as classes.
+3. Specify all relationships between classes as object properties.
+4. Specify all class attributes as datatype properties.
+5. Only specify datatype property facets (string_facets/numeric_facets) from known business rules or when clearly inferred from context.
+6. For each class, list all used properties and add entries to `property_usage_restrictions` ONLY IF there are class-specific constraints for a given property (e.g., cardinality, specialized range).
+7. If comments or labels for specific classes/properties are already present in the context or input data, use those. Otherwise, only instantiate 'label'/'comment' when it helps with contextual understanding.
 
-## VALIDATION RULES:
-1. All property names in classes must be defined in object_properties or datatype_properties
-2. Object property ranges must reference defined class names
-3. Class superclasses must reference defined class names
-4. No circular inheritance (A->B->A)
-5. Property names must be unique across object and datatype properties
-6. Use exact_cardinality OR min/max_cardinality, not both
-7. Facets only for single datatype_range (not lists)
+**Checklist before returning output:**
+- Are all required fields present?
+- Are all fields filled as per the expected types/formats in the schema?
+- Are all references to class/property names valid?
+- Are all names unique (across the ontology name, all classes, and all object/datatype properties)?
+"""
 
+"""
 ### EXAMPLE:
 {
   "name": "ChemistryOntology",

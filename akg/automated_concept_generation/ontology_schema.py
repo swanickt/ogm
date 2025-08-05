@@ -5,34 +5,22 @@ from typing import List, Optional, Self, Union
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-# ─── Custom Exception ──────────────────────────────────────────────────────
+# ==========================================================
+# ==================== Custom Exception ====================
+# ==========================================================
 
 class OntologySchemaValidationError(ValueError):
     """Custom error for failed ontology schema validation."""
     pass
 
-# ─── Helper Functions ──────────────────────────────────────────────────────────────────────────────────────────────
+# ==========================================================
+# ==================== Helper Functions ====================
+# ==========================================================
 
 def _ontology_range_to_python_type(ont_range: str) -> str:
     """
     Map common ontology‐style literal types the LLM may produce to actual Python type strings.
     Raises ValueError if no match is found.
-
-    Examples:
-      - "string", "str", "text"   → "str"
-      - "uri", "url", "email"     → "str"
-      - "integer", "int", "long"  → "int"
-      - "float", "double", "number", "decimal" → "float"
-      - "boolean", "bool"         → "bool"
-      - "date"                    → "datetime.date"
-      - "datetime", "dateTime"    → "datetime.datetime"
-      - "time"                    → "datetime.time"
-      - "list", "array"           → "list"
-      - "dict", "object", "map"   → "dict"
-      - "null", "none", "nil"     → "None"
-      - "uuid"                    → "str"  (often UIDs are represented as strings)
-      - "json"                    → "dict"
-      - "binary", "bytes"         → "bytes"
     """
     mapping = {
         # ── STRING‐TYPE VARIANTS ────────────────────────────
@@ -51,7 +39,7 @@ def _ontology_range_to_python_type(ont_range: str) -> str:
         "token": "str",
         "nmtoken": "str",
         "ncname": "str",
-        "duration": "str",  # ISO 8601 duration as string
+        "duration": "str",
         "gyearmonth": "str",
         "gmonthday": "str",
 
@@ -116,53 +104,17 @@ def _ontology_range_to_python_type(ont_range: str) -> str:
         raise OntologySchemaValidationError(f"Unknown ontology range: '{ont_range}'. Please extend the mapping if needed.")
     return mapping[key]
 
-# ─── models ────────────────────────────────────────────────────────────────
+# ===================================================================================
+# ==================== Fresh Ontology Generation Schema =============================
+# ===================================================================================
 
-class ObjectPropertyDefinition(BaseModel):
-    """
-    Object-to-object relationship which links one class instance to another.
-    Defines a relationship between two classes, such as bonds between Atoms in chemistry or mappings between mathematical structures.
-
-    Examples:
-    - Molecule 'hasAtom' (object property) linking Molecule to Atom.
-    - Matrix 'hasRow' linking Matrix to Row.
-
-    """
-    name: str = Field(
-        ...,
-        description="Python-safe object property name. Must follow lowerCamelCase.",
-        examples=["hasAtom", "reactsWith", "mapsTo"]
-    )
-
-    range: Union[str, List[str]] = Field(
-        ...,
-        description="Name(s) of the target class(es) this property points to. MUST match ClassDefinition names."
-    )
-
-    is_transitive: bool = Field(
-        default=False,
-        description="True if the property is transitive (e.g., 'isConnectedTo' in a reaction network)."
-    )
-
-    label: Optional[str] = Field(
-        None,
-        description="Short human-readable label for UI or docs (e.g., 'Contains Atom')."
-    )
-
-    comment: Optional[str] = Field(
-        None,
-        description="Short description/documentation for the property (e.g., 'Links a molecule to its constituent atoms.')."
-    )
-
-    model_config = ConfigDict(
-        extra="forbid",
-        json_schema_extra={"description": __doc__}
-    )
+# ---------------- String and Numeric Facets ----------------
 
 class StringFacets(BaseModel):
+    """'str' value restrictions."""
     pattern: Optional[str] = Field(
-        None,
-        description="Regex pattern the string must match.",
+        default=None,
+        description="Regex pattern.",
         examples=['^[A-Z][0-9][A-Z] [0-9][A-Z][0-9]$']
     )
     length: Optional[int] = Field(None, description="Exact string length.")
@@ -170,55 +122,87 @@ class StringFacets(BaseModel):
     maxLength: Optional[int] = Field(None, description="Maximum string length.")
 
 class NumericFacets(BaseModel):
-    minInclusive: Optional[float] = Field(None, description="Minimum allowed value (inclusive).")
-    maxInclusive: Optional[float] = Field(None, description="Maximum allowed value (inclusive).")
-    minExclusive: Optional[float] = Field(None, description="Minimum allowed value (exclusive).")
-    maxExclusive: Optional[float] = Field(None, description="Maximum allowed value (exclusive).")
+    """Numeric value restrictions ('int' or 'float')."""
+    minInclusive: Optional[float] = Field(None, description="Minimum value (inclusive).")
+    maxInclusive: Optional[float] = Field(None, description="Maximum value (inclusive).")
+    minExclusive: Optional[float] = Field(None, description="Minimum value (exclusive).")
+    maxExclusive: Optional[float] = Field(None, description="Maximum value (exclusive).")
 
-class DatatypePropertyDefinition(BaseModel):
+# ---------------- Property Definitions ----------------
+
+class ObjectPropertyDefinition(BaseModel):
     """
-    Object-to-data relationship which links a class instance to a data value (e.g., an atom's charge or a matrix's dimension).
-
-    Example:
-    - Atom 'hasAtomicNumber' (int)
-    - Matrix 'numRows' (int)
+    Relationship linking instances of one class to instances of another class.
     """
     name: str = Field(
         ...,
-        description="Python-safe datatype property name. Must follow lowerCamelCase.",
-        examples=["hasAtomicNumber", "numRows"]
+        description="Python-safe property name in lowerCamelCase.",
+        examples=["reactsWith", "containsAtom"]
     )
 
-    datatype_range: Union[str, List[str]] = Field(
+    range: Union[str, List[str]] = Field(
         ...,
-        description="Allowed data type(s) for this property (e.g. 'int', 'str', 'float', 'bool', or a list thereof)."
-        " If you wish to specify a facet, only a single type (not a list) is allowed.",
-        examples=["str", "int", ["str", "float"]]
+        description="Target class name(s).",
+        examples=["Atom", ["Atom", "Molecule"]]
     )
 
-    string_facets: Optional[StringFacets] = Field(
-        None,
-        description=(
-            "If the property is of type 'str', you may specify 'string_facets'."
-            " Only instantiate this if you are certain the restriction applies."
-        )
-    )
-    numeric_facets: Optional[NumericFacets] = Field(
-        None,
-        description=(
-            "If the datatype_range is of type 'int' or 'float', you may specify 'numeric_facets'."
-            "O nly instantiate this if you are certain the restriction applies."
-        )
+    is_transitive: bool = Field(
+        default=False,
+        description="True if the property is transitive (i.e. if A→B and B→C, then A→C)."
     )
 
     label: Optional[str] = Field(
         None,
-        description="Short label for the property (e.g., 'Atomic Number', 'Matrix Rank')."
+        description="Short label.",
+        examples=["Contains Atom"]
     )
 
     comment: Optional[str] = Field(
         None,
-        description="Short description/documentation for the property (e.g., 'The atomic number (number of protons).')."
+        description="Short description/comment.",
+        examples=["Links a molecule to its constituent atoms."]
+    )
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"description": __doc__}
+    )
+
+class DatatypePropertyDefinition(BaseModel):
+    """
+    Relationships linking class instances to literal values (strings, numbers, etc.).
+    """
+    name: str = Field(
+        ...,
+        description="Python-safe property name in lowerCamelCase.",
+        examples=["hasAtomicNumber", "name"]
+    )
+
+    datatype_range: Union[str, List[str]] = Field(
+        ...,
+        description="Allowed Python type(s): 'int', 'str', 'float', 'bool', or a list thereof.",
+        examples=["int", ["str", "float"]]
+    )
+
+    string_facets: Optional[StringFacets] = Field(
+        default=None,
+        description="String constraints (if datatype_range is 'str')."
+    )
+    numeric_facets: Optional[NumericFacets] = Field(
+        default=None,
+        description="Numeric constraints (if datatype_range is 'int' or 'float', but NOT a list of both.)."
+    )
+
+    label: Optional[str] = Field(
+        None,
+        description="Short label.",
+        examples=["Atomic Number"]
+    )
+
+    comment: Optional[str] = Field(
+        None,
+        description="Short description/comment.",
+        examples=["An element's atomic number."]
     )
 
     @field_validator('datatype_range', mode='before')
@@ -262,39 +246,40 @@ class DatatypePropertyDefinition(BaseModel):
     )
 
 
-class ClassPropertyUsage(BaseModel):
+class PropertyUsageRestriction(BaseModel):
     """
-    Defines how a specific class uses a property, including cardinality constraints.
+    Defines restrictions on how a specific class uses a property.
 
-    This allows the same property to have different cardinalities in different classes.
-    For example, 'hasWheel' might have exactly 4 for Car but exactly 2 for Bicycle.
+    This allows the same property to have different constraints for different classes.
+    For example, 'hasWheel' might have exact_cardinality 4 for class Car but exact_cardinality 2 for class Bicycle.
     """
     property_name: str = Field(
         ...,
-        description="Name of the property being used. MUST match an ObjectPropertyDefinition or DatatypePropertyDefinition name.",
-        examples=["hasAtom", "hasName", "hasWheel"]
+        description="Name of the property being restricted. MUST match an ObjectPropertyDefinition or DatatypePropertyDefinition name."
     )
 
     # Range override (allValuesFrom)
     range_override: Optional[Union[str, List[str]]] = Field(
         default=None,
-        description="Override the property's range for this specific class (like owl:allValuesFrom). "
-                    "For object properties: MUST match ClassDefinition names. For datatype properties: type name(s).",
-        examples=["CarbonAtom", ["int", "float"], "float"]
+        description="Class-specific range (set this ONLY if the class requires a more specific range than the property's global range). ",
+        examples=["CarbonAtom", ["int", "str"], "float"]
     )
 
     # Restriction/constraint fields (all optional, LLM can leave blank if not needed):
     min_cardinality: Optional[int] = Field(
         default=None,
-        description="Minimum number of values per instance (e.g., every Matrix must have at least 1 row)."
+        description="Minimum number of values per instance (e.g., every Matrix must have at least 1 row).",
+        ge=0
     )
     max_cardinality: Optional[int] = Field(
         default=None,
-        description="Maximum number of values per instance (e.g., an Atom may have at most 1 charge value)."
+        description="Maximum number of values per instance (e.g., an Atom may have at most 1 charge value).",
+        ge=1
     )
     exact_cardinality: Optional[int] = Field(
         None,
-        description="Exact number of values required (exclusive with min/max)."
+        description="Exact number of values required (exclusive with min/max).",
+        ge=1
     )
 
     @model_validator(mode='after')
@@ -318,48 +303,43 @@ class ClassPropertyUsage(BaseModel):
 
 class ClassDefinition(BaseModel):
     """
-    Defines a class/type representing a concept in the ontology.
-
-    Examples:
-    - Chemistry-related Ontology: 'Molecule', 'Atom', 'Ion'
-    - Mathematics-related Ontology: 'Matrix', 'Polynomial'
+    Defines a class (entity type) in the ontology.
     """
     name: str = Field(
         ...,
-        description="Python-safe class name. Must follow UpperCamelCase.",
-        examples=["Molecule", "Atom", "NumpyMatrix", "Polynomial"]
+        description="Python-safe class name in UpperCamelCase.",
+        examples=["Molecule", "Atom", "Polynomial"]
     )
 
     superclasses: List[str] = Field(
         default_factory=list,
-        description="List of parent class names for inheritance (e.g., ['ChemicalEntity'], ['Tensor']). MUST match ClassDefinition names.",
+        description="Parent class Names (model 'is-a' relationships).",
         examples=[[], ["ChemicalEntity"], ["Tensor"]]
-    )
-
-    property_usage: List[ClassPropertyUsage] = Field(
-        default_factory=list,
-        description="Class-specific cardinality constraints on a given property."
-                    " Only instantiate ClassPropertyUsage for a given property if its use by this class requires cardinality restrictions."
-    )
-
-    label: Optional[str] = Field(
-        None,
-        description="Short label for the class (e.g., 'Numpy Matrix')."
-    )
-
-    comment: Optional[str] = Field(
-        None,
-        description="Optional short description of the class."
     )
 
     object_properties: List[str] = Field(
         default_factory=list,
-        description="List of object property definitions used by this class. MUST match ObjectPropertyDefinition names."
+        description="Object properties used. MUST match ObjectPropertyDefinition names."
     )
 
     datatype_properties: List[str] = Field(
         default_factory=list,
-        description="List of datatype property definitions used by this class. MUST match DatatypePropertyDefinition names."
+        description="Datatype properties used. MUST match DatatypePropertyDefinition names."
+    )
+
+    property_usage_restrictions: List[PropertyUsageRestriction] = Field(
+        default_factory=list,
+        description="Class-specific property constraints."
+    )
+
+    label: Optional[str] = Field(
+        None,
+        description="Short label.",
+    )
+
+    comment: Optional[str] = Field(
+        None,
+        description="Short description/comment."
     )
 
     @model_validator(mode='after')
@@ -370,10 +350,10 @@ class ClassDefinition(BaseModel):
         return self
 
     @model_validator(mode='after')
-    def _validate_property_usage_in_lists(self) -> Self:
+    def _validate_property_usage_restrictions_in_lists(self) -> Self:
         """Ensure properties in usage are also in the property lists."""
         all_props = set(self.object_properties + self.datatype_properties)
-        for usage in self.property_usage:
+        for usage in self.property_usage_restrictions:
             if usage.property_name not in all_props:
                 raise OntologySchemaValidationError(
                     f"Class '{self.name}' has cardinality for '{usage.property_name}' "
@@ -388,34 +368,32 @@ class ClassDefinition(BaseModel):
 
 class OntologySchema(BaseModel):
     """
-    Container for a full ontology/domain schema describing all relevant classes/concepts and properties/relationships.
-
-    Example Names: QuantumChemistryOntology, LinearAlgebraOntology.
+    Complete ontology/domain schema.
     """
     name: str = Field(
         ...,
-        description="Python-safe ontology name. Must follow UpperCamelCase.",
-        examples=['QuantumChemistryOntology', 'LinearAlgebraOntology', 'OntoPyscf']
+        description="Python-safe ontology name in UpperCamelCase.",
+        examples=['LinearAlgebraOntology', 'OntoPyscf']
     )
 
     classes: List[ClassDefinition] = Field(
         default_factory=list,
-        description="List of all class definitions within this ontology/domain."
+        description="Classes in the ontology."
     )
 
     object_properties: List[ObjectPropertyDefinition] = Field(
         default_factory=list,
-        description="List of all object property definitions within this ontology/domain."
+        description="Object properties in the ontology."
     )
 
     datatype_properties: List[DatatypePropertyDefinition] = Field(
         default_factory=list,
-        description="List of all datatype property definitions within this ontology/domain."
+        description="Datatype properties in the ontology."
     )
 
     comment: Optional[str] = Field(
         None,
-        description="Optional short description/documentation for the ontology."
+        description="Short description/comment for the ontology."
     )
 
     @model_validator(mode="after")
@@ -454,14 +432,14 @@ class OntologySchema(BaseModel):
 
     @model_validator(mode="after")
     def validate_range_overrides(self) -> Self:
-        """Validate that range overrides in ClassPropertyUsage are valid."""
+        """Validate that range overrides in PropertyUsageRestriction are valid."""
         # Build lookup maps
         obj_props = {p.name: p for p in self.object_properties}
         dt_props = {p.name: p for p in self.datatype_properties}
         defined_classes = {c.name for c in self.classes}
 
         for cls in self.classes:
-            for usage in cls.property_usage:
+            for usage in cls.property_usage_restrictions:
                 prop_name = usage.property_name
 
                 if usage.range_override is not None:
@@ -593,7 +571,9 @@ class OntologySchema(BaseModel):
         json_schema_extra={"description": __doc__}
     )
 
-### Ontology Patch Schema ###
+# ===================================================================================
+# ==================== Existing Ontology Patch Schema ===============================
+# ===================================================================================
 
 class ClassExtension(BaseModel):
     class_name: str = Field(..., description="Name of existing class to extend")
@@ -608,10 +588,10 @@ class ClassExtension(BaseModel):
         description="List of datatype property definitions used by this class. MUST match DatatypePropertyDefinition names OntologyPatchSchema or datatype property name in existing MetamodelSchema."
     )
 
-    property_usage: List[ClassPropertyUsage] = Field(
+    property_usage_restrictions: List[PropertyUsageRestriction] = Field(
         default_factory=list,
         description="Class-specific cardinality constraints on a new property for this class extension."
-                    " Only instantiate ClassPropertyUsage for a given property if its use by this class requires cardinality restrictions."
+                    " Only instantiate PropertyUsageRestriction for a given property if its use by this class requires cardinality restrictions."
     )
 
     model_config = ConfigDict(

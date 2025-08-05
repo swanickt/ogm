@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
 import re
+import logfire
+import time
 
 import pandas as pd
 import json
@@ -30,6 +32,7 @@ from akg.parser.metamodel_post_processor import post_process_metamodel
 load_dotenv()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 gpt_model = os.getenv("GPT_MODEL", "gpt-4.1")  # default to gpt-4.1 if not set
+logfire_token = os.getenv("LOGFIRE_WRITE_TOKEN")
 
 def review_loop(schema: OntologySchema, agent: Agent, result: AgentRunResult, tmpdir: Path) -> OntologySchema:
     # All review files in tmpdir
@@ -148,6 +151,13 @@ def review_loop(schema: OntologySchema, agent: Agent, result: AgentRunResult, tm
     return schema
 
 def main():
+    # logfire setup
+    logfire.configure(token=logfire_token, console=False)
+    time.sleep(1)
+
+    # You can also instrument a specific agent with logfire.instrument_pydantic_ai(agent)
+    logfire.instrument_pydantic_ai()
+
     ontology_generation_agent = Agent(
         model=gpt_model,
         output_type=OntologySchema,
