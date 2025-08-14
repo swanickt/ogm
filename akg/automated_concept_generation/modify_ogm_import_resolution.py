@@ -1,17 +1,8 @@
 """
 Import Statement Signature & Merge Utilities (LibCST)
 ====================================================
-Provides canonical, hashable signatures for Python import statements and
-merging logic for compatible `from ... import ...` lines.
+Provides canonical signatures for Python import statements and merging logic for compatible `from ... import ...` lines.
 
-Key Capabilities:
------------------
-- Normalize both `import x as y` and `from a.b import c as d` into frozen dataclass signatures suitable for set/dict use.
-- Merge two `ImportFrom` nodes when they reference the same module/level, de-duplicating aliases while preserving aliasing (`asname`).
-- Respect star imports (`from m import *`) as dominating (no alias merge).
-
-Intended Use:
--------------
 Used by the OGM patch applier to union imports from a freshly generated file
 into an existing module without producing duplicates or losing aliases.
 """
