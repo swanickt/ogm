@@ -1,0 +1,825 @@
+"""
+Agentic Workflow for LLM-Guided Ontology Generation & Patching
+==============================================================
+This script wires up an interactive, human-in-the-loop pipeline that lets an LLM
+generate a fresh ontology schema or propose an additive patch, review it across
+iterations, and then either:
+  • dump a brand-new OGM script (fresh generation), or
+  • apply a LibCST patch to an existing OGM script (patch mode).
+
+Key Concepts & Purpose:
+-----------------------
+- Wraps two PydanticAI agents (generation & patch) with strict output schemas.
+- Guides the user through requirements capture, validation, review, refinement, and finalization using a small finite state machine/graph.
+- Persists review artifacts (JSON, pretty-print, code preview) to a temp folder.
+- Applies accepted patches safely to source via LibCST and bumps version info.
+
+Main Components:
+----------------
+- **OntologyGenerationState**: Conversation state (inputs, outputs, review files).
+- **Agents**: `ontology_generation_agent` (OntologySchema) and `ontology_patch_agent` (OntologyPatchSchema + inspection tools).
+- **Tools** (for patch agent): `get_class_details and `get_property_details` to inspect the currently loaded metamodel during patch design.
+- **Graph Nodes**:
+  • ChooseGenerationOrPatch -> Collect{Generation|Patch}Requirements → ValidateUserRequirements
+  • GenerateInitialOntology{Schema|Patch} → ReviewOntology{Schema|Patch} → {ManualRevision|AgentRevision}
+  • FinalizeAccepted{Ontology|Patch}
+
+Intended Use:
+-------------
+- Run directly (`python ontology_agent.py`) and follow the prompts.
+- Use “generate” for a brand-new ontology; use “patch” to extend an existing OGM script safely in place.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import keyword
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional
+import shutil
+import os
+from uuid import uuid4
+
+import libcst as cst
+
+from pydantic_ai import Agent, RunContext
+from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, \
+    ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_graph import BaseNode, End, Graph, GraphRunContext
+from rich.prompt import Prompt
+from rich.console import Console
+
+from akg.automated_concept_generation.modify_ogm_script import OGMPatchApplier, finalize_version_info, get_owl_version_info, set_owl_version_info, upsert_class_docstring_bump
+from akg.automated_concept_generation.ontology_agent_utils import _path_rel_to_akg4pyscf, build_generation_messages, build_patch_messages, default_agent_dir, find_ogm_ontology, merge_unique_paths, output_generation_review, output_patch_review
+from akg.automated_concept_generation.ontology_schema import OntologyPatchSchema, OntologySchema
+from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import ontology_schema_to_metamodel
+from akg.automated_concept_generation.system_prompts import ontology_generation_system_prompt, ontology_patch_system_prompt, ontology_generation_refinement_prompt, ontology_patch_refinement_prompt
+from akg.parser.dump_metamodel_to_ogm_classes import dump_to_py
+from akg.parser.metamodel_post_processor import post_process_metamodel
+from akg.parser.metamodels import Metamodel
+
+from dotenv import load_dotenv
+import logfire
+
+# ==========================================================
+# ==================== Environment =========================
+# ==========================================================
+
+load_dotenv()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+gpt_model = os.getenv("GPT_MODEL", "gpt-4.1")  # default to gpt-4.1 if not set
+
+logfire_token = os.getenv("LOGFIRE_WRITE_TOKEN")
+if logfire_token:
+    logfire.configure(token=logfire_token, console=False)
+    # We can also instrument a specific agent with logfire.instrument_pydantic_ai(agent)
+    logfire.instrument_pydantic_ai()
+
+# ==========================================================
+# ==================== State Model =========================
+# ==========================================================
+
+@dataclass
+class OntologyGenerationState:
+    agent_files_directory: Path = field(default_factory=default_agent_dir)
+
+    # mode & inputs
+    mode: Optional[Literal["generate", "patch"]] = None
+    user_prompt: Optional[str] = None
+    prompt_file_path: Optional[str] = None
+    ontology_domain: Optional[str] = None
+    input_file_paths: List[str] = field(default_factory=list)
+
+    # “ontology_name” means: for generate = desired name; for patch = existing class to modify
+    ontology_name: Optional[str] = None
+
+    # patch-only inputs & context
+    original_ogm_script_path: Optional[str] = None
+    original_metamodel: Optional[Metamodel] = None
+    current_source_code: Optional[str] = None # live working buffer during patch previews
+
+    # agent outputs
+    proposed_ontology: Optional[OntologySchema] = None
+    proposed_ontology_patch: Optional[OntologyPatchSchema] = None
+    agent_message_history: Optional[List[ModelMessage]] = None
+
+    # review loop control
+    max_review_iterations: int = 5
+    current_review_iteration: int = 0
+    review_choice: Optional[Literal["accept", "refine", "edit_json"]] = None
+
+# ==========================================================
+# ==================== Agents & Tools ======================
+# ==========================================================
+
+ontology_generation_agent = Agent(
+    model=gpt_model,
+    output_type=OntologySchema,
+    retries=2,
+    system_prompt=ontology_generation_system_prompt,
+    model_settings={
+        'temperature': 0.0
+    }
+)
+
+ontology_patch_agent = Agent(
+    model=gpt_model,
+    retries=2,
+    deps_type=OntologyGenerationState,
+    output_type=OntologyPatchSchema,
+    system_prompt=ontology_patch_system_prompt,
+    model_settings={
+        'temperature': 0.0
+    }
+)
+
+def _to_dict(obj: Any) -> Dict[str, Any]:
+    """Best-effort flatten to a plain dict."""
+    if obj is None:
+        return {}
+    fn = getattr(obj, "model_dump", None) or getattr(obj, "dict", None)
+    if callable(fn):
+        try:
+            return fn(exclude_none=True)
+        except TypeError:
+            return fn()
+    return {}
+
+# TODO: Raise ModelRetry?
+@ontology_patch_agent.tool(retries=3)
+def get_class_details(ctx: RunContext[OntologyGenerationState], class_names: List[str]) -> dict:
+    """
+    Return the full class information for the given class name(s).
+
+    Lookup order (current ontology context):
+      1) Baseline metamodel (original ontology).
+      2) CURRENT CANDIDATE PATCH (newly added classes in this iteration).
+      3) If not found in either, return {"source": "missing", "error": "..."}.
+
+    Use when:
+      - Inspecting an existing class before extending it.
+      - Verifying attributes, superclasses, or properties of a class.
+
+    Do NOT use this tool for:
+      - Guessing or inventing class definitions.
+      - Retrieving every class in the ontology (too verbose; ask for specific ones only).
+
+    Returns:
+      A mapping {class_name: {source: "baseline"|"candidate"|"missing", ...full ClassInfo fields if available...}}
+    """
+    class_details = {}
+    metamodel = ctx.deps.original_metamodel
+    patch = ctx.deps.proposed_ontology_patch
+
+    patch_classes = {c.name: c for c in getattr(patch, "add_classes", [])} if patch else {}
+
+    for cls_name in class_names:
+        # 1) Baseline lookup
+        base_cls = metamodel.classes.get(cls_name) if metamodel else None
+        if base_cls is not None:
+            class_details[cls_name] = {"source": "baseline", **_to_dict(base_cls)}
+            continue
+
+        # 2) Candidate lookup (new in this patch)
+        cand_cls = patch_classes.get(cls_name)
+        if cand_cls is not None:
+            class_details[cls_name] = {"source": "candidate", **_to_dict(cand_cls)}
+            continue
+
+        # 3) Not found anywhere → return a structured record (no hard retry)
+        class_details[cls_name] = {"source": "missing", "error": "CLASS NOT FOUND (baseline or current patch)"}
+    return class_details
+
+@ontology_patch_agent.tool(retries=3)
+def get_property_details(ctx: RunContext[OntologyGenerationState], property_names: List[str]) -> dict:
+    """
+    Return the full property information for the given property name(s).
+
+    Lookup order (current ontology context):
+      1) Baseline metamodel (original ontology).
+      2) CURRENT CANDIDATE PATCH (newly added properties in this iteration).
+      3) If not found in either, return {"source": "missing", "error": "..."}.
+
+    Use this tool when:
+      - You need to inspect an existing property before referencing or constraining it.
+      - You want to verify its kind ("object" vs. "data"), range(s), and characteristics.
+
+    Do NOT use this tool for:
+      - Guessing or inventing property definitions.
+      - Retrieving every property in the ontology (too verbose; ask for specific ones only).
+
+    Returns:
+      A mapping {property_name: {source: "baseline"|"candidate"|"missing", ...full PropertyInfo fields if available...}}
+    """
+    property_details = {}
+    metamodel = ctx.deps.original_metamodel
+    patch = ctx.deps.proposed_ontology_patch
+
+    object_patch_props = {p.name: p for p in getattr(patch, "add_object_properties", [])} if patch else {}
+    datatype_patch_props = {p.name: p for p in getattr(patch, "add_datatype_properties", [])} if patch else {}
+
+    for prop_name in property_names:
+        # 1) Baseline lookup
+        base_prop = metamodel.properties.get(prop_name) if metamodel else None
+        if base_prop is not None:
+            property_details[prop_name] = {"source": "baseline", **_to_dict(base_prop)}
+            continue
+
+        # 2) Candidate lookup (new in this patch)
+        cand_prop = object_patch_props.get(prop_name)
+        if cand_prop is not None:
+            property_details[prop_name] = {"source": "candidate", **_to_dict(cand_prop)}
+            continue
+        cand_prop = datatype_patch_props.get(prop_name)
+        if cand_prop is not None:
+            property_details[prop_name] = {"source": "candidate", **_to_dict(cand_prop)}
+            continue
+
+        # 3) Not found anywhere → return a structured record (no hard retry)
+        property_details[prop_name] = {"source": "missing", "error": "PROPERTY NOT FOUND (baseline or current patch)"}
+    return property_details
+
+
+# ==========================================================
+# ==================== Graph Nodes =========================
+# ==========================================================
+
+@dataclass
+class ChooseGenerationOrPatch(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> CollectGenerationRequirements | CollectPatchRequirements:
+        if ctx.state.mode not in ("generate", "patch"):
+            ctx.state.mode = Prompt.ask(
+                "\n>>> Select mode\n" +
+                "  • 'generate' - create a new ontology from scratch.\n" +
+                "  • 'patch' - modify or extend an existing ontology.\n",
+                choices=["generate", "patch"],
+                show_choices=True,
+                console=Console(width=200)
+            )
+
+        return CollectGenerationRequirements() if ctx.state.mode == "generate" else CollectPatchRequirements()
+
+
+@dataclass
+class CollectPatchRequirements(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> ValidateUserRequirements:
+
+        # Preconditions
+        if ctx.state.mode != "patch":
+            raise ValueError("CollectPatchRequirements called outside 'patch' mode.")
+
+        print("\n==================== Ontology Patch Requirements ====================")
+
+        if not ctx.state.original_ogm_script_path:
+            ogm_script = Prompt.ask("\n>>> Enter the path to the OGM-based Python script you wish to modify", console=Console(width=200)).strip()
+            ctx.state.original_ogm_script_path = ogm_script or None
+        if not ctx.state.ontology_name:
+            ontology_name = Prompt.ask("\n>>> Enter the name of the BaseOntology class you wish to modify", console=Console(width=200)).strip()
+            ctx.state.ontology_name = ontology_name or None
+
+        # User Prompt Information
+        if not (ctx.state.user_prompt or "").strip(): # skip if user_prompt already provided
+            prompt_from_file = Prompt.ask(
+                    "\n>>> Load the patch description/prompt from a file?\n    (use this option for multi-line descriptions)",
+                    choices=["y", "n"],
+                    show_choices=True,
+                    console = Console(width=200)
+                ).strip()
+
+            if prompt_from_file == 'y':
+                ctx.state.prompt_file_path = Prompt.ask("\n>>> Path to your prompt/requirements file", console=Console(width=200)).strip()
+            else:
+                ctx.state.user_prompt = Prompt.ask("\n>>> Give a description/prompt for your desired ontology patch (natural language)", console=Console(width=200)).strip()
+
+        # input file paths
+        if ctx.state.input_file_paths:
+            print(f"\n>>> Current input files/data: {ctx.state.input_file_paths}")
+            input_files = Prompt.ask("\n>>> Enter paths to any additional input files/data (comma separated, no enclosing quotation marks), or leave blank if none", console=Console(width=200))
+        else:
+            input_files = Prompt.ask("\n>>> Enter paths to any input files/data (comma separated, no enclosing quotation marks), or leave blank if none", console=Console(width=200))
+
+        new_paths = [fp.strip() for fp in input_files.split(",") if fp.strip()]
+        ctx.state.input_file_paths = merge_unique_paths(ctx.state.input_file_paths, new_paths)
+
+        return ValidateUserRequirements()
+
+
+@dataclass
+class CollectGenerationRequirements(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> ValidateUserRequirements:
+        # Preconditions
+        if ctx.state.mode != "generate":
+            raise ValueError("CollectGenerationRequirements called outside 'generate' mode.")
+
+        print("\n==================== Ontology Generation Requirements ====================")
+
+        # User Prompt Information
+        if not (ctx.state.user_prompt or "").strip(): # skip if user_prompt already provided
+            prompt_from_file = Prompt.ask(
+                    "\n>>> Load the ontology description/prompt from a file?\n    (use this option for multi-line descriptions)",
+                    choices=["y", "n"],
+                    show_choices=True,
+                    console = Console(width=200)
+                ).strip()
+
+            if prompt_from_file == 'y':
+                ctx.state.prompt_file_path = Prompt.ask("\n>>> Path to your prompt/requirements file", console=Console(width=200)).strip()
+            else:
+                ctx.state.user_prompt = Prompt.ask("\n>>> Give a description/prompt for your desired ontology (natural language)", console=Console(width=200)).strip()
+
+        if not ctx.state.ontology_name:
+            name = Prompt.ask("\n>>> Optionally enter the desired ontology class name (e.g. MyDomainOntology).\n    Leave blank if you want the agent to decide", console=Console(width=200)).strip()
+            ctx.state.ontology_name = name or None
+        if not ctx.state.ontology_domain:
+            domain = Prompt.ask("\n>>> Optionally enter the ontology's relevant domain (e.g., chemistry, finance)", console=Console(width=200)).strip()
+            ctx.state.ontology_domain = domain or None
+
+        # input file paths
+        if ctx.state.input_file_paths:
+            print(f"\n>>> Current input files/data: {ctx.state.input_file_paths}")
+            input_files = Prompt.ask("\n>>> Enter paths to any additional input files/data (comma separated, no enclosing quotation marks), or leave blank if none", console=Console(width=200))
+        else:
+            input_files = Prompt.ask("\n>>> Enter paths to any input files/data (comma separated, no enclosing quotation marks), or leave blank if none", console=Console(width=200))
+
+        new_paths = [fp.strip() for fp in input_files.split(",") if fp.strip()]
+        ctx.state.input_file_paths = merge_unique_paths(ctx.state.input_file_paths, new_paths)
+
+        return ValidateUserRequirements()
+
+
+@dataclass
+class ValidateUserRequirements(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> CollectGenerationRequirements | CollectPatchRequirements | GenerateInitialOntologySchema | GenerateInitialOntologyPatch:
+        # Load prompt from file if provided
+        if ctx.state.prompt_file_path:
+            try:
+                ctx.state.user_prompt = Path(ctx.state.prompt_file_path).read_text(encoding="utf-8").strip() or None
+            except Exception as e:
+                print(f"\n>>> Could not read prompt input file. Please retry: {e}")
+                ctx.state.user_prompt = None
+                return CollectGenerationRequirements() if ctx.state.mode == 'generate' else CollectPatchRequirements()
+            if not ctx.state.user_prompt:
+                print("\n>>> Prompt input file was empty. Please retry.")
+                return CollectGenerationRequirements() if ctx.state.mode == 'generate' else CollectPatchRequirements()
+
+        # Filter missing files from input list; optionally re-enter
+        if ctx.state.input_file_paths:
+            unlocated_files = [fp for fp in ctx.state.input_file_paths if not Path(fp).exists()]
+            ctx.state.input_file_paths = [fp for fp in ctx.state.input_file_paths if Path(fp).exists()]
+            if unlocated_files:
+                print(f"\n>>> Could not locate the following input files: {unlocated_files}")
+                proceed = Prompt.ask(
+                        "\n>>> Proceed without them? (y = drop missing, n = re-enter)",
+                        choices=["y", "n"],
+                        show_choices=True,
+                        console=Console(width=200)
+                    ).strip()
+
+                if proceed == 'n':
+                    return CollectGenerationRequirements() if ctx.state.mode == 'generate' else CollectPatchRequirements()
+
+        # Name hygiene
+        if ctx.state.ontology_domain and (not ctx.state.ontology_domain.isidentifier() or keyword.iskeyword(ctx.state.ontology_domain)):
+            print(f"'{ctx.state.ontology_domain}' is not a valid Python identifier. Please retry.")
+            return CollectGenerationRequirements() if ctx.state.mode == 'generate' else CollectPatchRequirements()
+
+        if ctx.state.mode == "generate" and ctx.state.ontology_name:
+            n = ctx.state.ontology_name
+            if not n.isidentifier() or keyword.iskeyword(n):
+                print(f"'{n}' is not a valid Python identifier. Please retry.")
+                return CollectGenerationRequirements()
+
+        if ctx.state.mode == 'patch':
+            if not ctx.state.original_ogm_script_path or not ctx.state.ontology_name:
+                print("\n>>> Please try again. Patch mode requires both an OGM script path and ontology name.")
+                return CollectPatchRequirements()
+            try:
+                ctx.state.original_metamodel = find_ogm_ontology(ctx.state.original_ogm_script_path, ctx.state.ontology_name, ctx.state.agent_files_directory)
+            except Exception as e:
+                print(f"\n>>> Please try again. Error exporting metamodel from original OGM script: {e}")
+                ctx.state.original_ogm_script_path = None
+                ctx.state.ontology_name = None
+                return CollectPatchRequirements()
+
+        return GenerateInitialOntologySchema() if ctx.state.mode == 'generate' else GenerateInitialOntologyPatch()
+
+
+@dataclass
+class GenerateInitialOntologySchema(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> ReviewOntologySchema:
+        if ctx.state.mode != "generate":
+            raise ValueError("GenerateInitialOntologySchema called outside 'generate' mode.")
+
+        prompt = ctx.state.user_prompt
+        input_files = ctx.state.input_file_paths
+        name = ctx.state.ontology_name
+        domain = ctx.state.ontology_domain
+
+        user_messages = build_generation_messages(prompt, input_files, name, domain)
+        print("\n>>> The agent is creating your ontology schema...")
+        result = await ontology_generation_agent.run(user_messages)
+        ctx.state.proposed_ontology = result.output
+        ctx.state.agent_message_history = result.all_messages()
+
+        # =========================================================
+        ## pseudo-hack (removing binary content) ###
+        # history = ctx.state.agent_message_history
+        # for node in history:
+        #     if isinstance(node, ModelRequest):
+        #         parts = node.parts
+        #         for part in parts:
+        #             if isinstance(part, UserPromptPart):
+        #                 content = []
+        #                 for cont in part.content:
+        #                     if not isinstance(cont, BinaryContent):
+        #                         content.append(cont)
+        #                 part.content = content
+        #
+        # console = Console(width=200)
+        # # console.print(result.all_messages())
+        # ctx.state.agent_message_history = history
+        # =========================================================
+
+        print("\n====== Initial schema generated successfully! ======")
+        print("\n====== Entering review and refinement phase... ======")
+        return ReviewOntologySchema()
+
+
+@dataclass
+class GenerateInitialOntologyPatch(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> ReviewOntologyPatch:
+        if ctx.state.mode != "patch":
+            raise ValueError("GenerateInitialOntologyPatch called outside 'patch' mode.")
+
+        prompt = ctx.state.user_prompt
+        input_files = ctx.state.input_file_paths
+        name = ctx.state.ontology_name
+        metamodel = ctx.state.original_metamodel
+
+        user_messages = build_patch_messages(prompt, input_files, name, metamodel)
+        print("\n>>> The agent is creating your ontology patch...")
+        result = await ontology_patch_agent.run(user_messages, deps=ctx.state)
+        ctx.state.proposed_ontology_patch = result.output
+        ctx.state.agent_message_history = result.all_messages()
+
+        print("\n====== Initial patch generated successfully! ======")
+        print("\n====== Entering review and refinement phase... ======")
+        return ReviewOntologyPatch()
+
+
+@dataclass
+class ReviewOntologySchema(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> ManualRevision | AgentRevision | FinalizeAcceptedOntology:
+        ctx.state.current_review_iteration += 1
+
+        if ctx.state.current_review_iteration > ctx.state.max_review_iterations:
+            # Max iterations reached
+            print(f"\n====== Maximum review iterations ({ctx.state.max_review_iterations}) reached ======")
+            print("\n>>> Accepting current schema...")
+            return FinalizeAcceptedOntology()
+
+        schema = ctx.state.proposed_ontology
+        if schema is None:
+            print("[error] No schema to review; try refining again.")
+            return AgentRevision()
+
+        iteration = ctx.state.current_review_iteration
+
+        # All review files in agent files directory
+        review_path = ctx.state.agent_files_directory / "current_ontology_schema"
+        pretty_path = ctx.state.agent_files_directory / "pretty_printed_ontology_schema"
+        script_path = ctx.state.agent_files_directory / "ogm_script_preview"
+
+        review_file, pretty_file, script_file = output_generation_review(schema, iteration, review_path, pretty_path, script_path)
+
+        print(f"\n>>> The generated ontology schema (JSON) has been written to: {_path_rel_to_akg4pyscf(review_file)}")
+        print(f">>> The pretty-printed version of the ontology schema has been written to: {_path_rel_to_akg4pyscf(pretty_file)}")
+        print(f">>> The preview of the OGM Python script has been written to: {_path_rel_to_akg4pyscf(script_file)}")
+        print(">>> Please open and inspect any of these files.")
+
+        print(f"\n{'=' * 60}")
+        if ctx.state.current_review_iteration == ctx.state.max_review_iterations:
+            print(f"REVIEW ITERATION {iteration} (last allowed review session!)")
+        else:
+            print(f"REVIEW ITERATION {iteration}")
+        print(f"{'=' * 60}")
+
+        action = Prompt.ask("\nChoose an action:\n"
+                            "  (n) Provide natural language instructions to make the agent refine the schema\n"
+                            "  (e) Edit the JSON file manually and reload\n"
+                            "  (a) Accept and continue\n",
+                            choices=["n", "e", "a"],
+                            show_choices=True,
+                            console=Console(width=200))
+
+        if action == "e":
+            return ManualRevision(Path(review_file))
+        elif action == "n":
+            return AgentRevision()
+        else:
+            return FinalizeAcceptedOntology()
+
+
+@dataclass
+class ReviewOntologyPatch(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> ManualRevision | AgentRevision | FinalizeAcceptedPatch:
+        ctx.state.current_review_iteration += 1
+
+        if ctx.state.current_review_iteration > ctx.state.max_review_iterations:
+            # Max iterations reached
+            print(f"\n====== Maximum review iterations ({ctx.state.max_review_iterations}) reached ======")
+            print("\n>>> Accepting current patch...")
+            return FinalizeAcceptedPatch()
+
+        patch_schema = ctx.state.proposed_ontology_patch
+        if patch_schema is None:
+            print("[error] No patch to review; try refining again.")
+            return AgentRevision()
+
+        iteration = ctx.state.current_review_iteration
+        name = ctx.state.ontology_name
+
+        # All review files in tmpdir
+        review_path = ctx.state.agent_files_directory / "current_ontology_patch"
+        pretty_path = ctx.state.agent_files_directory / "pretty_printed_ontology_patch"
+        script_path = ctx.state.agent_files_directory / "patched_ogm_script_preview"
+
+        original_code = Path(ctx.state.original_ogm_script_path).read_text(encoding="utf-8")
+
+        review_file, pretty_file, script_file, patch_code = output_patch_review(patch_schema, iteration, name, ctx.state.original_metamodel, review_path, pretty_path, script_path, original_code)
+
+        if patch_code:
+            ctx.state.current_source_code = patch_code
+
+        print(f"\n>>> The generated ontology patch (JSON) has been written to: {_path_rel_to_akg4pyscf(review_file)}")
+        print(f">>> The pretty-printed version of the ontology patch has been written to: {_path_rel_to_akg4pyscf(pretty_file)}")
+        if script_file:
+            print(f">>> The preview of the patched OGM Python script has been written to: {_path_rel_to_akg4pyscf(script_file)}")
+        else:
+            print(">>> (No script preview available this round — see warnings above)")
+        print(">>> Please open and inspect any of these files.")
+
+        print(f"\n{'=' * 60}")
+        if ctx.state.current_review_iteration == ctx.state.max_review_iterations:
+            print(f"REVIEW ITERATION {iteration} (last allowed review session!)")
+        else:
+            print(f"REVIEW ITERATION {iteration}")
+        print(f"{'=' * 60}")
+
+        action = Prompt.ask("\nChoose an action:\n"
+                            "  (n) Provide natural language instructions to make the agent refine the patch\n"
+                            "  (e) Edit the JSON file manually and reload\n"
+                            "  (a) Accept and continue\n",
+                            choices=["n", "e", "a"],
+                            show_choices=True,
+                            console=Console(width=200))
+
+        if action == "e":
+            return ManualRevision(Path(review_file))
+        elif action == "n":
+            return AgentRevision()
+        else:
+            return FinalizeAcceptedPatch()
+
+
+@dataclass
+class ManualRevision(BaseNode[OntologyGenerationState]):
+    json_path: Path
+
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> ReviewOntologyPatch | ReviewOntologySchema:
+        Prompt.ask(
+            f"\n>>> Edit and save '{_path_rel_to_akg4pyscf(self.json_path)}', then enter DONE to reload and validate",
+            choices=["DONE"],
+            console=Console(width=200)
+        )
+        try:
+            text = Path(self.json_path).read_text(encoding="utf-8")
+        except Exception as e:
+            print(f"[error] Could not read edited JSON: {e}")
+            return ReviewOntologySchema() if ctx.state.mode == "generate" else ReviewOntologyPatch()
+
+        try:
+            if ctx.state.mode == "generate":
+                edited_schema = OntologySchema.model_validate_json(text)
+                ctx.state.proposed_ontology = edited_schema
+            else:
+                edited_schema = OntologyPatchSchema.model_validate_json(text)
+                ctx.state.proposed_ontology_patch = edited_schema
+        except Exception as e:
+            print(f"[error] Edited JSON failed validation: {e}")
+            return ReviewOntologySchema() if ctx.state.mode == "generate" else ReviewOntologyPatch()
+
+        if ctx.state.mode == 'patch':
+            print("\n====== Successfully reloaded and validated the edited patch! ======")
+        else:
+            print("\n====== Successfully reloaded and validated the edited schema! ======")
+
+        # Update last agent "final_result" so the agent thinks it returned this version
+        updated = False
+        for i in range(len(ctx.state.agent_message_history) - 1, -1, -1):  # Go backwards
+            if updated:
+                break
+            if isinstance(ctx.state.agent_message_history[i], ModelResponse):
+                new_parts = ctx.state.agent_message_history[i].parts
+                for part in new_parts:
+                    if isinstance(part, ToolCallPart) and part.tool_name == 'final_result':
+                        part.args = edited_schema.model_dump_json()
+                        if ctx.state.mode == 'generate':
+                            ctx.state.proposed_ontology = edited_schema
+                        else:
+                            ctx.state.proposed_ontology_patch = edited_schema
+                        updated = True
+                        ctx.state.agent_message_history[i].parts = new_parts
+                        break
+
+        return ReviewOntologySchema() if ctx.state.mode == "generate" else ReviewOntologyPatch()
+
+
+@dataclass
+class AgentRevision(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> ReviewOntologyPatch | ReviewOntologySchema:
+        feedback = ""
+        while feedback == "":
+            feedback = Prompt.ask("\n>>> Describe the changes you want (natural language)", console=Console(width=200))
+            if feedback == "":
+                print("\n====== No feedback provided. Try again. ======")
+        if ctx.state.mode == 'generate':
+            refinement_prompt = ontology_generation_refinement_prompt
+        else:
+            refinement_prompt = ontology_patch_refinement_prompt
+        refinement_prompt += f"FEEDBACK:\n{feedback}"
+
+        # ctx.state.agent_message_history = ctx.state.agent_message_history[:-1]
+        # rich.print(ctx.state.agent_message_history)
+
+        if ctx.state.mode == 'generate':
+            result = await ontology_generation_agent.run(refinement_prompt, message_history=ctx.state.agent_message_history)
+            ctx.state.proposed_ontology = result.output
+            ctx.state.agent_message_history = result.all_messages()
+            print("\n====== Schema refinement complete! ======")
+            return ReviewOntologySchema()
+        else:
+            result = await ontology_patch_agent.run(refinement_prompt, message_history=ctx.state.agent_message_history, deps=ctx.state)
+            ctx.state.proposed_ontology_patch = result.output
+            ctx.state.agent_message_history = result.all_messages()
+            print("\n====== Patch refinement complete! ======")
+            return ReviewOntologyPatch()
+
+
+@dataclass
+class FinalizeAcceptedPatch(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> End:
+        print("\n====== Patch accepted ======")
+
+        if ctx.state.original_metamodel is None:
+            print("\n[error] No original metamodel loaded. Cannot apply patch.")
+            return End(None)
+        if ctx.state.proposed_ontology_patch is None:
+            print("\n[error] No patch present in state. Cannot apply patch.")
+            return End(None)
+
+        if not ctx.state.ontology_name:
+            print("\n[warn] Ontology name not set; using 'ontology' as a fallback.")
+
+        ontology_name = ctx.state.ontology_name or "ontology"
+        script_path = Path(ctx.state.original_ogm_script_path)
+
+        source_code = ctx.state.current_source_code
+        if not source_code:
+            try:
+                source_code = Path(script_path).read_text(encoding="utf-8")
+            except Exception as e:
+                print(f"\n[error] Could not read original script: {e}")
+                return End(None)
+
+        print("\n====== Applying accepted patch to source (in place)... ======")
+        try:
+            applier = OGMPatchApplier(
+                ctx.state.proposed_ontology_patch,
+                ontology_name,
+                ctx.state.original_metamodel,
+            )
+            final_src = applier.apply_to_source(source_code, insert_after=None)
+        except Exception as e:
+            print(f"\n[error] Failed to apply patch to source: {e}")
+            print("Tip: You can still generate a fresh script from the metamodel as a fallback.")
+            return End(None)
+
+        # Finalize version info (remove -devN) + docstring bump
+        try:
+            mod = cst.parse_module(final_src)
+            cur = get_owl_version_info(mod, ontology_name) or "0.0.1"
+            final_ver = finalize_version_info(cur)  # drop -devN
+            mod = set_owl_version_info(mod, ontology_name, final_ver)
+            mod = upsert_class_docstring_bump(mod, ontology_name, final_ver)
+            final_src = mod.code
+        except Exception as e:
+            # Non-fatal: keep the patched code as-is
+            print(f"[warn] Could not finalize version info/docstring: {e}")
+
+        choice = Prompt.ask("\nWhere do you want the final patched script?\n"
+                            "  (1) Overwrite original script\n"
+                            "  (2) Write to a new path\n",
+                            choices=["1", "2"],
+                            show_choices=True,
+                            console=Console(width=200))
+
+        if choice == "2":
+            out_path = Prompt.ask('Enter output path (e.g. my_ontology_patched.py)', console=Console(width=200))
+        else:
+            out_path = ctx.state.original_ogm_script_path
+
+        Path(out_path).write_text(final_src, encoding="utf-8")
+        print(f"\n====== Success! Patched script written to: {_path_rel_to_akg4pyscf(out_path)} ======")
+
+        # Ask user about cleanup
+        keep_files = Prompt.ask(f"\n>>> Keep directory '{ctx.state.agent_files_directory}'?", choices=["y", "n"], show_choices=True, console=Console(width=200)).strip()
+        if keep_files != 'y':
+            shutil.rmtree(ctx.state.agent_files_directory, ignore_errors=True)
+            print("\n====== Cleaned up temporary files ======")
+        else:
+            print(f"\n====== Review files kept in: {ctx.state.agent_files_directory} ======")
+
+        return End(None)
+
+@dataclass
+class FinalizeAcceptedOntology(BaseNode[OntologyGenerationState]):
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> End:
+        print("\n====== Ontology accepted ======")
+
+        print("\n====== Converting schema to metamodel for akg.parser... ======")
+        final_metamodel = ontology_schema_to_metamodel(ctx.state.proposed_ontology)
+
+        print("\n====== Post-processing metamodel... ======")
+        ordered_ontology_data, sorted_instances_and_classes = post_process_metamodel(final_metamodel)
+
+        output_file = f"{ctx.state.proposed_ontology.name.lower()}.py"
+
+        dump_to_py(final_metamodel, ordered_ontology_data, sorted_instances_and_classes, "mock_input.ttl", output_file, fresh_llm_generation=True)
+
+        # finalize version info (strip -dev)
+        try:
+            src = Path(output_file).read_text(encoding="utf-8")
+            mod = cst.parse_module(src)
+            ontology_name = ctx.state.proposed_ontology.name
+
+            cur = get_owl_version_info(mod, ontology_name) or "0.0.1"
+            try:
+                final_ver = finalize_version_info(cur)  # e.g., "0.0.1-dev3" -> "0.0.1"
+            except ValueError:
+                final_ver = cur
+
+            mod = set_owl_version_info(mod, ontology_name, final_ver)
+            Path(output_file).write_text(mod.code, encoding="utf-8")
+        except Exception as e:
+            print(f"[warn] Could not finalize version/docstring for {output_file}: {e}")
+
+        print(f"\n====== Success! Generated OGM script: {output_file} ======")
+
+        # Ask user about cleanup
+        keep_files = Prompt.ask(f"\n>>> Keep directory '{ctx.state.agent_files_directory}'?", choices=["y", "n"], show_choices=True, console=Console(width=200)).strip()
+        if keep_files != 'y':
+            shutil.rmtree(ctx.state.agent_files_directory, ignore_errors=True)
+            print("\n====== Cleaned up temporary files ======")
+        else:
+            print(f"\n====== Review files kept in: {ctx.state.agent_files_directory} ======")
+
+        return End(None)
+
+# ==========================================================
+# ==================== Graph & Entrypoint ==================
+# ==========================================================
+
+ontology_agent_graph = Graph(
+    nodes=[
+        ChooseGenerationOrPatch,
+        CollectGenerationRequirements,
+        CollectPatchRequirements,
+        ValidateUserRequirements,
+        GenerateInitialOntologySchema,
+        GenerateInitialOntologyPatch,
+        ReviewOntologySchema,
+        ReviewOntologyPatch,
+        ManualRevision,
+        AgentRevision,
+        FinalizeAcceptedOntology,
+        FinalizeAcceptedPatch
+    ]
+)
+
+ontology_agent_graph.mermaid_save(Path("ontology_agent_graph.svg"), title="Execution Graph for Ontology Agent", direction="TB")
+
+async def main() -> None:
+    # Create temp directory in current working directory
+    tmpdir = Path.cwd() / f"ontology_agent_files_{uuid4().hex[:6]}"
+    tmpdir.mkdir(exist_ok=True)  # Create directory (if it doesn't already exist)
+
+    print("\n==================== Ontology Agent ====================")
+    print(f"All review files will be stored in: {_path_rel_to_akg4pyscf(tmpdir)}")
+
+    state = OntologyGenerationState(agent_files_directory=tmpdir)
+    await ontology_agent_graph.run(ChooseGenerationOrPatch(), state=state)
+
+if __name__ == "__main__":
+    asyncio.run(main())
