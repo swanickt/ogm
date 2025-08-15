@@ -68,7 +68,7 @@ You will be given a high-level summary of the existing ontology (TBox) and a use
 5. When referencing existing properties or classes, use their exact names from the metamodel.
 """
 
-ontology_patch_refinement_prompt = """Modify/Extend your most recently returned version of the OntologySchema according to the following feedback and return the complete updated schema. 
+ontology_patch_refinement_prompt = """Modify/Extend your most recently returned version of the OntologyPatchSchema according to the following feedback and return the complete updated schema. 
 
 IMPORTANT: 
 - You must keep and include all unchanged content from the previous output intact; only edit what the feedback necessitates.

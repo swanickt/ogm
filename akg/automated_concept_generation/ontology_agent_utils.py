@@ -247,7 +247,7 @@ _EXT_TO_FENCE = {
 }
 
 def _inline_text_block(name: str, fence: str, text: str, truncated: bool) -> str:
-    header = f"This is file {name}"
+    header = f"This is file {name}\n\n"
     if truncated:
         header += " [truncated]"
     body = f"```{fence}\n{text}\n```" if fence else text
