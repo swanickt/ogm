@@ -42,21 +42,12 @@ from __future__ import annotations
 import json
 import keyword
 import re
-from typing import List, Optional, Self, Union
+from typing import List, Literal, Optional, Self, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-
 # ==========================================================
-# ==================== Custom Exception ====================
-# ==========================================================
-
-class OntologySchemaValidationError(ValueError):
-    """Custom error for failed ontology schema validation."""
-    pass
-
-# ==========================================================
-# ==================== Helper Functions ====================
+# ============== Helper Functions & Validation =============
 # ==========================================================
 
 # Simple style enforcement patterns
@@ -64,7 +55,12 @@ _UPPER_CAMEL_RE = re.compile(r"^[A-Z][A-Za-z0-9]*$")
 _LOWER_CAMEL_RE = re.compile(r"^[a-z][A-Za-z0-9]*$")
 
 
-def _validate_name_common(name: str, kind: str, expect: str) -> str:
+class OntologySchemaValidationError(ValueError):
+    """Custom error for failed ontology schema validation."""
+    pass
+
+
+def _validate_name(name: str, kind: str, style: Literal["UpperCamel", "lowerCamel"]) -> str:
     """
     Common checks used by class/property name validators.
     - strip whitespace
@@ -80,13 +76,14 @@ def _validate_name_common(name: str, kind: str, expect: str) -> str:
         raise OntologySchemaValidationError(f"{kind} name '{v}' is not a valid Python identifier")
     if keyword.iskeyword(v):
         raise OntologySchemaValidationError(f"{kind} name '{v}' is a Python keyword")
-    if expect == "UpperCamel":
-        if _UPPER_CAMEL_RE.fullmatch(v) is None: # fullmatch returns None when there is no match
-            raise OntologySchemaValidationError(f"{kind} name '{v}' must be UpperCamelCase (e.g., 'MyClass')")
-    elif expect == "lowerCamel":
-        if _LOWER_CAMEL_RE.fullmatch(v) is None:
-            raise OntologySchemaValidationError(f"{kind} name '{v}' must be lowerCamelCase (e.g., 'hasThing')")
+    if style == "UpperCamel" and _UPPER_CAMEL_RE.fullmatch(v) is None: # fullmatch returns None when there is no match
+        raise OntologySchemaValidationError(f"{kind} name '{v}' must be UpperCamelCase (e.g., 'MyClass')")
+    elif style == "lowerCamel" and _LOWER_CAMEL_RE.fullmatch(v) is None:
+        raise OntologySchemaValidationError(f"{kind} name '{v}' must be lowerCamelCase (e.g., 'hasThing')")
     return v
+
+
+_ALLOWED_LITERAL_TYPES = {"str", "int", "float", "bool"} # for now, based on OGM capabilities
 
 
 def _ontology_range_to_python_type(ont_range: str) -> str:
@@ -101,18 +98,8 @@ def _ontology_range_to_python_type(ont_range: str) -> str:
         "uri": "str",
         "url": "str",
         "identifier": "str",
-        "email": "str",
         "uuid": "str",
-        "uid": "str",
         "anyuri": "str",
-        "language": "str",
-        "normalizedstring": "str",
-        "token": "str",
-        "nmtoken": "str",
-        "ncname": "str",
-        "duration": "str",
-        "gyearmonth": "str",
-        "gmonthday": "str",
 
         # ── INTEGER‐TYPE VARIANTS ──────────────────────────
         "int": "int",
@@ -126,9 +113,6 @@ def _ontology_range_to_python_type(ont_range: str) -> str:
         "nonpositiveinteger": "int",
         "unsignedint": "int",
         "unsignedlong": "int",
-        "gyear": "int",
-        "gmonth": "int",
-        "gday": "int",
 
         # ── FLOAT/DECIMAL‐TYPE VARIANTS ────────────────────
         "float": "float",
@@ -142,6 +126,7 @@ def _ontology_range_to_python_type(ont_range: str) -> str:
         "truefalse": "bool",
 
         # ── DATE/TIME‐TYPE VARIANTS ───────────────────────
+        # time-like (kept as str for OGM fields)
         "date": "str",
         "datetime": "str",
         "time": "str",
@@ -171,7 +156,7 @@ def _ontology_range_to_python_type(ont_range: str) -> str:
 
     key = ont_range.strip().lower()
     if key not in mapping:
-        raise OntologySchemaValidationError(f"Unknown ontology range: '{ont_range}'.")
+        raise OntologySchemaValidationError(f"Unknown datatype alias: '{ont_range}'.")
     return mapping[key]
 
 # ===================================================================================
@@ -182,19 +167,19 @@ def _ontology_range_to_python_type(ont_range: str) -> str:
 
 class StringFacets(BaseModel):
     """Constraints for 'str' literal values."""
-    pattern: Optional[str] = Field(default=None, description="Regex pattern (Python re syntax).", examples=['^[A-Z][0-9][A-Z] [0-9][A-Z][0-9]$']) # Canadian Postal Code
-    length: Optional[int] = Field(default=None, description="Exact string length.")
-    minLength: Optional[int] = Field(default=None, description="Minimum string length.")
-    maxLength: Optional[int] = Field(default=None, description="Maximum string length.")
+    pattern: Optional[str] = Field(default=None, description="Regex pattern (Python re syntax)", examples=['^[A-Z][0-9][A-Z] [0-9][A-Z][0-9]$']) # Canadian Postal Code
+    length: Optional[int] = Field(default=None, description="Exact string length")
+    minLength: Optional[int] = Field(default=None, description="Minimum string length")
+    maxLength: Optional[int] = Field(default=None, description="Maximum string length")
 
     model_config = ConfigDict(extra="forbid", json_schema_extra={"description": __doc__})
 
 class NumericFacets(BaseModel):
     """Constraints for numeric literal values ('int' or 'float')."""
-    minInclusive: Optional[float] = Field(default=None, description="Minimum value (inclusive).")
-    maxInclusive: Optional[float] = Field(default=None, description="Maximum value (inclusive).")
-    minExclusive: Optional[float] = Field(default=None, description="Minimum value (exclusive).")
-    maxExclusive: Optional[float] = Field(default=None, description="Maximum value (exclusive).")
+    minInclusive: Optional[float] = Field(default=None, description="Minimum value (inclusive)")
+    maxInclusive: Optional[float] = Field(default=None, description="Maximum value (inclusive)")
+    minExclusive: Optional[float] = Field(default=None, description="Minimum value (exclusive)")
+    maxExclusive: Optional[float] = Field(default=None, description="Maximum value (exclusive)")
 
     model_config = ConfigDict(extra="forbid", json_schema_extra={"description": __doc__})
 
@@ -207,37 +192,37 @@ class ObjectPropertyDefinition(BaseModel):
     """
     name: str = Field(
         ...,
-        description="Python-safe property name in lowerCamelCase.",
-        examples=["hasComponent", "locatedIn", "belongsToOrganization", "supervises"]
+        description="Python-safe property name in lowerCamelCase",
+        examples=["hasComponent", "belongsToOrganization", "supervises"]
     )
 
     range: Union[str, List[str]] = Field(
         ...,
-        description="Target class name(s).",
+        description="Target class name(s)",
         examples=["Person", ["Manager", "Director"]]
     )
 
     is_transitive: bool = Field(
         default=False,
-        description="True if the property is transitive (i.e. if A->B and B->C, then A->C)."
+        description="True if the property is transitive (i.e. if A->B and B->C, then A->C)"
     )
 
     label: Optional[str] = Field(
         None,
-        description="Short label.",
-        examples=["Contains Atom"]
+        description="Short label",
+        examples=["Belongs to organization"]
     )
 
     comment: Optional[str] = Field(
         None,
-        description="Short description.",
-        examples=["Links a molecule to its atoms."]
+        description="Short description",
+        examples=["Links an employee to its organization."]
     )
 
     @field_validator("name", mode="before")
     @classmethod
     def _validate_objprop_name(cls, v: str) -> str:
-        return _validate_name_common(v, kind="Object property", expect="lowerCamel")
+        return _validate_name(v, kind="Object property", style="lowerCamel")
 
     model_config = ConfigDict(extra="forbid", json_schema_extra={"description": __doc__})
 
@@ -247,42 +232,42 @@ class DatatypePropertyDefinition(BaseModel):
     """
     name: str = Field(
         ...,
-        description="Python-safe property name in lowerCamelCase.",
-        examples=["hasAtomicNumber", "symbol", "isActive", "email"]
+        description="Python-safe property name in lowerCamelCase",
+        examples=["hasAtomicNumber", "symbol", "isActive"]
     )
 
     datatype_range: Union[str, List[str]] = Field(
         ...,
-        description="Allowed Python type(s): 'int', 'str', 'float', 'bool', or a list for union types.",
+        description="Allowed Python type(s): 'int', 'str', 'float', 'bool', or a list thereof",
         examples=["int", ["str", "float"]]
     )
 
     string_facets: Optional[StringFacets] = Field(
         default=None,
-        description="Constraints for string values. Only allowed when datatype_range is 'str' (not a list)."
+        description="Optional constraints for string values. Only allowed when datatype_range is 'str' (not a list)"
     )
 
     numeric_facets: Optional[NumericFacets] = Field(
         default=None,
-        description="Constraints for numeric values. Only allowed when datatype_range is 'int' or 'float' (not a list)."
+        description="Optional constraints for numeric values. Only allowed when datatype_range is 'int' or 'float' (not a list)"
     )
 
     label: Optional[str] = Field(
         None,
-        description="Short label.",
-        examples=["Atomic Number"]
+        description="Short label",
+        examples=["Has atomic number"]
     )
 
     comment: Optional[str] = Field(
         None,
-        description="Short description.",
+        description="Short description",
         examples=["An element's atomic number."]
     )
 
     @field_validator("name", mode="before")
     @classmethod
     def _validate_dt_prop_name(cls, v: str) -> str:
-        return _validate_name_common(v, kind="Datatype property", expect="lowerCamel")
+        return _validate_name(v, kind="Datatype property", style="lowerCamel")
 
     @field_validator('datatype_range', mode='before')
     @classmethod
@@ -292,8 +277,22 @@ class DatatypePropertyDefinition(BaseModel):
         e.g. "string" -> "str", "double" --> "float", etc.
         """
         if isinstance(raw_range, list):
+            if len(raw_range) == 1:
+                return _ontology_range_to_python_type(raw_range[0])
             return [_ontology_range_to_python_type(value) for value in raw_range]
         return _ontology_range_to_python_type(raw_range)
+
+    @field_validator('datatype_range', mode='after')
+    @classmethod
+    def _enforce_allowed_literals(cls, v: Union[str, List[str]]) -> Union[str, List[str]]:
+        if isinstance(v, list):
+            bad = [t for t in v if t not in _ALLOWED_LITERAL_TYPES]
+            if bad:
+                raise OntologySchemaValidationError(f"Unsupported literal types in datatype_range: {bad}. Allowed: {_ALLOWED_LITERAL_TYPES}")
+        else:
+            if v not in _ALLOWED_LITERAL_TYPES:
+                raise OntologySchemaValidationError(f"Unsupported literal type '{v}' in datatype_range. Allowed: {_ALLOWED_LITERAL_TYPES}")
+        return v
 
     @model_validator(mode="after")
     def _validate_facets(self) -> Self:
@@ -309,7 +308,7 @@ class DatatypePropertyDefinition(BaseModel):
 
         # 3. Both Facet Fields Set (invalid)
         if self.string_facets and self.numeric_facets:
-            raise OntologySchemaValidationError("Only one of 'string_facets' or 'numeric_facets' may be set.")
+            raise OntologySchemaValidationError("Only one of 'string_facets' or 'numeric_facets' may be set at a time")
 
         return self
 
@@ -342,6 +341,13 @@ class PropertyUsageRestriction(BaseModel):
     min_cardinality: Optional[int] = Field(default=None, description="Minimum number of values per instance (e.g., every Matrix must have at least 1 row).", ge=0)
     max_cardinality: Optional[int] = Field(default=None, description="Maximum number of values per instance (e.g., a unicycle may have at most 1 wheel).", ge=1)
     exact_cardinality: Optional[int] = Field(None, description="Exact number of values required per instance (exclusive with min/max).", ge=1)
+
+    @field_validator('min_cardinality', mode='before')
+    @classmethod
+    def _remove_redundant_min(cls, v: Optional[int]) -> Optional[int]:
+        if v == 0:
+            return None
+        return v
 
     @model_validator(mode='after')
     def _validate_cardinalities(self) -> Self:
@@ -385,7 +391,7 @@ class ClassDefinition(BaseModel):
 
     property_usage_restrictions: List[PropertyUsageRestriction] = Field(
         default_factory=list,
-        description="Class-specific property constraints that override the general property definitions, if needed."
+        description="Optional class-specific property constraints that override the general property definitions. Only include if restrictions necessary."
     )
 
     label: Optional[str] = Field(
@@ -401,7 +407,7 @@ class ClassDefinition(BaseModel):
     @field_validator("name", mode="before")
     @classmethod
     def _validate_class_name(cls, v: str) -> str:
-        return _validate_name_common(v, kind="Class", expect="UpperCamel")
+        return _validate_name(v, kind="Class", style="UpperCamel")
 
     @model_validator(mode='after')
     def validate_no_self_inheritance(self) -> Self:
@@ -450,10 +456,20 @@ class OntologySchema(BaseModel):
         description="Short description for the ontology."
     )
 
+    def _lookup_declared_range(self, prop_name: str) -> Optional[Union[str, List[str]]]:
+        """Helper to find declared range for a property."""
+        for op in self.object_properties:
+            if op.name == prop_name:
+                return op.range
+        for dp in self.datatype_properties:
+            if dp.name == prop_name:
+                return dp.datatype_range
+        return None
+
     @field_validator("name", mode="before")
     @classmethod
     def _validate_ontology_name(cls, v: str) -> str:
-        return _validate_name_common(v, kind="Ontology", expect="UpperCamel")
+        return _validate_name(v, kind="Ontology", style="UpperCamel")
 
     @model_validator(mode="after")
     def validate_unique_names(self) -> Self:
@@ -467,15 +483,6 @@ class OntologySchema(BaseModel):
             raise OntologySchemaValidationError(f"Duplicate property names detected: {prop_names}")
         return self
 
-    # @model_validator(mode="after")
-    # def validate_case_insensitive_uniqueness(self) -> Self:
-    #     """Check for case-insensitive collisions in class/property names."""
-    #     lower_classes = [c.name.lower() for c in self.classes]
-    #     lower_props = [p.name.lower() for p in self.object_properties + self.datatype_properties]
-    #     if len(lower_classes + lower_props) != len(set(lower_classes + lower_props)):
-    #         raise OntologySchemaValidationError(f"Case-insensitive duplicate names detected: {lower_classes + lower_props}")
-    #     return self
-
     @model_validator(mode="after")
     def validate_inheritance_references(self) -> Self:
         """Every superclass reference must point to a defined class."""
@@ -484,6 +491,38 @@ class OntologySchema(BaseModel):
             for parent in c.superclasses:
                 if parent not in defined:
                     raise OntologySchemaValidationError(f"Class '{c.name}' inherits from undefined class '{parent}'")
+        return self
+
+    @model_validator(mode="after")
+    def _remove_redundant_property_restrictions(self) -> Self:
+        """Sweep through all classes and remove redundant property restrictions."""
+
+        def _to_set(v):
+            if v is None:
+                return None
+            if isinstance(v, str):
+                return {v}
+            return set(v)
+
+        for cls in self.classes:
+            keeping_list = []
+            for restr in cls.property_usage_restrictions or []:
+                if any(x is not None for x in (restr.min_cardinality, restr.max_cardinality, restr.exact_cardinality)):
+                    keeping_list.append(restr)
+                    continue
+                # No cardinality stuff means only range override matters
+                override_set = _to_set(restr.range_override)
+                if override_set is None:
+                    continue
+                declared_set = _to_set(self._lookup_declared_range(restr.property_name))
+                if declared_set is not None and override_set == declared_set:
+                    # explicit repeat of declared range
+                    continue
+                # Otherwise it does change something -> keep
+                keeping_list.append(restr)
+
+            cls.property_usage_restrictions = keeping_list
+
         return self
 
     @model_validator(mode="after")
