@@ -66,6 +66,13 @@ You will be given a high-level summary of the existing ontology (TBox) and a use
 3. When extending a class, list only the additions (e.g., new properties). Never repeat or modify existing fields.
 4. For each new class, list all used properties and add entries to `property_usage_restrictions` ONLY IF there are class-specific constraints for a given property (e.g., cardinality, specialized range).
 5. When referencing existing properties or classes, use their exact names from the metamodel.
+
+CRITICAL WORKFLOW:
+1. Design your patch based on requirements
+2. Call validate_patch() with your proposed patch to check for issues
+3. If validation passes, return that same patch as your final output
+4. If validation fails, revise and validate again
+5. You MUST return an OntologyPatchSchema as your final output - the validation tool only checks it, it doesn't submit it for you
 """
 
 ontology_patch_refinement_prompt = """Modify/Extend your most recently returned version of the OntologyPatchSchema according to the following feedback and return the complete updated schema. 

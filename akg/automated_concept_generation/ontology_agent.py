@@ -33,6 +33,7 @@ Intended Use:
 from __future__ import annotations
 
 import asyncio
+import json
 import keyword
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +44,7 @@ from uuid import uuid4
 
 import libcst as cst
 
-from pydantic_ai import Agent, RunContext
+from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, \
     ModelResponse, ToolCallPart, UserPromptPart
 from pydantic_graph import BaseNode, End, Graph, GraphRunContext
@@ -57,7 +58,8 @@ from akg.automated_concept_generation.ontology_agent_utils import \
     default_agent_dir, find_ogm_ontology, \
     merge_unique_paths, output_generation_review, output_patch_review
 from akg.automated_concept_generation.ontology_schema import OntologyPatchSchema, OntologySchema
-from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import ontology_schema_to_metamodel
+from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import \
+    apply_ontology_patch_with_validation, ontology_schema_to_metamodel
 from akg.automated_concept_generation.system_prompts import ontology_generation_system_prompt, ontology_patch_system_prompt, ontology_generation_refinement_prompt, ontology_patch_refinement_prompt
 from akg.parser.dump_metamodel_to_ogm_classes import dump_to_py
 from akg.parser.metamodel_post_processor import post_process_metamodel
@@ -138,111 +140,219 @@ ontology_patch_agent = Agent(
     }
 )
 
-def _to_dict(obj: Any) -> Dict[str, Any]:
-    """Best-effort flatten to a plain dict."""
-    if obj is None:
-        return {}
-    fn = getattr(obj, "model_dump", None) or getattr(obj, "dict", None)
-    if callable(fn):
+
+@ontology_patch_agent.tool(retries=3)
+def validate_patch(ctx: RunContext[OntologyGenerationState], patch: OntologyPatchSchema) -> str:
+    """
+    Validate the current patch against the baseline metamodel.
+
+    IMPORTANT: This only CHECKS your patch. After validation succeeds, you must
+    still RETURN the OntologyPatchSchema as your final output.
+
+    Args:
+        patch: Your proposed ontology patch
+
+    Returns:
+        Validation report with warnings and errors
+    """
+    if not patch:
+        raise ModelRetry("No patch to validate. Create a patch first.")
+
+    if not ctx.deps.original_metamodel:
+        raise ModelRetry("No baseline metamodel available for validation.")
+
+    base_metamodel = ctx.deps.original_metamodel
+
+    # Get namespace
+    ontology_namespace_iri = list(base_metamodel.ontologies.values())[0].namespace_iri
+
+    # Apply patch with error accumulation
+    patched_metamodel, errors, warnings = apply_ontology_patch_with_validation(
+        base_metamodel,
+        patch,
+        ontology_namespace_iri
+    )
+
+    # Try post-processing if no errors so far
+    post_process_error = None
+    if patched_metamodel and not errors:
         try:
-            return fn(exclude_none=True)
-        except TypeError:
-            return fn()
-    return {}
+            from akg.parser.metamodel_post_processor import post_process_metamodel
+            post_process_metamodel(patched_metamodel)
+        except Exception as e:
+            post_process_error = str(e)
 
-# TODO: Raise ModelRetry?
-@ontology_patch_agent.tool(retries=3)
-def get_class_details(ctx: RunContext[OntologyGenerationState], class_names: List[str]) -> dict:
-    """
-    Return the full class information for the given class name(s).
+    # Build report
+    report = {
+        "status": "INVALID" if (errors or post_process_error or warnings) else "VALID",
+        "errors": errors,
+        "warnings": warnings,
+        "post_processing_error": post_process_error,
+        "summary": {
+            "error_count": len(errors),
+            "warning_count": len(warnings),
+            "can_proceed": not errors and not post_process_error
+        }
+    }
 
-    Lookup order (current ontology context):
-      1) Baseline metamodel (original ontology).
-      2) CURRENT CANDIDATE PATCH (newly added classes in this iteration).
-      3) If not found in either, return {"source": "missing", "error": "..."}.
+    preview = {
+        "adds": {
+            "classes": [c.name for c in patch.add_classes],
+            "object_properties": [p.name for p in patch.add_object_properties],
+            "datatype_properties": [p.name for p in patch.add_datatype_properties]
+        },
+        "extends": {
+            c.class_name: len(c.add_object_properties) + len(c.add_datatype_properties)
+            for c in patch.extend_classes
+        }
+    }
+    report["preview"] = preview
 
-    Use when:
-      - Inspecting an existing class before extending it.
-      - Verifying attributes, superclasses, or properties of a class.
+    return json.dumps(report, indent=2)
 
-    Do NOT use this tool for:
-      - Guessing or inventing class definitions.
-      - Retrieving every class in the ontology (too verbose; ask for specific ones only).
 
-    Returns:
-      A mapping {class_name: {source: "baseline"|"candidate"|"missing", ...full ClassInfo fields if available...}}
-    """
-    class_details = {}
-    metamodel = ctx.deps.original_metamodel
-    patch = ctx.deps.proposed_ontology_patch
-
-    patch_classes = {c.name: c for c in getattr(patch, "add_classes", [])} if patch else {}
-
-    for cls_name in class_names:
-        # 1) Baseline lookup
-        base_cls = metamodel.classes.get(cls_name) if metamodel else None
-        if base_cls is not None:
-            class_details[cls_name] = {"source": "baseline", **_to_dict(base_cls)}
-            continue
-
-        # 2) Candidate lookup (new in this patch)
-        cand_cls = patch_classes.get(cls_name)
-        if cand_cls is not None:
-            class_details[cls_name] = {"source": "candidate", **_to_dict(cand_cls)}
-            continue
-
-        # 3) Not found anywhere → return a structured record (no hard retry)
-        class_details[cls_name] = {"source": "missing", "error": "CLASS NOT FOUND (baseline or current patch)"}
-    return class_details
 
 @ontology_patch_agent.tool(retries=3)
-def get_property_details(ctx: RunContext[OntologyGenerationState], property_names: List[str]) -> dict:
+def get_class_details(ctx: RunContext[OntologyGenerationState], class_names: List[str]) -> str:
     """
-    Return the full property information for the given property name(s).
+    Get complete details for specific classes from the ontology.
 
-    Lookup order (current ontology context):
-      1) Baseline metamodel (original ontology).
-      2) CURRENT CANDIDATE PATCH (newly added properties in this iteration).
-      3) If not found in either, return {"source": "missing", "error": "..."}.
+    IMPORTANT CONTEXT:
+    - "BASELINE": Classes that already exist in the original ontology (DO NOT recreate these)
+    - "PATCH_ADDITION": Classes you are adding in this patch (you can modify these)
+    - "NOT_FOUND": Classes that don't exist (you may need to create these)
 
-    Use this tool when:
-      - You need to inspect an existing property before referencing or constraining it.
-      - You want to verify its kind ("object" vs. "data"), range(s), and characteristics.
-
-    Do NOT use this tool for:
-      - Guessing or inventing property definitions.
-      - Retrieving every property in the ontology (too verbose; ask for specific ones only).
+    Args:
+        class_names: List of class names to inspect (max 10)
 
     Returns:
-      A mapping {property_name: {source: "baseline"|"candidate"|"missing", ...full PropertyInfo fields if available...}}
+        JSON with class details marked with their source
     """
-    property_details = {}
+    if not class_names:
+        raise ModelRetry("Please provide at least one class name to look up")
+
+    if len(class_names) > 10:
+        raise ModelRetry("Too many classes requested. Please limit to 10 at a time")
+
     metamodel = ctx.deps.original_metamodel
     patch = ctx.deps.proposed_ontology_patch
+    results = {}
 
-    object_patch_props = {p.name: p for p in getattr(patch, "add_object_properties", [])} if patch else {}
-    datatype_patch_props = {p.name: p for p in getattr(patch, "add_datatype_properties", [])} if patch else {}
+    for name in class_names:
+        # Check baseline metamodel
+        if metamodel and name in metamodel.classes:
+            results[name] = {
+                "SOURCE": "BASELINE - THIS CLASS ALREADY EXISTS",
+                "ALLOWED_ACTION": "Use extend_classes to modify, DO NOT add to add_classes",
+                "DETAILS": metamodel.classes[name].model_dump(
+                    exclude_none=True,
+                    exclude_defaults=True
+                )
+            }
 
-    for prop_name in property_names:
-        # 1) Baseline lookup
-        base_prop = metamodel.properties.get(prop_name) if metamodel else None
-        if base_prop is not None:
-            property_details[prop_name] = {"source": "baseline", **_to_dict(base_prop)}
-            continue
+        # Check patch additions
+        elif patch and any(c.name == name for c in patch.add_classes):
+            cls = next(c for c in patch.add_classes if c.name == name)
+            results[name] = {
+                "SOURCE": "PATCH_ADDITION - YOU ARE ADDING THIS",
+                "ALLOWED_ACTION": "You can modify this in your current patch",
+                "DETAILS": cls.model_dump(
+                    exclude_none=True,
+                    exclude_defaults=True
+                )
+            }
 
-        # 2) Candidate lookup (new in this patch)
-        cand_prop = object_patch_props.get(prop_name)
-        if cand_prop is not None:
-            property_details[prop_name] = {"source": "candidate", **_to_dict(cand_prop)}
-            continue
-        cand_prop = datatype_patch_props.get(prop_name)
-        if cand_prop is not None:
-            property_details[prop_name] = {"source": "candidate", **_to_dict(cand_prop)}
-            continue
+        else:
+            results[name] = {
+                "SOURCE": "NOT_FOUND",
+                "ALLOWED_ACTION": "Add to add_classes if you need this class",
+                "ERROR": f"Class '{name}' does not exist in baseline or current patch"
+            }
 
-        # 3) Not found anywhere → return a structured record (no hard retry)
-        property_details[prop_name] = {"source": "missing", "error": "PROPERTY NOT FOUND (baseline or current patch)"}
-    return property_details
+    if not results:
+        raise ModelRetry("No valid class names were processed")
+
+    return json.dumps(results, indent=2, default=str)
+
+
+@ontology_patch_agent.tool(retries=3)
+def get_property_details(ctx: RunContext[OntologyGenerationState], property_names: List[str]) -> str:
+    """
+    Get complete details for specific properties from the ontology.
+
+    IMPORTANT CONTEXT:
+    - "BASELINE": Properties that already exist in the original ontology (DO NOT recreate these)
+    - "PATCH_ADDITION": Properties you are adding in this patch (you can modify these)
+    - "NOT_FOUND": Properties that don't exist (you may need to create these)
+
+    CRITICAL RULES:
+    - NEVER add a property to add_object_properties or add_datatype_properties if it's marked BASELINE
+    - Properties marked BASELINE can be referenced in classes but must not be redefined
+
+    Args:
+        property_names: List of property names to inspect (max 10)
+
+    Returns:
+        JSON with property details marked with their source
+    """
+    if not property_names:
+        raise ModelRetry("Please provide at least one property name to look up")
+
+    if len(property_names) > 10:
+        raise ModelRetry("Too many properties requested. Please limit to 10 at a time")
+
+    metamodel = ctx.deps.original_metamodel
+    patch = ctx.deps.proposed_ontology_patch
+    results = {}
+
+    for name in property_names:
+        # Check baseline metamodel
+        if metamodel and name in metamodel.properties:
+            prop_info = metamodel.properties[name]
+            results[name] = {
+                "SOURCE": "BASELINE - THIS PROPERTY ALREADY EXISTS",
+                "ALLOWED_ACTION": "You can reference it in classes but DO NOT add to add_object_properties or add_datatype_properties",
+                "PROPERTY_TYPE": "object_property" if prop_info.is_object_property else "datatype_property",
+                "DETAILS": prop_info.model_dump(
+                    exclude_none=True,
+                    exclude_defaults=True
+                )
+            }
+        # Check patch object properties
+        elif patch and any(p.name == name for p in patch.add_object_properties):
+            prop = next(p for p in patch.add_object_properties if p.name == name)
+            results[name] = {
+                "SOURCE": "PATCH_ADDITION - YOU ARE ADDING THIS",
+                "ALLOWED_ACTION": "You can modify this in your current patch",
+                "PROPERTY_TYPE": "object_property",
+                "DETAILS": prop.model_dump(
+                    exclude_none=True,
+                    exclude_defaults=True
+                )
+            }
+        # Check patch datatype properties
+        elif patch and any(p.name == name for p in patch.add_datatype_properties):
+            prop = next(p for p in patch.add_datatype_properties if p.name == name)
+            results[name] = {
+                "SOURCE": "PATCH_ADDITION - YOU ARE ADDING THIS",
+                "ALLOWED_ACTION": "You can modify this in your current patch",
+                "PROPERTY_TYPE": "datatype_property",
+                "DETAILS": prop.model_dump(
+                    exclude_none=True,
+                    exclude_defaults=True
+                )
+            }
+        else:
+            results[name] = {
+                "SOURCE": "NOT_FOUND",
+                "ALLOWED_ACTION": "Add to add_object_properties or add_datatype_properties if you need this property",
+                "ERROR": f"Property '{name}' does not exist in baseline or current patch"
+            }
+
+    if not results:
+        raise ModelRetry("No valid property names were processed")
+
+    return json.dumps(results, indent=2, default=str)
 
 
 # ==========================================================

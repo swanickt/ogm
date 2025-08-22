@@ -20,7 +20,7 @@ Main Components:
 from __future__ import annotations
 
 import copy
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 from akg.automated_concept_generation.ontology_schema import  ClassDefinition, DatatypePropertyDefinition, ObjectPropertyDefinition, OntologyPatchSchema, OntologySchema
 from akg.parser.metamodels import DatatypeFacet, DatatypeRestriction, Metamodel, OntologyInfo, ClassInfo, PropertyInfo, TypeInfo, RestrictionNode
@@ -486,9 +486,253 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
 
     return Metamodel(ontologies=ontologies, classes=classes, properties=properties, instances=metamodel.instances)
 
+
+def apply_ontology_patch_with_validation(
+        base_metamodel: Metamodel,
+        patch: OntologyPatchSchema,
+        ontology_namespace_iri: str
+) -> tuple[Optional[Metamodel], List[str], List[str]]:
+    """
+    Apply patch and collect all errors/warnings instead of raising.
+    Returns: (patched_metamodel or None, errors, warnings)
+    """
+    import copy
+
+    errors = []
+    warnings = []
+
+    # Deep copy to avoid mutating original
+    metamodel = copy.deepcopy(base_metamodel)
+    ontologies = metamodel.ontologies
+    classes = metamodel.classes
+    properties = metamodel.properties
+
+    # Check primary ontology
+    if ontology_namespace_iri not in ontologies:
+        errors.append(
+            f"Base metamodel does not contain the relevant ontology: {ontology_namespace_iri}")
+        return None, errors, warnings
+
+    new_class_names = set()
+
+    # 1. Add new object properties
+    for prop in patch.add_object_properties:
+        if prop.name in properties:
+            errors.append(f"Property '{prop.name}' already exists in metamodel")
+            continue
+        try:
+            prop_info = _convert_object_property(prop, ontology_namespace_iri)
+            properties[prop.name] = prop_info
+        except Exception as e:
+            errors.append(
+                f"Failed to convert object property '{prop.name}': {e}")
+
+    # 2. Add new datatype properties
+    for prop in patch.add_datatype_properties:
+        if prop.name in properties:
+            errors.append(f"Property '{prop.name}' already exists in metamodel")
+            continue
+        try:
+            prop_info = _convert_datatype_property(prop, ontology_namespace_iri)
+            properties[prop.name] = prop_info
+        except Exception as e:
+            errors.append(
+                f"Failed to convert datatype property '{prop.name}': {e}")
+
+    # 3. Add new classes (sorted)
+    try:
+        sorted_classes = _sort_patch_classes_by_inheritance(patch.add_classes,
+                                                            metamodel)
+    except Exception as e:
+        errors.append(f"Failed to sort classes by inheritance: {e}")
+        sorted_classes = patch.add_classes  # Fall back to unsorted
+
+    for cls in sorted_classes:
+        if cls.name in classes:
+            errors.append(f"Class '{cls.name}' already exists in metamodel")
+            continue
+
+        # Validate superclasses
+        for parent in cls.superclasses:
+            if parent not in classes and parent not in new_class_names:
+                warnings.append(
+                    f"Class '{cls.name}' inherits from unknown class '{parent}'")
+
+        # Validate properties
+        for prop_name in cls.object_properties:
+            if prop_name not in properties:
+                errors.append(
+                    f"Class '{cls.name}' uses unknown object property '{prop_name}'")
+
+        for prop_name in cls.datatype_properties:
+            if prop_name not in properties:
+                errors.append(
+                    f"Class '{cls.name}' uses unknown datatype property '{prop_name}'")
+
+        # Process restrictions
+        restrictions = []
+        used_property_names = set(
+            cls.object_properties + cls.datatype_properties)
+
+        for usage in cls.property_usage_restrictions:
+            prop_name = usage.property_name
+            if prop_name not in used_property_names:
+                warnings.append(
+                    f"Class '{cls.name}' has restriction for '{prop_name}' but doesn't declare using it")
+
+            # Continue building even with warnings
+            if prop_name in properties:
+                if cls.name not in properties[prop_name].domains:
+                    properties[prop_name].domains.append(cls.name)
+
+            # Create restriction nodes
+            if usage.range_override is not None:
+                range_list = usage.range_override if isinstance(
+                    usage.range_override, list) else [usage.range_override]
+                restrictions.append(RestrictionNode(
+                    on_property=prop_name,
+                    all_values_from=range_list if len(range_list) > 1 else
+                    range_list[0]
+                ))
+
+            if any([usage.min_cardinality, usage.max_cardinality,
+                    usage.exact_cardinality]):
+                restrictions.append(RestrictionNode(
+                    on_property=prop_name,
+                    min_cardinality=usage.min_cardinality,
+                    max_cardinality=usage.max_cardinality,
+                    exact_cardinality=usage.exact_cardinality,
+                ))
+
+            used_property_names.discard(prop_name)
+
+        # Add domains for remaining properties
+        for prop_name in used_property_names:
+            if prop_name in properties:
+                if cls.name not in properties[prop_name].domains:
+                    properties[prop_name].domains.append(cls.name)
+
+        # Build ClassInfo even if there were warnings
+        labels = [cls.label] if cls.label else []
+        comments = [cls.comment] if cls.comment else []
+
+        class_info = ClassInfo(
+            name=cls.name,
+            iri=f"{ontology_namespace_iri}/{cls.name}",
+            superclasses=cls.superclasses,
+            labels=labels,
+            comments=comments,
+            is_defined_by=ontology_namespace_iri,
+            properties=cls.object_properties + cls.datatype_properties,
+            restrictions=restrictions
+        )
+        classes[cls.name] = class_info
+        new_class_names.add(cls.name)
+
+    # 4. Extend existing classes
+    for ext in patch.extend_classes:
+        if ext.class_name not in classes:
+            errors.append(
+                f"Cannot extend non-existent class '{ext.class_name}'")
+            continue
+
+        cls = classes[ext.class_name]
+
+        # Add labels and comments
+        if ext.add_labels:
+            cls.labels.extend(ext.add_labels)
+        if ext.add_comments:
+            cls.comments.extend(ext.add_comments)
+
+        # Process object properties
+        for prop_name in ext.add_object_properties:
+            if prop_name not in properties:
+                errors.append(
+                    f"Cannot add unknown object property '{prop_name}' to class '{ext.class_name}'")
+                continue
+
+            prop = properties[prop_name]
+            if not prop.is_object_property:
+                errors.append(
+                    f"Property '{prop_name}' is not an object property")
+                continue
+
+            if prop_name in cls.properties:
+                warnings.append(
+                    f"Class '{ext.class_name}' already has property '{prop_name}'")
+                continue
+
+            cls.properties.append(prop_name)
+            if cls.name not in prop.domains:
+                prop.domains.append(cls.name)
+
+        # Process datatype properties
+        for prop_name in ext.add_datatype_properties:
+            if prop_name not in properties:
+                errors.append(
+                    f"Cannot add unknown datatype property '{prop_name}' to class '{ext.class_name}'")
+                continue
+
+            prop = properties[prop_name]
+            if not prop.is_datatype_property:
+                errors.append(
+                    f"Property '{prop_name}' is not a datatype property")
+                continue
+
+            if prop_name in cls.properties:
+                warnings.append(
+                    f"Class '{ext.class_name}' already has property '{prop_name}'")
+                continue
+
+            cls.properties.append(prop_name)
+            if cls.name not in prop.domains:
+                prop.domains.append(cls.name)
+
+        # Process restrictions
+        for usage in ext.property_usage_restrictions:
+            if usage.property_name not in properties:
+                errors.append(
+                    f"Restriction for unknown property '{usage.property_name}' on class '{ext.class_name}'")
+                continue
+
+            if usage.property_name not in (
+                    ext.add_object_properties + ext.add_datatype_properties):
+                warnings.append(
+                    f"Restriction for '{usage.property_name}' on '{ext.class_name}' - property not being added in this extension")
+
+            # Add restrictions anyway
+            if usage.range_override is not None:
+                range_list = usage.range_override if isinstance(
+                    usage.range_override, list) else [usage.range_override]
+                cls.restrictions.append(RestrictionNode(
+                    on_property=usage.property_name,
+                    all_values_from=range_list if len(range_list) > 1 else
+                    range_list[0]
+                ))
+
+            if any([usage.min_cardinality, usage.max_cardinality,
+                    usage.exact_cardinality]):
+                cls.restrictions.append(RestrictionNode(
+                    on_property=usage.property_name,
+                    min_cardinality=usage.min_cardinality,
+                    max_cardinality=usage.max_cardinality,
+                    exact_cardinality=usage.exact_cardinality,
+                ))
+
+    if errors:
+        return None, errors, warnings
+
+    return Metamodel(
+        ontologies=ontologies,
+        classes=classes,
+        properties=properties,
+        instances=metamodel.instances
+    ), errors, warnings
+
 # ==========================================================
 # ==================== Patch Validation ====================
 # ==========================================================
+
 
 def validate_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, ontology_namespace_iri: str) -> None:
     """
