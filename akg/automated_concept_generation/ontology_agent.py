@@ -51,7 +51,11 @@ from rich.prompt import Prompt
 from rich.console import Console
 
 from akg.automated_concept_generation.modify_ogm_script import OGMPatchApplier, finalize_version_info, get_owl_version_info, set_owl_version_info, upsert_class_docstring_bump
-from akg.automated_concept_generation.ontology_agent_utils import _path_rel_to_akg4pyscf, build_generation_messages, build_patch_messages, default_agent_dir, find_ogm_ontology, merge_unique_paths, output_generation_review, output_patch_review
+from akg.automated_concept_generation.ontology_agent_utils import \
+    _path_rel_to_akg4pyscf, build_generation_messages, build_patch_messages, \
+    build_refinement_user_turn, clean_history_remove_input_files, \
+    default_agent_dir, find_ogm_ontology, \
+    merge_unique_paths, output_generation_review, output_patch_review
 from akg.automated_concept_generation.ontology_schema import OntologyPatchSchema, OntologySchema
 from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import ontology_schema_to_metamodel
 from akg.automated_concept_generation.system_prompts import ontology_generation_system_prompt, ontology_patch_system_prompt, ontology_generation_refinement_prompt, ontology_patch_refinement_prompt
@@ -68,7 +72,6 @@ import logfire
 
 load_dotenv()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-gpt_model = os.getenv("GPT_MODEL", "gpt-4.1")  # default to gpt-4.1 if not set
 
 logfire_token = os.getenv("LOGFIRE_WRITE_TOKEN")
 if logfire_token:
@@ -113,24 +116,25 @@ class OntologyGenerationState:
 # ==================== Agents & Tools ======================
 # ==========================================================
 
+
 ontology_generation_agent = Agent(
-    model=gpt_model,
+    model="gpt-5",
     output_type=OntologySchema,
     retries=2,
     system_prompt=ontology_generation_system_prompt,
     model_settings={
-        'temperature': 0.0
+        'parallel_tool_calls': True,
     }
 )
 
 ontology_patch_agent = Agent(
-    model=gpt_model,
+    model="gpt-5",
     retries=2,
     deps_type=OntologyGenerationState,
     output_type=OntologyPatchSchema,
     system_prompt=ontology_patch_system_prompt,
     model_settings={
-        'temperature': 0.0
+        'parallel_tool_calls': True,
     }
 )
 
@@ -650,17 +654,18 @@ class AgentRevision(BaseNode[OntologyGenerationState]):
             refinement_prompt = ontology_patch_refinement_prompt
         refinement_prompt += f"FEEDBACK:\n{feedback}"
 
-        # ctx.state.agent_message_history = ctx.state.agent_message_history[:-1]
-        # rich.print(ctx.state.agent_message_history)
+
+        refinement_parts = refinement_prompt
+
 
         if ctx.state.mode == 'generate':
-            result = await ontology_generation_agent.run(refinement_prompt, message_history=ctx.state.agent_message_history)
+            result = await ontology_generation_agent.run(refinement_parts, message_history=ctx.state.agent_message_history)
             ctx.state.proposed_ontology = result.output
             ctx.state.agent_message_history = result.all_messages()
             print("\n====== Schema refinement complete! ======")
             return ReviewOntologySchema()
         else:
-            result = await ontology_patch_agent.run(refinement_prompt, message_history=ctx.state.agent_message_history, deps=ctx.state)
+            result = await ontology_patch_agent.run(refinement_parts, message_history=ctx.state.agent_message_history, deps=ctx.state)
             ctx.state.proposed_ontology_patch = result.output
             ctx.state.agent_message_history = result.all_messages()
             print("\n====== Patch refinement complete! ======")

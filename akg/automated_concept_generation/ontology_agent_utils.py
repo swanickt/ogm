@@ -26,6 +26,7 @@ import importlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import warnings
 from pathlib import Path
@@ -34,7 +35,8 @@ from uuid import uuid4
 
 import pandas as pd
 import libcst as cst
-from pydantic_ai.messages import BinaryContent
+from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, \
+    SystemPromptPart, UserPromptPart
 
 from akg.automated_concept_generation.metamodel_summarizer import metamodel_to_summary
 from akg.automated_concept_generation.modify_ogm_script import OGMPatchApplier, bump_for_preview, get_owl_version_info, set_owl_version_info, upsert_class_docstring_bump
@@ -206,6 +208,8 @@ def find_ogm_ontology(script_path: str | Path, ontology_class_name: str, tmpdir:
 # ==================== User Input File Helpers =============
 # ==========================================================
 
+
+
 _SUPPORTED_FILE_TYPES = {"application/pdf"}
 
 _EXT_TO_MIME = {
@@ -247,7 +251,7 @@ _EXT_TO_FENCE = {
 }
 
 def _inline_text_block(name: str, fence: str, text: str, truncated: bool) -> str:
-    header = f"This is file {name}\n\n"
+    header = f"[INLINE FILE] This is file {name}\n\n"
     if truncated:
         header += " [truncated]"
     body = f"```{fence}\n{text}\n```" if fence else text
@@ -300,6 +304,54 @@ def _read_structured_text(p: Path, suffix: str, max_rows: int = 300, max_cols: i
     # fallback
     return p.read_text(encoding="utf-8", errors="replace")
 
+def _inline_block_for_file(path: Path, max_chars: int = 200_000) -> str:
+    """
+    Build a single inlined file block with an explicit marker so the history
+    cleaner can remove it deterministically later.
+    """
+    suffix = path.suffix.lower()
+    fence = _EXT_TO_FENCE.get(suffix, "")
+    try:
+        text = _read_structured_text(path, suffix)
+    except Exception as e:
+        warnings.warn(f"Could not parse {path.name} as structured text: {e}")
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            text = path.read_bytes().decode("utf-8", errors="replace")
+
+    truncated = False
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n\n[...truncated...]"
+        truncated = True
+        warnings.warn(f"File {path.name} was truncated due to length.")
+
+    header = f"[INLINE FILE] This is file {path.name}"
+    if truncated:
+        header += "  [truncated]"
+    body = f"```{fence}\n{text}\n```" if fence else text
+    return f"{header}\n\n{body}"
+
+def build_mixed_user_parts(input_paths: List[str]) -> List[Union[str, BinaryContent]]:
+    """
+    Return a single-turn list of message parts:
+      • UserPromptPart(prompt_text)
+      • For each non-PDF: "This is inline file <filename>\n\n```...```")
+      • For each PDF: BinaryContent(...)
+    """
+    parts = []
+    for p in sorted(map(Path, input_paths), key=lambda x: x.name.lower()):
+        if not p.exists():
+            raise FileNotFoundError(f"Attachment not found: {p}")
+        suffix = p.suffix.lower()
+        mime = _EXT_TO_MIME.get(suffix)
+        if mime in _SUPPORTED_FILE_TYPES:
+            data = p.read_bytes()
+            parts.append(BinaryContent(data=data, media_type="application/pdf"))
+        else:
+            parts.append(_inline_block_for_file(p))
+    return parts
+
 def create_binary_files(user_message: str, files: List[Union[str, Path]]) -> Tuple[str, Optional[List[BinaryContent]]]:
     """
     Convert a list of file paths to agent message parts:
@@ -318,7 +370,7 @@ def create_binary_files(user_message: str, files: List[Union[str, Path]]) -> Tup
 
         # PDFs → actual binary attachment (OpenAI-accepted)
         if mime in _SUPPORTED_FILE_TYPES:
-            # parts.append(f"This is file {p.name}")
+            # parts.append(f"[INLINE FILE] This is file {p.name}")
             data = p.read_bytes()
             pdfs.append(BinaryContent(data=data, media_type="application/pdf"))
             continue
@@ -341,31 +393,192 @@ def create_binary_files(user_message: str, files: List[Union[str, Path]]) -> Tup
 
         fence = _EXT_TO_FENCE.get(suffix, "")
         text_parts.append(_inline_text_block(p.name, fence, text, truncated))
+
     user_message = user_message + "".join(text_parts)
 
     return user_message, pdfs
+
+
+# ==========================================================
+# ==================== Message History Cleansing ===========
+# ==========================================================
+
+_IMPORTANT_NOTE_PATTERN = re.compile(
+    r"\n+IMPORTANT:\s*The data/information.*?(?:\n{1,3})", flags=re.IGNORECASE | re.DOTALL
+)
+
+def _strip_inline_file_blocks(text: str, filenames: List[str]) -> str:
+    """
+    Remove any inline blocks previously inserted for a known filename:
+
+        This is file NAME
+        [truncated]
+        ```fence
+        ...content...
+        ```
+
+    Also removes the earlier IMPORTANT banner if present.
+    """
+    if not text:
+        return text
+    cleaned = text
+    if "[INLINE FILE] This is file " in cleaned:
+        for name in filenames:
+            cleaned = re.sub(
+                rf"^\[INLINE FILE\]\s+This is file\s+{re.escape(Path(name).name)}\n(?:\s*\[truncated\]\s*)?"
+                r"(?:\n```.*?\n.*?\n```)?\n?",
+                "",
+                cleaned,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+    cleaned = _IMPORTANT_NOTE_PATTERN.sub("\n", cleaned)
+    return cleaned
+
+# def clean_history_remove_input_files(history: List[ModelMessage], input_file_paths: List[str]) -> List[ModelMessage]:
+#     """
+#     Return a copy of the history with:
+#       • all BinaryContent (PDFs) stripped from prior user turns,
+#       • all previously inlined non-PDF file blocks removed,
+#       • a tiny placeholder added to user turns so the narrative remains coherent,
+#       • and a compact system note listing the files that will be re-attached.
+#     """
+#     filenames = [Path(p).name for p in (input_file_paths or [])]
+#     cleaned: List[ModelMessage] = []
+#
+#     for node in history or []:
+#         if isinstance(node, ModelRequest):
+#             new_parts = []
+#             for part in node.parts:
+#                 if isinstance(part, BinaryContent):
+#                     continue
+#                 if isinstance(part, UserPromptPart):
+#                     content = part.content
+#                     if isinstance(content, str):
+#                         text = _strip_inline_file_blocks(content, filenames)
+#                         if filenames:
+#                             text = text.rstrip() + "\n\n[[Attached input files omitted from history: " + ", ".join(filenames) + "]]"
+#                         new_parts.append(UserPromptPart(content=text))
+#                     else:
+#                         safe_items = []
+#                         for item in content or []:
+#                             if isinstance(item, BinaryContent):
+#                                 continue
+#                             elif isinstance(item, str) and item.startswith("\n\nIMPORTANT: The data/information for your produced"):
+#                                 continue
+#                             elif isinstance(item, str) and item.startswith("[INLINE FILE] This is file "):
+#                                 continue
+#                             else:
+#                                 safe_items.append(item)
+#                         if filenames:
+#                             safe_items.append(f"[[Attached input files omitted from history: {', '.join(filenames)}]]")
+#                         new_parts.append(UserPromptPart(content=safe_items))
+#                 else:
+#                     new_parts.append(part)
+#             cleaned.append(ModelRequest(parts=new_parts, kind=node.kind))
+#         else:
+#             cleaned.append(node)
+#
+#     return cleaned
+
+def clean_history_remove_input_files(
+        history: List[ModelMessage],
+        input_file_paths: List[str]
+) -> List[ModelMessage]:
+    """
+    Return a new history with files removed from user messages.
+    Only modifies ModelRequest messages with UserPromptPart.
+    """
+    filenames = [Path(p).name for p in (input_file_paths or [])]
+    cleaned: List[ModelMessage] = []
+
+    for message in history or []:
+        if isinstance(message, ModelRequest):
+            # Only process ModelRequest messages
+            new_parts = []
+            needs_file_note = False
+
+            for part in message.parts:
+                if isinstance(part, UserPromptPart):
+                    content = part.content
+
+                    if isinstance(content, str):
+                        cleaned_text = _strip_inline_file_blocks(content,
+                                                                 filenames)
+                        new_parts.append(UserPromptPart(content=cleaned_text))
+                        needs_file_note = True
+
+                    elif isinstance(content, list):
+                        # Filter out BinaryContent and clean strings
+                        safe_items = []
+                        for item in content:
+                            if not isinstance(item, BinaryContent):
+                                if isinstance(item, str):
+                                    cleaned_item = _strip_inline_file_blocks(
+                                        item, filenames)
+                                    if cleaned_item.strip():
+                                        safe_items.append(cleaned_item)
+                                else:
+                                    safe_items.append(item)
+
+                        # Consolidate into a single string if possible
+                        if all(isinstance(item, str) for item in safe_items):
+                            combined_content = '\n\n'.join(safe_items)
+                            new_parts.append(
+                                UserPromptPart(content=combined_content))
+                        else:
+                            new_parts.append(UserPromptPart(content=safe_items))
+                        needs_file_note = True
+
+                elif not isinstance(part, BinaryContent):
+                    # Keep all non-BinaryContent parts as-is
+                    new_parts.append(part)
+
+            # Add file omission note to the last UserPromptPart if needed
+            if needs_file_note and filenames and new_parts:
+                for i in range(len(new_parts) - 1, -1, -1):
+                    if isinstance(new_parts[i], UserPromptPart):
+                        if isinstance(new_parts[i].content, str):
+                            new_parts[i] = UserPromptPart(
+                                content=new_parts[i].content +
+                                        f"\n\n[[Attached input files omitted from history: {', '.join(filenames)}]]"
+                            )
+                        elif isinstance(new_parts[i].content, list):
+                            new_content = list(new_parts[i].content)
+                            new_content.append(
+                                f"[[Attached input files omitted from history: {', '.join(filenames)}]]")
+                            new_parts[i] = UserPromptPart(content=new_content)
+                        break
+
+            # Recreate ModelRequest with cleaned parts
+            cleaned.append(ModelRequest(parts=new_parts))
+
+        else:
+            # IMPORTANT: Keep all other message types unchanged
+            # This includes ModelResponse, ToolReturn, etc.
+            cleaned.append(message)
+
+    return cleaned
 
 # ==========================================================
 # ==================== Message Construction ================
 # ==========================================================
 
-def build_generation_messages(user_prompt: str, input_file_paths: List[str], ontology_name: Optional[str], ontology_domain: Optional[str]):
+def build_generation_messages(user_prompt: str, input_file_paths: List[str], ontology_name: Optional[str], ontology_domain: Optional[str]) -> List[Union[str, BinaryContent]]:
     """Compose the generation user message and attach files."""
-    user_message = "The requirements for my ontology are as follows:\n\n"
+    preface = "The requirements for my ontology are as follows:\n\n"
     if ontology_name:
-        user_message += f"Ontology name (required): {ontology_name}\n\n"
+        preface += f"Ontology name (required): {ontology_name}\n\n"
     if ontology_domain:
-        user_message += f"My ontology belongs to the domain: {ontology_domain}\n\n"
-    user_message += f"Specifications:\n{user_prompt}"
+        preface += f"My ontology belongs to the domain: {ontology_domain}\n\n"
+    preface += f"Specifications:\n{user_prompt}"
+    messages = [preface]
+    if input_file_paths:
+       messages.append("\n\nIMPORTANT: The data/information for your produced ontology should come from the following files!\n\n")
+       messages.extend(build_mixed_user_parts(input_file_paths))
+    return messages
 
-    user_message, binary_files = create_binary_files(user_message, input_file_paths)
-    if binary_files:
-        user_message += "\n\nIMPORTANT: The data/information for your produced ontology should come from the following files!\n\n"
 
-    return [user_message] + binary_files
-
-
-def build_patch_messages(user_prompt: str, input_file_paths: List[str], ontology_name: Optional[str], metamodel: Metamodel):
+def build_patch_messages(user_prompt: str, input_file_paths: List[str], ontology_name: Optional[str], metamodel: Metamodel) -> List[Union[str, BinaryContent]]:
     """Compose the patch user message with a TBox summary and attach files."""
     max_summary_chars = 120000
     summary_obj = metamodel_to_summary(metamodel).model_dump()
@@ -376,19 +589,29 @@ def build_patch_messages(user_prompt: str, input_file_paths: List[str], ontology
         summary_text = summary_text[:max_summary_chars] + "\n\n[...summary truncated...]"
         truncated = True
 
-    user_message = f"You are to propose a patch for the existing ontology: {ontology_name}."
-    user_message += "\nHere is a summary of the current ontology (TBox) schema:\n"
-    user_message += "\n```json\n" + summary_text + "\n```"
+    preface = f"You are to propose a patch for the existing ontology: {ontology_name}."
+    preface += "\nHere is a summary of the current ontology (TBox) schema:\n"
+    preface += "\n```json\n" + summary_text + "\n```"
     if truncated:
-        user_message += "\nNOTE: Summary was truncated for brevity; rely on attached evidence and tools; be precise.\n"
+        preface += "\nNOTE: Summary was truncated for brevity; rely on attached evidence and tools; be precise.\n"
 
-    user_message += f"Patch Specifications:\n{user_prompt}\n"
+    preface += f"User request for changes:\n{user_prompt}\n"
+    messages = [preface]
+    if input_file_paths:
+       messages.append("\n\nIMPORTANT: The data/information for your produced patch should come from the following files!\n\n")
+       messages.extend(build_mixed_user_parts(input_file_paths))
+    return messages
 
-    user_message, binary_files = create_binary_files(user_message, input_file_paths)
-    if binary_files:
-        user_message += "\n\nIMPORTANT: The data/information for your produced patch should come from the following files!\n\n"
-
-    return [user_message] + binary_files
+def build_refinement_user_turn(refinement_text: str, input_file_paths: List[str]) -> List[Union[str, BinaryContent]]:
+    """
+    Build the next user turn: we re-inline non-PDFs and re-attach PDFs
+    as separate parts (same policy as initial turn).
+    """
+    messages = [refinement_text]
+    if input_file_paths:
+        messages.append("Input files available again this run:")
+        messages.extend(build_mixed_user_parts(input_file_paths))
+    return messages
 
 # ==========================================================
 # ==================== Review File Generation ==============
@@ -846,3 +1069,8 @@ def pretty_print_ontology_patch_schema(schema: OntologyPatchSchema, ontology_nam
     lines = _format_ontology_patch_schema_for_print(schema, ontology_name)
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
+
+import pydantic_ai, pydantic_ai.models.openai as openai_mod
+import pydantic_ai.models.openai as openai_mod
+print(openai_mod.__file__)              # should be the same path as above
+print(getattr(openai_mod, "__PATCH_MARKER__", "no marker"))  # expect "ts-verify-2025-08-22. If not, using unmodified PydanticAI source code"
