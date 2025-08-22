@@ -22,8 +22,6 @@
 #   WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 # =====================================================================================================================================================================
 
-from testcontainers.core.container import DockerContainer
-
 from typing import get_type_hints
 from pathlib import Path
 from rdflib import Literal
@@ -35,7 +33,6 @@ import pytest
 import os
 import time
 
-from flask import Flask
 import shutil
 
 from akg.query import RdflibClient, SparqlClient
