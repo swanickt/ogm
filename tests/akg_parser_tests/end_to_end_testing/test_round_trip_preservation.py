@@ -10,24 +10,26 @@ Steps:
 4) Load both graphs from the .ttl files, and normalize them (remove dc:date, sort owl:unionOf lists)
 5) Assert they are isomorphic (and if not, emit a graph_diff)
 """
+
 import importlib.util
 import inspect
 import sys
+from pathlib import Path
 from typing import Tuple
 from uuid import uuid4
-from pathlib import Path
 
 import pytest
-from rdflib import Graph, BNode
-from rdflib.namespace import DC, RDF, OWL
+from rdflib import BNode, Graph
 from rdflib.collection import Collection
-from rdflib.compare import isomorphic, graph_diff
+from rdflib.compare import graph_diff, isomorphic
+from rdflib.namespace import DC, OWL, RDF
 
 from akg.ogm import BaseOntology
 from akg.parser.load_ontology import load_ontology_graph
 from akg.parser.ontology_to_ogm import convert_ontology_to_ogm
 
 THIS_DIR = Path(__file__).parent.resolve()
+
 
 # -----------------------------------------------------------------------------
 # Graph normalizer
@@ -48,9 +50,10 @@ def normalize_graph(g: Graph) -> None:
         members = list(Collection(g, old_head))
 
         # (b) delete the old list structure (all rdf:first / rdf:rest triples)
-        bnodes = { old_head }
+        bnodes = {old_head}
         bnodes |= {
-            o for o in g.transitive_objects(old_head, predicate=RDF.rest)
+            o
+            for o in g.transitive_objects(old_head, predicate=RDF.rest)
             if isinstance(o, BNode)
         }
         for b in bnodes:
@@ -67,6 +70,7 @@ def normalize_graph(g: Graph) -> None:
         # (e) re-attach it
         g.add((subj, OWL.unionOf, new_head))
 
+
 def import_module_isolated(path: Path):
     """
     Dynamically import a .py file under a fresh module name.
@@ -79,6 +83,7 @@ def import_module_isolated(path: Path):
     spec.loader.exec_module(module)
     return module
 
+
 def infer_ontology_cls_name(py_path: Path) -> str:
     """
     Load py_path under a throw-away module name, and return the one
@@ -86,11 +91,18 @@ def infer_ontology_cls_name(py_path: Path) -> str:
     """
     mod = import_module_isolated(py_path)
     for name, obj in vars(mod).items():
-        if inspect.isclass(obj) and issubclass(obj, BaseOntology) and obj is not BaseOntology:
+        if (
+            inspect.isclass(obj)
+            and issubclass(obj, BaseOntology)
+            and obj is not BaseOntology
+        ):
             return name
     raise RuntimeError(f"No BaseOntology subclass found in {py_path!r}")
 
-def call_export_to_owl_file(script_path: Path, ontology_cls_name: str, tmp_path: Path, fmt: str = "ttl") -> Tuple[Path, Graph]:
+
+def call_export_to_owl_file(
+    script_path: Path, ontology_cls_name: str, tmp_path: Path, fmt: str = "ttl"
+) -> Tuple[Path, Graph]:
     """
     Import script_path as a fresh module, find its ontology class, and export to .ttl under tmp_path.
     Also return the in-memory RDFLib graph object produced by this ontology when calling the export_to_graph() method.
@@ -108,9 +120,14 @@ def call_export_to_owl_file(script_path: Path, ontology_cls_name: str, tmp_path:
     graph = OntologyCls.export_to_graph()
     return out, graph
 
-def roundtrip_owl_isomorphism_check(original_py: Path, ontology_cls_name: str, tmp_path: Path, fmt: str = "ttl"):
+
+def roundtrip_owl_isomorphism_check(
+    original_py: Path, ontology_cls_name: str, tmp_path: Path, fmt: str = "ttl"
+):
     # 1) Original → TTL #1
-    first_ttl, first_graph = call_export_to_owl_file(original_py, ontology_cls_name, tmp_path, fmt)
+    first_ttl, first_graph = call_export_to_owl_file(
+        original_py, ontology_cls_name, tmp_path, fmt
+    )
 
     # 2) TTL #1 → regenerated Python
     convert_ontology_to_ogm(
@@ -118,14 +135,16 @@ def roundtrip_owl_isomorphism_check(original_py: Path, ontology_cls_name: str, t
         rdf_format=None,
         output_file=None,  # will default to .py alongside first_ttl script name
         property_style="explicit",
-        print_process=False
+        print_process=False,
     )
     regenerated_py = first_ttl.with_suffix(".py")
     assert regenerated_py.exists(), f"dump_to_py did not create {regenerated_py}"
 
     regenerated_ontology_name = infer_ontology_cls_name(regenerated_py)
     # 3) regenerated Python → TTL #2
-    second_ttl, second_graph = call_export_to_owl_file(regenerated_py, regenerated_ontology_name, tmp_path, fmt)
+    second_ttl, second_graph = call_export_to_owl_file(
+        regenerated_py, regenerated_ontology_name, tmp_path, fmt
+    )
 
     # 4) Load both graphs and compare
     g1 = load_ontology_graph(str(first_ttl))
@@ -145,14 +164,24 @@ def roundtrip_owl_isomorphism_check(original_py: Path, ontology_cls_name: str, t
             msg.append("Triples only in second export:\n" + only2.serialize(format=fmt))
         pytest.fail("\n\n".join(msg))
 
-@pytest.mark.parametrize("script_py,cls_name", [
-    (THIS_DIR / "ogm_scripts_for_testing/ontopyscf.py", "PyscfOntology"),
-    (THIS_DIR / "ogm_scripts_for_testing/ontoresearchgroup.py", "ontoresearchgroup"),
-    (THIS_DIR / "ogm_scripts_for_testing/ontofruit.py", "ontofruit"),
-    (THIS_DIR / "ogm_scripts_for_testing/datatypes_ontology.py", "test"),
-    (THIS_DIR / "ogm_scripts_for_testing/sample-tbox-template-input-6.py", "TestTBox_owl"),
-    # add more modules+classes here
-])
+
+@pytest.mark.parametrize(
+    "script_py,cls_name",
+    [
+        (THIS_DIR / "ogm_scripts_for_testing/ontopyscf.py", "PyscfOntology"),
+        (
+            THIS_DIR / "ogm_scripts_for_testing/ontoresearchgroup.py",
+            "ontoresearchgroup",
+        ),
+        (THIS_DIR / "ogm_scripts_for_testing/ontofruit.py", "ontofruit"),
+        (THIS_DIR / "ogm_scripts_for_testing/datatypes_ontology.py", "test"),
+        (
+            THIS_DIR / "ogm_scripts_for_testing/sample-tbox-template-input-6.py",
+            "TestTBox_owl",
+        ),
+        # add more modules+classes here
+    ],
+)
 def test_round_trip_preservation(tmp_path: Path, script_py, cls_name):
     BaseOntology.set_dev_mode()
     roundtrip_owl_isomorphism_check(script_py, cls_name, tmp_path)

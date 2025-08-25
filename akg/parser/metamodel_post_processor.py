@@ -49,17 +49,29 @@ Functions are grouped by utility:
 from collections import defaultdict, deque
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from akg.parser.metamodels import ClassInfo, DatatypeRestriction, Metamodel, OntologyInfo, PropertyInfo, RestrictionNode
+from akg.parser.metamodels import (
+    ClassInfo,
+    DatatypeRestriction,
+    Metamodel,
+    OntologyInfo,
+    PropertyInfo,
+    RestrictionNode,
+)
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Post Processing: Inheritance and Reference Order Resolution =================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
+
 class CircularReferenceError(Exception):
     """Raised when an unsupported circular dependency is found during code generation."""
+
     pass
 
-def find_strongly_connected_components(dependencies: Dict[str, Set[str]]) -> List[Set[str]]:
+
+def find_strongly_connected_components(
+    dependencies: Dict[str, Set[str]]
+) -> List[Set[str]]:
     """
     Find strongly connected components (cycles) in a dependency graph using Tarjan's algorithm.
 
@@ -101,8 +113,8 @@ def find_strongly_connected_components(dependencies: Dict[str, Set[str]]) -> Lis
                     break
             # Keep cycles with multiple nodes OR self-loops
             if len(component) > 1 or any(
-                    node in dependencies.get(node, set()) for node in
-                    component):
+                node in dependencies.get(node, set()) for node in component
+            ):
                 cycles.append(component)
 
     # Visit all nodes (both keys and all dependencies) to catch all cycles
@@ -119,7 +131,10 @@ def find_strongly_connected_components(dependencies: Dict[str, Set[str]]) -> Lis
 
     return cycles
 
-def find_cycle_path(start_node: str, dependencies: Dict[str, Set[str]], cycle_nodes: Set[str]) -> List[str]:
+
+def find_cycle_path(
+    start_node: str, dependencies: Dict[str, Set[str]], cycle_nodes: Set[str]
+) -> List[str]:
     """
     Find an actual cycle path starting from start_node within the given cycle_nodes.
     Uses backtracking DFS to guarantee finding a cycle if one exists.
@@ -132,8 +147,8 @@ def find_cycle_path(start_node: str, dependencies: Dict[str, Set[str]], cycle_no
     Returns:
         A list representing the cycle path (e.g., [A, B, C, A]), or empty list if no path found.
     """
-    def _dfs(current: str, path: List[str], visited: Set[str]) -> Optional[
-        List[str]]:
+
+    def _dfs(current: str, path: List[str], visited: Set[str]) -> Optional[List[str]]:
         """Depth-first search with backtracking to find cycle."""
         # Check all neighbors
         for neighbor in dependencies.get(current, set()):
@@ -162,6 +177,7 @@ def find_cycle_path(start_node: str, dependencies: Dict[str, Set[str]], cycle_no
     # Start DFS from the start_node
     result = _dfs(start_node, [start_node], {start_node})
     return result if result else []
+
 
 def topological_sort_by_dependency(dependencies: Dict[str, Set[str]]) -> List[str]:
     """
@@ -194,9 +210,11 @@ def topological_sort_by_dependency(dependencies: Dict[str, Set[str]]) -> List[st
                 cycle_descriptions.append(" -> ".join(cycle_path))
             else:
                 # Fallback: just show the nodes involved
-                cycle_descriptions.append(f"Nodes involved: {{{', '.join(sorted(cycle))}}}")
+                cycle_descriptions.append(
+                    f"Nodes involved: {{{', '.join(sorted(cycle))}}}"
+                )
 
-        error_msg = (f"Unsupported circular references detected (found {len(cycles)} cycle(s)):\n")
+        error_msg = f"Unsupported circular references detected (found {len(cycles)} cycle(s)):\n"
         for i, desc in enumerate(cycle_descriptions, 1):
             error_msg += f"    Cycle {i}: {desc}\n"
         error_msg += (
@@ -234,19 +252,27 @@ def topological_sort_by_dependency(dependencies: Dict[str, Set[str]]) -> List[st
 
     return ordered
 
-def topological_sort_classes_and_properties(metamodel: Metamodel, ontology: OntologyInfo) -> Tuple[List[str], List[str]]:
+
+def topological_sort_classes_and_properties(
+    metamodel: Metamodel, ontology: OntologyInfo
+) -> Tuple[List[str], List[str]]:
     """
     Return two lists of strings
         - first: all the class names in inheritance dependency order (parents before subclasses)
         - second: all the property names in inheritance dependency order (super-properties before sub-properties)
     """
     # 1) Grab only the ClassInfo objects in this ontology
-    onto_classes: List[ClassInfo] = [ci for ci in metamodel.classes.values() if ci.is_defined_by == ontology.namespace_iri]
+    onto_classes: List[ClassInfo] = [
+        ci
+        for ci in metamodel.classes.values()
+        if ci.is_defined_by == ontology.namespace_iri
+    ]
 
     # 2) Build dependency map: class name -> set of its parent names
     class_deps: Dict[str, Set[str]] = {
         cls.name: {
-            parent for parent in cls.superclasses
+            parent
+            for parent in cls.superclasses
             if parent in metamodel.classes  # Validate parent exists
         }
         for cls in onto_classes
@@ -260,12 +286,17 @@ def topological_sort_classes_and_properties(metamodel: Metamodel, ontology: Onto
         raise CircularReferenceError(f"In ontology {ontology.namespace}: {e}")
 
     # 1) Grab only the PropertyInfo objects in this ontology
-    onto_properties: List[PropertyInfo] = [pi for pi in metamodel.properties.values() if pi.is_defined_by == ontology.namespace_iri]
+    onto_properties: List[PropertyInfo] = [
+        pi
+        for pi in metamodel.properties.values()
+        if pi.is_defined_by == ontology.namespace_iri
+    ]
 
     # 2) Build dependency map: class name -> set of its parent names
     property_deps: Dict[str, Set[str]] = {
         prop.name: {
-            parent for parent in prop.sub_property_of
+            parent
+            for parent in prop.sub_property_of
             if parent in metamodel.properties  # Validate parent exists
         }
         for prop in onto_properties
@@ -280,7 +311,10 @@ def topological_sort_classes_and_properties(metamodel: Metamodel, ontology: Onto
 
     return sorted_classes, sorted_properties
 
-def analyze_class_instance_references(metamodel: Metamodel) -> Dict[str, Set[str]]:
+
+def analyze_class_instance_references(
+    metamodel: Metamodel,
+) -> Dict[str, Set[str]]:
     """
     Analyze which classes reference which instances in their definitions.
     Returns mapping of class_name -> set of instance names referenced.
@@ -293,7 +327,10 @@ def analyze_class_instance_references(metamodel: Metamodel) -> Dict[str, Set[str
         # Check owl:hasValue restrictions
         for restriction in class_info.restrictions:
             if restriction.has_value:
-                if restriction.has_value in metamodel.instances or restriction.has_value in metamodel.classes:
+                if (
+                    restriction.has_value in metamodel.instances
+                    or restriction.has_value in metamodel.classes
+                ):
                     referenced_instances.add(restriction.has_value)
 
         # TODO: Update this if the OGM begins supporting enumerations
@@ -308,7 +345,10 @@ def analyze_class_instance_references(metamodel: Metamodel) -> Dict[str, Set[str
 
     return class_instance_refs
 
-def topological_sort_classes_and_instances_combined(metamodel: Metamodel) -> List[str]:
+
+def topological_sort_classes_and_instances_combined(
+    metamodel: Metamodel,
+) -> List[str]:
     """
     Build a single dependency graph over both classes and instances.
 
@@ -326,10 +366,7 @@ def topological_sort_classes_and_instances_combined(metamodel: Metamodel) -> Lis
 
     # 1) Classes → super-classes + instance references + optionally classes referenced in property annotations (to avoid forwardref)
     for cls in metamodel.classes.values():
-        deps = {
-            parent for parent in cls.superclasses
-            if parent in metamodel.classes
-        }
+        deps = {parent for parent in cls.superclasses if parent in metamodel.classes}
 
         # Add dependencies on instances referenced by this class
         deps.update(class_instance_refs.get(cls.name, set()))
@@ -346,12 +383,11 @@ def topological_sort_classes_and_instances_combined(metamodel: Metamodel) -> Lis
 
         combined_deps[cls.name] = deps
 
-
     # 2) Instances → their type class + reference to other instances or classes
     inst_deps = build_instance_dependencies(metamodel)
     for inst_name, deps in inst_deps.items():
         inst_info = metamodel.instances[inst_name]
-        deps = set(deps) # copy
+        deps = set(deps)  # copy
         if inst_info.types:
             primary_type = inst_info.types[0]
             if primary_type in metamodel.classes:
@@ -359,6 +395,7 @@ def topological_sort_classes_and_instances_combined(metamodel: Metamodel) -> Lis
         combined_deps[inst_name] = deps
 
     return topological_sort_by_dependency(combined_deps)
+
 
 def build_instance_dependencies(metamodel: Metamodel) -> Dict[str, Set[str]]:
     """
@@ -379,18 +416,24 @@ def build_instance_dependencies(metamodel: Metamodel) -> Dict[str, Set[str]]:
             if prop_info and (prop_info.is_object_property or prop_info.is_transitive):
                 # These values might be references to other instances
                 for value in values:
-                    if isinstance(value, str) and (value in metamodel.instances or value in metamodel.classes):
+                    if isinstance(value, str) and (
+                        value in metamodel.instances or value in metamodel.classes
+                    ):
                         deps.add(value)
 
         dependencies[inst_name] = deps
 
     return dependencies
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Post Processing: Class Cleaning and Hierarchy Analysis ======================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
-def get_all_class_ancestors(metamodel: Metamodel, cls_name: str, _seen: Set[str] | None = None) -> List[str]:
+
+def get_all_class_ancestors(
+    metamodel: Metamodel, cls_name: str, _seen: Set[str] | None = None
+) -> List[str]:
     """
     Get all ancestor classes names (including cls_name itself).
     """
@@ -407,7 +450,10 @@ def get_all_class_ancestors(metamodel: Metamodel, cls_name: str, _seen: Set[str]
 
     return result
 
-def get_class_depth(metamodel: Metamodel, class_name: str, _visited: Optional[Set[str]] = None) -> int:
+
+def get_class_depth(
+    metamodel: Metamodel, class_name: str, _visited: Optional[Set[str]] = None
+) -> int:
     """
     Calculate the inheritance depth of a class (distance from root).
     """
@@ -431,6 +477,7 @@ def get_class_depth(metamodel: Metamodel, class_name: str, _visited: Optional[Se
         max_parent_depth = max(max_parent_depth, parent_depth)
 
     return 1 + max_parent_depth
+
 
 def restrictions_are_equivalent(r1: RestrictionNode, r2: RestrictionNode) -> bool:
     """
@@ -463,12 +510,17 @@ def restrictions_are_equivalent(r1: RestrictionNode, r2: RestrictionNode) -> boo
         return False
 
     # Check datatype restrictions
-    if not datatype_restrictions_are_equivalent(r1.datatype_restriction, r2.datatype_restriction):
+    if not datatype_restrictions_are_equivalent(
+        r1.datatype_restriction, r2.datatype_restriction
+    ):
         return False
 
     return True
 
-def datatype_restrictions_are_equivalent(dr1: DatatypeRestriction, dr2: DatatypeRestriction) -> bool:
+
+def datatype_restrictions_are_equivalent(
+    dr1: DatatypeRestriction, dr2: DatatypeRestriction
+) -> bool:
     """
     Check if two datatype restrictions are equivalent.
     """
@@ -491,7 +543,9 @@ def datatype_restrictions_are_equivalent(dr1: DatatypeRestriction, dr2: Datatype
     return enum1 == enum2
 
 
-def build_class_restriction_maps(metamodel: Metamodel,class_name: str) -> Tuple[Dict[str, List[RestrictionNode]], Dict[str, List[RestrictionNode]]]:
+def build_class_restriction_maps(
+    metamodel: Metamodel, class_name: str
+) -> Tuple[Dict[str, List[RestrictionNode]], Dict[str, List[RestrictionNode]]]:
     """
     Build restriction maps for a class and its ancestors.
 
@@ -521,19 +575,31 @@ def build_class_restriction_maps(metamodel: Metamodel,class_name: str) -> Tuple[
 
     return dict(own_restrictions), dict(inherited_restrictions)
 
-def restriction_is_redundant(restriction: RestrictionNode, inherited: List[RestrictionNode]) -> Tuple[bool, bool]:
+
+def restriction_is_redundant(
+    restriction: RestrictionNode, inherited: List[RestrictionNode]
+) -> Tuple[bool, bool]:
     """
     Check if a restriction is redundant given inherited restrictions.
 
     Returns:
         Tuple[bool, bool]: (is_redundant, should_document_in_metadata)
     """
-    if restriction.some_values_from: # Currently not supported by OGM
-        return True, True # Redundant for code generation, but should be documented
+    if restriction.some_values_from:  # Currently not supported by OGM
+        return (
+            True,
+            True,
+        )  # Redundant for code generation, but should be documented
     # # all_values_from is set to redundant for om use case
     # if restriction.all_values_from:
     #     return True, True
-    return any(restrictions_are_equivalent(restriction, inherited_r) for inherited_r in inherited), False
+    return (
+        any(
+            restrictions_are_equivalent(restriction, inherited_r)
+            for inherited_r in inherited
+        ),
+        False,
+    )
 
 
 def collect_inherited_properties(metamodel: Metamodel, class_name: str) -> Set[str]:
@@ -551,6 +617,7 @@ def collect_inherited_properties(metamodel: Metamodel, class_name: str) -> Set[s
 
     return inherited
 
+
 def clean_class_properties_and_restrictions(metamodel: Metamodel) -> None:
     """
     Remove redundant properties and restrictions from all classes.
@@ -564,7 +631,9 @@ def clean_class_properties_and_restrictions(metamodel: Metamodel) -> None:
         #     continue # No cleanup needed for root classes
 
         inherited_properties = collect_inherited_properties(metamodel, class_name)
-        own_restrictions, inherited_restrictions = build_class_restriction_maps(metamodel, class_name)
+        own_restrictions, inherited_restrictions = build_class_restriction_maps(
+            metamodel, class_name
+        )
 
         # Properties to keep
         properties_to_keep = []
@@ -575,8 +644,13 @@ def clean_class_properties_and_restrictions(metamodel: Metamodel) -> None:
         # Helper function to add restriction if not duplicate
         def _add_restriction_for_metadata(prop_name: str, restriction: RestrictionNode):
             # Check if equivalent restriction already exists
-            for existing_prop, existing_restriction in restrictions_for_metadata:
-                if prop_name == existing_prop and restrictions_are_equivalent(restriction, existing_restriction):
+            for (
+                existing_prop,
+                existing_restriction,
+            ) in restrictions_for_metadata:
+                if prop_name == existing_prop and restrictions_are_equivalent(
+                    restriction, existing_restriction
+                ):
                     return  # Skip duplicate
             restrictions_for_metadata.append((prop_name, restriction))
 
@@ -588,7 +662,9 @@ def clean_class_properties_and_restrictions(metamodel: Metamodel) -> None:
             # Check if property has any new restrictions
             has_new_restrictions = False
             for r in own_prop_restrictions:
-                is_redundant, should_document = restriction_is_redundant(r, inherited_prop_restrictions)
+                is_redundant, should_document = restriction_is_redundant(
+                    r, inherited_prop_restrictions
+                )
                 if should_document:
                     _add_restriction_for_metadata(prop_name, r)
                 if not is_redundant:
@@ -602,7 +678,9 @@ def clean_class_properties_and_restrictions(metamodel: Metamodel) -> None:
         cleaned_restrictions = []
         for restriction in class_info.restrictions:
             inherited_for_prop = inherited_restrictions.get(restriction.on_property, [])
-            is_redundant, should_document = restriction_is_redundant(restriction, inherited_for_prop)
+            is_redundant, should_document = restriction_is_redundant(
+                restriction, inherited_for_prop
+            )
 
             if should_document:
                 _add_restriction_for_metadata(restriction.on_property, restriction)
@@ -622,16 +700,22 @@ def clean_class_properties_and_restrictions(metamodel: Metamodel) -> None:
                     unsupported_restrictions[prop_name] = []
 
                 # Format the restriction for documentation
-                restriction_desc = _format_restriction_for_metadata(restriction, metamodel)
+                restriction_desc = _format_restriction_for_metadata(
+                    restriction, metamodel
+                )
                 unsupported_restrictions[prop_name].append(restriction_desc)
 
-            class_info.owl_metadata["unsupported_restrictions"] = unsupported_restrictions
+            class_info.owl_metadata[
+                "unsupported_restrictions"
+            ] = unsupported_restrictions
 
         class_info.properties = properties_to_keep
         class_info.restrictions = cleaned_restrictions
 
 
-def _format_restriction_for_metadata(restriction: RestrictionNode, metamodel: Metamodel) -> Dict[str, Any]:
+def _format_restriction_for_metadata(
+    restriction: RestrictionNode, metamodel: Metamodel
+) -> Dict[str, Any]:
     """
     Format a restriction for inclusion in owl_metadata documentation.
     """
@@ -663,9 +747,11 @@ def _format_restriction_for_metadata(restriction: RestrictionNode, metamodel: Me
 
     return metadata
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Post Processing: Clean Instances ============================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def clean_instance_types(metamodel: Metamodel) -> None:
     """
@@ -711,6 +797,7 @@ def clean_instance_types(metamodel: Metamodel) -> None:
     for inst_name in instances_to_remove:
         del metamodel.instances[inst_name]
 
+
 def collect_class_properties(metamodel: Metamodel, class_name: str) -> Set[str]:
     """
     Collect all properties available to a class (own + inherited).
@@ -724,6 +811,7 @@ def collect_class_properties(metamodel: Metamodel, class_name: str) -> Set[str]:
             properties.update(ancestor.properties)
 
     return properties
+
 
 def clean_instance_properties(metamodel: Metamodel) -> None:
     """
@@ -746,10 +834,11 @@ def clean_instance_properties(metamodel: Metamodel) -> None:
         valid_properties = {}
         for prop_name, values in inst.property_values.items():
             # Check if property exists and is allowed for this type
-            if (prop_name in metamodel.properties and prop_name in allowed_properties):
+            if prop_name in metamodel.properties and prop_name in allowed_properties:
                 valid_properties[prop_name] = values
 
         inst.property_values = valid_properties
+
 
 def infer_class_properties_from_instance_usage(metamodel):
     """
@@ -775,9 +864,11 @@ def infer_class_properties_from_instance_usage(metamodel):
                     cls_info.properties.append(prop)
                     effective_props[cls_name].add(prop)  # keep cache in sync
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Post Processing: Clean Ontologies ===========================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def remove_unreferenced_ontologies(metamodel: Metamodel) -> None:
     """
@@ -794,19 +885,28 @@ def remove_unreferenced_ontologies(metamodel: Metamodel) -> None:
         referenced_ontologies.add(prop_info.is_defined_by)
 
     # Remove unreferenced ontologies
-    ontologies_to_remove = [ont_iri for ont_iri in metamodel.ontologies if ont_iri not in referenced_ontologies]
+    ontologies_to_remove = [
+        ont_iri
+        for ont_iri in metamodel.ontologies
+        if ont_iri not in referenced_ontologies
+    ]
 
     for ont_iri in ontologies_to_remove:
         del metamodel.ontologies[ont_iri]
+
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Post Processing: Main Entry =================================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
-def post_process_metamodel(metamodel: Metamodel) -> Tuple[Dict[str, Tuple[List[str], List[str]]], List[str]]:
+
+def post_process_metamodel(
+    metamodel: Metamodel,
+) -> Tuple[Dict[str, Tuple[List[str], List[str]]], List[str]]:
     """
     Cleans and post-processes the metamodel for OGM code generation.
     """
+
     def _cleaning_pipeline(meta: Metamodel):
         clean_class_properties_and_restrictions(meta)
         clean_instance_types(meta)
@@ -820,9 +920,19 @@ def post_process_metamodel(metamodel: Metamodel) -> Tuple[Dict[str, Tuple[List[s
     # 2) Sort classes, properties, and instances for code generation
     sorted_classes_and_props_by_ontology = {}
     for ontology_iri, ontology_info in metamodel.ontologies.items():
-        sorted_classes, sorted_properties = topological_sort_classes_and_properties(metamodel, ontology_info)
-        sorted_classes_and_props_by_ontology[ontology_iri] = (sorted_classes, sorted_properties)
+        sorted_classes, sorted_properties = topological_sort_classes_and_properties(
+            metamodel, ontology_info
+        )
+        sorted_classes_and_props_by_ontology[ontology_iri] = (
+            sorted_classes,
+            sorted_properties,
+        )
 
-    all_instances_and_classes_sorted = topological_sort_classes_and_instances_combined(metamodel)
+    all_instances_and_classes_sorted = topological_sort_classes_and_instances_combined(
+        metamodel
+    )
 
-    return sorted_classes_and_props_by_ontology, all_instances_and_classes_sorted
+    return (
+        sorted_classes_and_props_by_ontology,
+        all_instances_and_classes_sorted,
+    )

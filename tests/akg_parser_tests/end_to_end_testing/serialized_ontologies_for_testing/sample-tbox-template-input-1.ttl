@@ -21,4 +21,3 @@ dc:date a owl:AnnotationProperty .
     owl:versionInfo "1" .
 
 :Phase a owl:Class .
-

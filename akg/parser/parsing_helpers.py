@@ -115,18 +115,39 @@ Function Groups and Their Purposes:
 import base64
 import builtins
 import keyword
-import unicodedata
 import re
+import unicodedata
 import warnings
-
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date, datetime, time
 from decimal import Decimal
-from datetime import date, time, datetime
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from urllib.parse import urlparse
-from rdflib import Graph, IdentifiedNode, URIRef, BNode, Literal, Namespace, RDF, RDFS, OWL, XSD
-from typing import Optional, Any, List, Set, Tuple, Union, Dict
-from akg.parser.metamodels import Metamodel, OntologyInfo, ClassInfo, RestrictionNode, TypeInfo, InstanceInfo, PropertyInfo
+
+from rdflib import (
+    OWL,
+    RDF,
+    RDFS,
+    XSD,
+    BNode,
+    Graph,
+    IdentifiedNode,
+    Literal,
+    Namespace,
+    URIRef,
+)
+
+from akg.parser.metamodels import (
+    ClassInfo,
+    InstanceInfo,
+    Metamodel,
+    OntologyInfo,
+    PropertyInfo,
+    RestrictionNode,
+    TypeInfo,
+)
+
 
 @dataclass
 class ExtractionContext:
@@ -135,9 +156,11 @@ class ExtractionContext:
     iri2name_inst: Dict[str, str] = field(default_factory=dict)
     used_names: Set[str] = field(default_factory=set)
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Literal Extraction and Normalization ======================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def normalize_literal(lit: Optional[Literal]) -> Any:
     """
@@ -185,12 +208,12 @@ def normalize_literal(lit: Optional[Literal]) -> Any:
             # Special numeric types
             if py_type in (int, float, Decimal):
                 # Check for special XML Schema values
-                if lit_str in ('INF', '+INF'):
-                    return float('inf') if py_type is float else lit_str
-                elif lit_str == '-INF':
-                    return float('-inf') if py_type is float else lit_str
-                elif lit_str == 'NaN':
-                    return float('nan') if py_type is float else lit_str
+                if lit_str in ("INF", "+INF"):
+                    return float("inf") if py_type is float else lit_str
+                elif lit_str == "-INF":
+                    return float("-inf") if py_type is float else lit_str
+                elif lit_str == "NaN":
+                    return float("nan") if py_type is float else lit_str
                 else:
                     return py_type(lit_str)
 
@@ -204,7 +227,10 @@ def normalize_literal(lit: Optional[Literal]) -> Any:
     # unknown datatype -> fallback to raw string
     return lit_str
 
-def prioritize_literals_by_language(literals: List[Literal]) -> List[List[Literal]]:
+
+def prioritize_literals_by_language(
+    literals: List[Literal],
+) -> List[List[Literal]]:
     """
     Partition literals into lists by priority: [exact English, English variant, no-language, other].
     """
@@ -228,6 +254,7 @@ def prioritize_literals_by_language(literals: List[Literal]) -> List[List[Litera
                 other.append(lit)
     return [english, english_variant, no_lang, other]
 
+
 def get_english_from_list(literals: List[Literal]) -> Optional[str]:
     """
     Return the "best" English (or fallback) string from a list of literals.
@@ -244,20 +271,29 @@ def get_english_from_list(literals: List[Literal]) -> Optional[str]:
             return str(group[0])
     return None
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: RDF List/Collection Utilities =============================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def is_rdf_list(node: IdentifiedNode, graph: Graph) -> bool:
     """
     Determine whether the given node is the head of an RDF collection (rdf:List).
     Returns True if the node is the start of an RDF list or is rdf:nil, else False.
     """
-    if (node, RDF.first, None) in graph or (node, RDF.type, RDF.List) in graph or node == RDF.nil:
+    if (
+        (node, RDF.first, None) in graph
+        or (node, RDF.type, RDF.List) in graph
+        or node == RDF.nil
+    ):
         return True
     return False
 
-def parse_rdf_list(node: IdentifiedNode, graph: Graph, _max_len: int = 10000) -> List[Union[IdentifiedNode, Literal]]:
+
+def parse_rdf_list(
+    node: IdentifiedNode, graph: Graph, _max_len: int = 10000
+) -> List[Union[IdentifiedNode, Literal]]:
     """
     Parse an RDF list (rdf:List) into a standard Python list of elements.
 
@@ -272,7 +308,7 @@ def parse_rdf_list(node: IdentifiedNode, graph: Graph, _max_len: int = 10000) ->
 
     for _ in range(_max_len):
         if current == RDF.nil:
-            return items # End of list reached
+            return items  # End of list reached
 
         if current in seen:
             raise ValueError(f"Cycle detected in RDF list at node: {current}")
@@ -289,15 +325,24 @@ def parse_rdf_list(node: IdentifiedNode, graph: Graph, _max_len: int = 10000) ->
         if rest is None:
             break
         current = rest
-    else: # if the for loop completes all _max_len iterations without breaking
-        raise ValueError(f"RDF list is too long or cyclic (max length {_max_len} exceeded)")
+    else:  # if the for loop completes all _max_len iterations without breaking
+        raise ValueError(
+            f"RDF list is too long or cyclic (max length {_max_len} exceeded)"
+        )
     return items
+
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Class and Datatype Expression Parsing =====================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
-def parse_class_expression(node: IdentifiedNode, graph: Graph, ctx: ExtractionContext, context: str = "general") -> Optional[Dict[str, Any]]:
+
+def parse_class_expression(
+    node: IdentifiedNode,
+    graph: Graph,
+    ctx: ExtractionContext,
+    context: str = "general",
+) -> Optional[Dict[str, Any]]:
     """
     Parse class expressions, returning structured dicts for all cases.
 
@@ -330,7 +375,10 @@ def parse_class_expression(node: IdentifiedNode, graph: Graph, ctx: ExtractionCo
         return None
 
     # Single Restriction (in allowed contexts)
-    if (node, RDF.type, OWL.Restriction) in graph and context in ["superclass", "equivalent"]:
+    if (node, RDF.type, OWL.Restriction) in graph and context in [
+        "superclass",
+        "equivalent",
+    ]:
         restriction = parse_restriction_dict(node, graph, ctx)
         if restriction:
             restriction["type"] = "Restriction"
@@ -345,7 +393,10 @@ def parse_class_expression(node: IdentifiedNode, graph: Graph, ctx: ExtractionCo
         classes = set()
 
         for member in members:
-            if isinstance(member, BNode) and (member, RDF.type, OWL.Restriction) in graph:
+            if (
+                isinstance(member, BNode)
+                and (member, RDF.type, OWL.Restriction) in graph
+            ):
                 restriction = parse_restriction_dict(member, graph, ctx)
                 if restriction:
                     restrictions.append(restriction)
@@ -357,7 +408,7 @@ def parse_class_expression(node: IdentifiedNode, graph: Graph, ctx: ExtractionCo
             return {
                 "type": "Intersection",
                 "restrictions": restrictions,
-                "classes": list(classes)
+                "classes": list(classes),
             }
         return None
 
@@ -400,7 +451,10 @@ def parse_class_expression(node: IdentifiedNode, graph: Graph, ctx: ExtractionCo
 
     return None
 
-def parse_restriction_dict(node: BNode, graph: Graph, ctx: ExtractionContext) -> Optional[Dict[str, Any]]:
+
+def parse_restriction_dict(
+    node: BNode, graph: Graph, ctx: ExtractionContext
+) -> Optional[Dict[str, Any]]:
     """
     Parse an OWL restriction (blank node) to a dictionary that can be converted to RestrictionNode.
 
@@ -413,6 +467,7 @@ def parse_restriction_dict(node: BNode, graph: Graph, ctx: ExtractionContext) ->
 
     Returns dict with the restriction information or None if the node is not a restriction.
     """
+
     # --- Helper: Class/Datatype Parsing ----------------------------------------------------------------------------------------------------
     def _handle_datatype_or_class(value_node: IdentifiedNode, ctx: ExtractionContext):
         """
@@ -428,11 +483,19 @@ def parse_restriction_dict(node: BNode, graph: Graph, ctx: ExtractionContext) ->
 
             iri = str(value_node)
             if iri.startswith(str(XSD)) or iri == str(RDFS.Literal):
-                return xsd_to_python_type_name(iri), None # It's a simple datatype
+                return (
+                    xsd_to_python_type_name(iri),
+                    None,
+                )  # It's a simple datatype
             else:
-                return ctx.iri2name_cls.get(str(iri), iri_to_python_name(iri)), None # It's a class
+                return (
+                    ctx.iri2name_cls.get(str(iri), iri_to_python_name(iri)),
+                    None,
+                )  # It's a class
 
-        elif isinstance(value_node, BNode): # Blank node (complex expressions or datatype restriction)
+        elif isinstance(
+            value_node, BNode
+        ):  # Blank node (complex expressions or datatype restriction)
             # Check if it's a union of classes
             union_list = graph.value(value_node, OWL.unionOf)
             if union_list is not None:
@@ -444,14 +507,22 @@ def parse_restriction_dict(node: BNode, graph: Graph, ctx: ExtractionContext) ->
                         if iri.startswith(str(XSD)) or iri == str(RDFS.Literal):
                             class_names.append(xsd_to_python_type_name(iri))
                         else:
-                            class_names.append(ctx.iri2name_cls.get(str(iri), iri_to_python_name(iri)))
+                            class_names.append(
+                                ctx.iri2name_cls.get(str(iri), iri_to_python_name(iri))
+                            )
 
                 # Always return list for unions, even if single member
                 return class_names, None
 
             # Check if it's a datatype restriction
-            if (value_node, OWL.onDatatype, None) in graph or (value_node, RDF.type, RDFS.Datatype) in graph:
-                on_datatype = graph.value(value_node, OWL.onDatatype) # First, get the base datatype before parsing
+            if (value_node, OWL.onDatatype, None) in graph or (
+                value_node,
+                RDF.type,
+                RDFS.Datatype,
+            ) in graph:
+                on_datatype = graph.value(
+                    value_node, OWL.onDatatype
+                )  # First, get the base datatype before parsing
                 if on_datatype is not None:
                     python_type = xsd_to_python_type_name(str(on_datatype))
                 else:
@@ -462,9 +533,17 @@ def parse_restriction_dict(node: BNode, graph: Graph, ctx: ExtractionContext) ->
                     return python_type, dt_restriction
             else:
                 # Try parsing as class expression
-                class_expr = parse_class_expression(value_node, graph, ctx, context="general")
+                class_expr = parse_class_expression(
+                    value_node, graph, ctx, context="general"
+                )
                 if class_expr and class_expr["type"] == "NamedClass":
-                    return ctx.iri2name_cls.get(class_expr["iri"], iri_to_python_name(class_expr["iri"])), None
+                    return (
+                        ctx.iri2name_cls.get(
+                            class_expr["iri"],
+                            iri_to_python_name(class_expr["iri"]),
+                        ),
+                        None,
+                    )
 
         # Fallback
         return None, None
@@ -482,10 +561,15 @@ def parse_restriction_dict(node: BNode, graph: Graph, ctx: ExtractionContext) ->
                     class_names = []
                     for member in members:
                         if isinstance(member, URIRef):
-                            class_names.append(ctx.iri2name_cls.get(str(member), iri_to_python_name(member)))
+                            class_names.append(
+                                ctx.iri2name_cls.get(
+                                    str(member), iri_to_python_name(member)
+                                )
+                            )
                     if class_names:
                         return class_names
         return None
+
     # ----------------------------------------------------------------------------------------------------------------------------------------
 
     # Extract the property being restricted (required for all OWL restrictions)
@@ -498,8 +582,10 @@ def parse_restriction_dict(node: BNode, graph: Graph, ctx: ExtractionContext) ->
         return None
 
     restriction = {
-        "on_property": ctx.iri2name_prop.get(str(on_property), iri_to_python_name(on_property)),  # Convert to Python name
-        "bnode_id": str(node)
+        "on_property": ctx.iri2name_prop.get(
+            str(on_property), iri_to_python_name(on_property)
+        ),  # Convert to Python name
+        "bnode_id": str(node),
     }
 
     # someValuesFrom
@@ -525,16 +611,18 @@ def parse_restriction_dict(node: BNode, graph: Graph, ctx: ExtractionContext) ->
     if isinstance(has_value, Literal):
         restriction["has_value"] = normalize_literal(has_value)
     elif isinstance(has_value, URIRef):
-        restriction["has_value"] = ctx.iri2name_cls.get(str(has_value), iri_to_python_name(has_value))
+        restriction["has_value"] = ctx.iri2name_cls.get(
+            str(has_value), iri_to_python_name(has_value)
+        )
 
     # Cardinality restrictions
     cardinality_props = [
-        (OWL.minCardinality, 'min_cardinality'),
-        (OWL.maxCardinality, 'max_cardinality'),
-        (OWL.cardinality, 'exact_cardinality'),
-        (OWL.minQualifiedCardinality, 'min_qualified_cardinality'),
-        (OWL.maxQualifiedCardinality, 'max_qualified_cardinality'),
-        (OWL.qualifiedCardinality, 'exact_qualified_cardinality'),
+        (OWL.minCardinality, "min_cardinality"),
+        (OWL.maxCardinality, "max_cardinality"),
+        (OWL.cardinality, "exact_cardinality"),
+        (OWL.minQualifiedCardinality, "min_qualified_cardinality"),
+        (OWL.maxQualifiedCardinality, "max_qualified_cardinality"),
+        (OWL.qualifiedCardinality, "exact_qualified_cardinality"),
     ]
 
     for owl_prop, field_name in cardinality_props:
@@ -568,7 +656,10 @@ def parse_restriction_dict(node: BNode, graph: Graph, ctx: ExtractionContext) ->
 
     return restriction
 
-def parse_datatype_restriction(node: IdentifiedNode, graph: Graph) -> Optional[Dict[str, Any]]:
+
+def parse_datatype_restriction(
+    node: IdentifiedNode, graph: Graph
+) -> Optional[Dict[str, Any]]:
     """
     Parse an OWL datatype restriction (e.g., xsd:integer[>=5]) into a structured dict matching the DatatypeRestriction metaclass.
 
@@ -595,7 +686,7 @@ def parse_datatype_restriction(node: IdentifiedNode, graph: Graph) -> Optional[D
 
     restriction = {
         "base": xsd_to_python_type_name(str(on_datatype)),
-        "facets": []
+        "facets": [],
     }
 
     # Parse facet restrictions (withRestrictions)
@@ -621,12 +712,14 @@ def parse_datatype_restriction(node: IdentifiedNode, graph: Graph) -> Optional[D
             literals = [one_of]
         else:
             literals = []
-        literal_values = [normalize_literal(lit) for lit in literals if
-                          isinstance(lit, Literal)]
+        literal_values = [
+            normalize_literal(lit) for lit in literals if isinstance(lit, Literal)
+        ]
         if literal_values:
             restriction["literal_enumeration"] = literal_values
 
     return restriction
+
 
 def parse_facet_node(node: BNode, graph: Graph) -> Optional[Dict[str, Any]]:
     """
@@ -654,7 +747,7 @@ def parse_facet_node(node: BNode, graph: Graph) -> Optional[Dict[str, Any]]:
         XSD.minLength: "minLength",
         XSD.maxLength: "maxLength",
         XSD.totalDigits: "totalDigits",
-        XSD.fractionDigits: "fractionDigits"
+        XSD.fractionDigits: "fractionDigits",
     }
 
     for pred, obj in graph.predicate_objects(node):
@@ -663,7 +756,9 @@ def parse_facet_node(node: BNode, graph: Graph) -> Optional[Dict[str, Any]]:
             # Normalize the value if it's a literal, otherwise string representation (iri)
             facet = {
                 "facet": facet_name,
-                "value": normalize_literal(obj) if isinstance(obj, Literal) else str(obj)
+                "value": (
+                    normalize_literal(obj) if isinstance(obj, Literal) else str(obj)
+                ),
             }
             if isinstance(obj, Literal) and obj.datatype:
                 facet["value_datatype"] = str(obj.datatype)
@@ -672,7 +767,13 @@ def parse_facet_node(node: BNode, graph: Graph) -> Optional[Dict[str, Any]]:
     # No recognized facet found
     return None
 
-def parse_type_info(node: IdentifiedNode, graph: Graph, ctx: ExtractionContext, is_range: bool = False) -> Optional[Dict[str, Any]]:
+
+def parse_type_info(
+    node: IdentifiedNode,
+    graph: Graph,
+    ctx: ExtractionContext,
+    is_range: bool = False,
+) -> Optional[Dict[str, Any]]:
     """
     Parse a node representing a type (for example, a property range/domain)
     and convert it to a dictionary matching the TypeInfo metaclass.
@@ -693,7 +794,11 @@ def parse_type_info(node: IdentifiedNode, graph: Graph, ctx: ExtractionContext, 
         iri = str(node)
 
         # 1a) Enumeration via owl:oneOf
-        if (node, RDF.type, OWL.DataRange) in graph or (node, RDF.type, RDFS.Datatype) in graph:
+        if (node, RDF.type, OWL.DataRange) in graph or (
+            node,
+            RDF.type,
+            RDFS.Datatype,
+        ) in graph:
             one_of = graph.value(node, OWL.oneOf)
             if one_of is not None:
                 if is_rdf_list(one_of, graph):
@@ -702,7 +807,9 @@ def parse_type_info(node: IdentifiedNode, graph: Graph, ctx: ExtractionContext, 
                     lits = [one_of]
                 else:
                     lits = []
-                enum_vals = [normalize_literal(l) for l in lits if isinstance(l, Literal)]
+                enum_vals = [
+                    normalize_literal(l) for l in lits if isinstance(l, Literal)
+                ]
                 return {
                     "name": ctx.iri2name_cls.get(iri, iri_to_python_name(iri)),
                     "iri": iri,
@@ -710,11 +817,19 @@ def parse_type_info(node: IdentifiedNode, graph: Graph, ctx: ExtractionContext, 
                     "datatype_restriction": {
                         "base": xsd_to_python_type_name(str(XSD.string)),
                         "facets": [
-                            {"facet": "oneOf", "value": enum_vals, "value_datatype": None},
-                            {"facet": "customDataRange", "value": True, "value_datatype": None},
+                            {
+                                "facet": "oneOf",
+                                "value": enum_vals,
+                                "value_datatype": None,
+                            },
+                            {
+                                "facet": "customDataRange",
+                                "value": True,
+                                "value_datatype": None,
+                            },
                         ],
-                        "literal_enumeration": enum_vals
-                    }
+                        "literal_enumeration": enum_vals,
+                    },
                 }
 
             # 1b) Union via owl:unionOf
@@ -729,7 +844,9 @@ def parse_type_info(node: IdentifiedNode, graph: Graph, ctx: ExtractionContext, 
                         if m_iri.startswith(str(XSD)):
                             members.append(xsd_to_python_type_name(m_iri))
                         else:
-                            members.append(ctx.iri2name_cls.get(m_iri, iri_to_python_name(m)))
+                            members.append(
+                                ctx.iri2name_cls.get(m_iri, iri_to_python_name(m))
+                            )
                 return {
                     "name": ctx.iri2name_cls.get(iri, iri_to_python_name(iri)),
                     "iri": iri,
@@ -737,11 +854,19 @@ def parse_type_info(node: IdentifiedNode, graph: Graph, ctx: ExtractionContext, 
                     "datatype_restriction": {
                         "base": xsd_to_python_type_name(str(XSD.string)),
                         "facets": [
-                            {"facet": "unionOf", "value": members, "value_datatype": None},
-                            {"facet": "customDataRange", "value": True, "value_datatype": None},
+                            {
+                                "facet": "unionOf",
+                                "value": members,
+                                "value_datatype": None,
+                            },
+                            {
+                                "facet": "customDataRange",
+                                "value": True,
+                                "value_datatype": None,
+                            },
                         ],
-                        "literal_enumeration": None
-                    }
+                        "literal_enumeration": None,
+                    },
                 }
 
         # 2) Named class or built-in datatype
@@ -751,14 +876,13 @@ def parse_type_info(node: IdentifiedNode, graph: Graph, ctx: ExtractionContext, 
             or iri == str(RDFS.Literal)
             or (iri.startswith(str(RDF)) and iri.endswith("langString"))
         )
-        name = xsd_to_python_type_name(iri) if is_datatype else ctx.iri2name_cls.get(iri, iri_to_python_name(iri))
+        name = (
+            xsd_to_python_type_name(iri)
+            if is_datatype
+            else ctx.iri2name_cls.get(iri, iri_to_python_name(iri))
+        )
 
-        return {
-            "name": name,
-            "iri": iri,
-            "is_datatype": is_datatype
-        }
-
+        return {"name": name, "iri": iri, "is_datatype": is_datatype}
 
     # 3) Blank-node: handle unionOf and then datatype restrictions (only in range contexts)
     if isinstance(node, BNode) and is_range:
@@ -776,10 +900,7 @@ def parse_type_info(node: IdentifiedNode, graph: Graph, ctx: ExtractionContext, 
                         member_types.append(member_info)
 
             # Return special union result that calling code can handle
-            return {
-                "type": "Union",
-                "members": member_types
-            }
+            return {"type": "Union", "members": member_types}
         # Handle blank-node datatype restriction
         on_dt = graph.value(node, OWL.onDatatype)
         dr = parse_datatype_restriction(node, graph)
@@ -788,11 +909,12 @@ def parse_type_info(node: IdentifiedNode, graph: Graph, ctx: ExtractionContext, 
                 "name": dr.get("base", ""),
                 "iri": str(on_dt) if on_dt else "",
                 "is_datatype": True,
-                "datatype_restriction": dr
+                "datatype_restriction": dr,
             }
 
     # 4) All other cases: Not a recognized type node
     return None
+
 
 def restriction_dict_to_kwargs(parsed: Dict[str, Any]) -> Dict[str, Any]:
     """
@@ -821,18 +943,22 @@ def restriction_dict_to_kwargs(parsed: Dict[str, Any]) -> Dict[str, Any]:
         for facet in dr.get("facets", []):
             # Ensure each facet is a dict
             if isinstance(facet, dict):
-                facets.append({
-                    "facet": facet.get("facet"),
-                    "value": facet.get("value"),
-                    "value_datatype": facet.get("value_datatype"),
-                })
+                facets.append(
+                    {
+                        "facet": facet.get("facet"),
+                        "value": facet.get("value"),
+                        "value_datatype": facet.get("value_datatype"),
+                    }
+                )
             elif hasattr(facet, "facet"):
                 # fallback in case it's already a DatatypeFacet pydantic model
-                facets.append({
-                    "facet": getattr(facet, "facet", None),
-                    "value": getattr(facet, "value", None),
-                    "value_datatype": getattr(facet, "value_datatype", None),
-                })
+                facets.append(
+                    {
+                        "facet": getattr(facet, "facet", None),
+                        "value": getattr(facet, "value", None),
+                        "value_datatype": getattr(facet, "value_datatype", None),
+                    }
+                )
             else:
                 # Defensive fallback: just convert to dict if possible
                 try:
@@ -849,6 +975,7 @@ def restriction_dict_to_kwargs(parsed: Dict[str, Any]) -> Dict[str, Any]:
         rn_kwargs["datatype_restriction"] = dr_dict
 
     return rn_kwargs
+
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Annotation and Metadata Extraction ========================================================================================================================================================================
@@ -873,10 +1000,13 @@ STANDARD_ANNOTATION_MAP = {
     DC_ELEMENTS.description: "dc:description",
     DC_ELEMENTS.creator: "dc:creator",
     DC_ELEMENTS.date: "dc:date",
-    DC_ELEMENTS.identifier: "dc:identifier"
+    DC_ELEMENTS.identifier: "dc:identifier",
 }
 
-def extract_standard_annotations(graph: Graph, node: IdentifiedNode) -> Dict[str, List[Any]]:
+
+def extract_standard_annotations(
+    graph: Graph, node: IdentifiedNode
+) -> Dict[str, List[Any]]:
     """
     Extract standard annotations for a node based on STANDARD_ANNOTATION_MAP.
     All values are lists (empty if no annotation present).
@@ -887,7 +1017,10 @@ def extract_standard_annotations(graph: Graph, node: IdentifiedNode) -> Dict[str
             annotations[attr].append(val)
     return dict(annotations)
 
-def extract_custom_annotations(graph: Graph, node: IdentifiedNode) -> Dict[str, List[Any]]:
+
+def extract_custom_annotations(
+    graph: Graph, node: IdentifiedNode
+) -> Dict[str, List[Any]]:
     """
     Extract all non-standard annotation properties for a node.
     Returns a dict keyed by predicate URI string, all values are lists.
@@ -896,17 +1029,36 @@ def extract_custom_annotations(graph: Graph, node: IdentifiedNode) -> Dict[str, 
     # Skip all predicates already covered
     skip = set(STANDARD_ANNOTATION_MAP.keys())
     # Add common structural predicates (subClassOf, etc.) that are not annotations to skip set
-    skip.update({
-        RDF.type, RDFS.subClassOf, RDFS.subPropertyOf,
-        RDFS.domain, RDFS.range,
-        OWL.imports, OWL.equivalentClass, OWL.disjointWith,
-        OWL.complementOf, OWL.unionOf, OWL.intersectionOf, OWL.oneOf,
-        OWL.allValuesFrom, OWL.someValuesFrom, OWL.hasValue,
-        OWL.cardinality, OWL.minCardinality, OWL.maxCardinality,
-        OWL.onProperty, OWL.onClass, OWL.onDatatype,
-        OWL.withRestrictions, OWL.inverseOf, OWL.sameAs,
-        OWL.differentFrom, OWL.distinctMembers,
-    })
+    skip.update(
+        {
+            RDF.type,
+            RDFS.subClassOf,
+            RDFS.subPropertyOf,
+            RDFS.domain,
+            RDFS.range,
+            OWL.imports,
+            OWL.equivalentClass,
+            OWL.disjointWith,
+            OWL.complementOf,
+            OWL.unionOf,
+            OWL.intersectionOf,
+            OWL.oneOf,
+            OWL.allValuesFrom,
+            OWL.someValuesFrom,
+            OWL.hasValue,
+            OWL.cardinality,
+            OWL.minCardinality,
+            OWL.maxCardinality,
+            OWL.onProperty,
+            OWL.onClass,
+            OWL.onDatatype,
+            OWL.withRestrictions,
+            OWL.inverseOf,
+            OWL.sameAs,
+            OWL.differentFrom,
+            OWL.distinctMembers,
+        }
+    )
 
     annotations = defaultdict(list)
     for pred, val in graph.predicate_objects(node):
@@ -917,6 +1069,7 @@ def extract_custom_annotations(graph: Graph, node: IdentifiedNode) -> Dict[str, 
             key = str(pred)
             annotations[key].append(val)
     return dict(annotations)
+
 
 def extract_all_annotations(graph: Graph, node: IdentifiedNode) -> Dict[str, Any]:
     """
@@ -929,19 +1082,23 @@ def extract_all_annotations(graph: Graph, node: IdentifiedNode) -> Dict[str, Any
         out["other_annotations"] = custom
     return out
 
+
 def describe_annotation_property(graph: Graph, prop: URIRef) -> dict:
     """
     Summarize label, comment, and description (Dublin Core) for a given annotation property.
     """
     labels = [v for v in graph.objects(prop, RDFS.label) if isinstance(v, Literal)]
     comments = [v for v in graph.objects(prop, RDFS.comment) if isinstance(v, Literal)]
-    descriptions = [v for v in graph.objects(prop, DC_TERMS.description) if isinstance(v, Literal)]
+    descriptions = [
+        v for v in graph.objects(prop, DC_TERMS.description) if isinstance(v, Literal)
+    ]
 
     return {
         "label": get_english_from_list(labels) if labels else None,
         "comment": get_english_from_list(comments) if comments else None,
-        "description": get_english_from_list(descriptions) if descriptions else None
+        "description": (get_english_from_list(descriptions) if descriptions else None),
     }
+
 
 def extract_ontology_metadata(graph: Graph) -> List[Dict[str, Any]]:
     """
@@ -956,6 +1113,7 @@ def extract_ontology_metadata(graph: Graph) -> List[Dict[str, Any]]:
             meta["namespace_iri"] = str(node)
             ontologies.append(meta)
     return ontologies
+
 
 def list_owl_imports(graph: Graph) -> Dict[str, List[str]]:
     """
@@ -973,9 +1131,11 @@ def list_owl_imports(graph: Graph) -> Dict[str, List[str]]:
         imports_map[str(ont)] = imports
     return imports_map
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Sanitization and Naming ===================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def sanitize_identifier(s: str) -> str:
     """
@@ -985,9 +1145,11 @@ def sanitize_identifier(s: str) -> str:
       - Prepends '_' if it starts with a digit or if it's a Python keyword.
       - Returns 'unnamed' if result is empty.
     """
+
     def is_valid_char(c):
         # Alnum (unicode), or mark
         return c.isalnum() or unicodedata.category(c).startswith(("M",))
+
     chars = []
     for c in s:
         if is_valid_char(c):
@@ -1006,6 +1168,7 @@ def sanitize_identifier(s: str) -> str:
         s_clean = "unnamed"
     return s_clean
 
+
 def iri_to_python_name(iri: Union[IdentifiedNode, str]) -> str:
     """
     Convert an IRI or blank node into a concise, valid Python identifier.
@@ -1022,6 +1185,7 @@ def iri_to_python_name(iri: Union[IdentifiedNode, str]) -> str:
     else:
         name = str(iri)
     return sanitize_identifier(name)
+
 
 def get_base_namespace_iri(node_iri: str) -> str:
     """
@@ -1041,6 +1205,7 @@ def get_base_namespace_iri(node_iri: str) -> str:
     if "/" in node_iri:
         return node_iri.rsplit("/", 1)[0]
     return node_iri
+
 
 def make_unique_pyname(iri: str, prefix: str, ctx: ExtractionContext) -> str:
     """
@@ -1073,9 +1238,11 @@ def make_unique_pyname(iri: str, prefix: str, ctx: ExtractionContext) -> str:
     ctx.used_names.add(candidate)
     return candidate
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Class/Property Hierarchy Extraction =======================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def get_all_superclasses(graph: Graph, class_uri: URIRef, include_self=True) -> set:
     """
@@ -1103,6 +1270,7 @@ def get_all_superclasses(graph: Graph, class_uri: URIRef, include_self=True) -> 
 
     return superclasses
 
+
 def get_direct_superclasses(graph: Graph, class_uri: URIRef) -> List[URIRef]:
     """
     Return the immediate superclasses (RDFS.subClassOf) of a class.
@@ -1117,6 +1285,7 @@ def get_direct_superclasses(graph: Graph, class_uri: URIRef) -> List[URIRef]:
                 if isinstance(b_sup, URIRef):
                     supers.append(b_sup)
     return supers
+
 
 def get_all_subclasses(graph: Graph, class_uri: URIRef, include_self=True) -> set:
     """
@@ -1145,6 +1314,7 @@ def get_all_subclasses(graph: Graph, class_uri: URIRef, include_self=True) -> se
 
     return subclasses
 
+
 def get_superproperties(graph: Graph, prop: URIRef, include_self: bool = True) -> set:
     """
     Return the transitive closure of all super-properties (RDFS.subPropertyOf), optionally including the property itself.
@@ -1165,13 +1335,16 @@ def get_superproperties(graph: Graph, prop: URIRef, include_self: bool = True) -
                 to_visit.append(sup)
     return supers
 
+
 def get_subproperties(graph: Graph, prop: URIRef, include_self: bool = True) -> set:
     """
     Return the transitive closure of all sub-properties (RDFS.subPropertyOf), optionally including the property itself.
     Handles cycles.
     """
     subs = set()
-    to_visit = [prop] if include_self else list(graph.subjects(RDFS.subPropertyOf, prop))
+    to_visit = (
+        [prop] if include_self else list(graph.subjects(RDFS.subPropertyOf, prop))
+    )
     visited = set()
     while to_visit:
         current = to_visit.pop()
@@ -1185,9 +1358,11 @@ def get_subproperties(graph: Graph, prop: URIRef, include_self: bool = True) -> 
                 to_visit.append(sub)
     return subs
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Property Characteristic Checkers and Utilities ============================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def _property_has_type(graph: Graph, prop: URIRef, owl_type: URIRef) -> bool:
     """
@@ -1202,46 +1377,58 @@ def _property_has_type(graph: Graph, prop: URIRef, owl_type: URIRef) -> bool:
             return True
     return False
 
+
 def is_functional_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:FunctionalProperty (directly or via its super-properties)."""
     return _property_has_type(graph, prop, OWL.FunctionalProperty)
+
 
 def is_inverse_functional_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:InverseFunctionalProperty (directly or via its super-properties)."""
     return _property_has_type(graph, prop, OWL.InverseFunctionalProperty)
 
+
 def is_transitive_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:TransitiveProperty (directly or via its super-properties)."""
-    if _property_has_type(graph, prop, URIRef("http://www.w3.org/2002/07/owl#transitiveProperty")):
+    if _property_has_type(
+        graph, prop, URIRef("http://www.w3.org/2002/07/owl#transitiveProperty")
+    ):
         raise ValueError(
             f"{prop} is typed as owl:transitiveProperty (lowercase). "
             "OWL terms are case-sensitive; use owl:TransitiveProperty."
         )
     return _property_has_type(graph, prop, OWL.TransitiveProperty)
 
+
 def is_symmetric_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:SymmetricProperty (directly or via its super-properties)."""
     return _property_has_type(graph, prop, OWL.SymmetricProperty)
+
 
 def is_asymmetric_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:AsymmetricProperty (directly or via its super-properties)."""
     return _property_has_type(graph, prop, OWL.AsymmetricProperty)
 
+
 def is_reflexive_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:ReflexiveProperty (directly or via its super-properties)."""
     return _property_has_type(graph, prop, OWL.ReflexiveProperty)
+
 
 def is_irreflexive_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:IrreflexiveProperty (directly or via its super-properties)."""
     return _property_has_type(graph, prop, OWL.IrreflexiveProperty)
 
+
 def is_object_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:ObjectProperty (directly or via its super-properties)."""
     return _property_has_type(graph, prop, OWL.ObjectProperty)
 
+
 def is_datatype_property(graph: Graph, prop: URIRef) -> bool:
     """Return True if the property is an owl:DatatypeProperty (directly or via its super-properties)."""
     return _property_has_type(graph, prop, OWL.DatatypeProperty)
+
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Type and Range Conversion =================================================================================================================================================================================
@@ -1253,12 +1440,9 @@ XSD_TO_PYTHON_TYPE = {
     str(XSD.token): str,
     str(XSD.language): str,
     str(XSD.anyURI): str,
-
     str(XSD.boolean): bool,
-
     # use Decimal for exactness (will be needed for scientific ontologies used for computation)
     str(XSD.decimal): Decimal,
-
     # ints
     str(XSD.integer): int,
     str(XSD.int): int,
@@ -1273,19 +1457,15 @@ XSD_TO_PYTHON_TYPE = {
     str(XSD.nonNegativeInteger): int,
     str(XSD.negativeInteger): int,
     str(XSD.nonPositiveInteger): int,
-
     # floats
     str(XSD.float): float,
     str(XSD.double): float,
-
     # base64Binary to bytes
     str(XSD.base64Binary): lambda s: base64.b64decode(s),
-
     # date/time
     str(XSD.dateTime): datetime,
     str(XSD.date): date,
     str(XSD.time): time,
-
     # Partial date/time types are turned to strings since Python doesn't have natives
     str(XSD.gYear): str,  # e.g., "2023"
     str(XSD.gYearMonth): str,  # e.g., "2023-10"
@@ -1293,7 +1473,6 @@ XSD_TO_PYTHON_TYPE = {
     str(XSD.gMonthDay): str,  # e.g., "--10-15"
     str(XSD.gDay): str,  # e.g., "---15"
     str(XSD.duration): str,
-
     # XML name types are all strings
     str(XSD.Name): str,
     str(XSD.NCName): str,  # Non-colonized name
@@ -1304,10 +1483,9 @@ XSD_TO_PYTHON_TYPE = {
     str(XSD.IDREFS): str,  # Space-separated ID references
     str(XSD.ENTITY): str,  # XML entity
     str(XSD.ENTITIES): str,  # Space-separated entities
-
     # Other types
-    str(XSD.QName): str, # Qualified name
-    str(XSD.NOTATION): str, # XML notation
+    str(XSD.QName): str,  # Qualified name
+    str(XSD.NOTATION): str,  # XML notation
 }
 
 PYTHON_TYPE_TO_XSD = {
@@ -1321,6 +1499,7 @@ PYTHON_TYPE_TO_XSD = {
     datetime: str(XSD.dateTime),
     bytes: str(XSD.base64Binary),
 }
+
 
 def xsd_to_python_type(uri: str):
     """
@@ -1359,12 +1538,14 @@ def xsd_to_python_type_name(xsd_iri: str) -> str:
         return python_type
     return str(python_type.__name__)
 
+
 def python_type_to_xsd(pytype: Any) -> Optional[str]:
     """
     Map a Python type or string ("datetime", etc.) to its XSD datatype URI string.
     Returns None if the type is not recognized.
     """
     return PYTHON_TYPE_TO_XSD.get(pytype)
+
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Instance Extraction Utilities =============================================================================================================================================================================
@@ -1375,7 +1556,6 @@ OWL_METADATA_PREDICATES = {
     # Individual assertions
     OWL.sameAs,
     OWL.differentFrom,
-
     # Class relationships
     OWL.equivalentClass,
     OWL.disjointWith,
@@ -1384,13 +1564,11 @@ OWL_METADATA_PREDICATES = {
     OWL.intersectionOf,
     OWL.oneOf,
     OWL.disjointUnionOf,
-
     # Property relationships
     OWL.equivalentProperty,
     OWL.propertyDisjointWith,
     OWL.propertyChainAxiom,
     OWL.inverseOf,
-
     # Restrictions (these are handled in class parsing, not as properties)
     OWL.onProperty,
     OWL.onClass,
@@ -1406,10 +1584,8 @@ OWL_METADATA_PREDICATES = {
     OWL.minQualifiedCardinality,
     OWL.maxQualifiedCardinality,
     OWL.withRestrictions,
-
     # Keys
     OWL.hasKey,
-
     # Versioning
     OWL.versionIRI,
     OWL.versionInfo,
@@ -1417,17 +1593,13 @@ OWL_METADATA_PREDICATES = {
     OWL.backwardCompatibleWith,
     OWL.incompatibleWith,
     OWL.deprecated,
-
     # Imports
     OWL.imports,
-
     # Datatype restrictions
     OWL.datatypeComplementOf,
-
     # Collections
     OWL.members,
     OWL.distinctMembers,
-
     # Property characteristics (these are type assertions, not property values)
     OWL.FunctionalProperty,
     OWL.InverseFunctionalProperty,
@@ -1436,7 +1608,6 @@ OWL_METADATA_PREDICATES = {
     OWL.AsymmetricProperty,
     OWL.ReflexiveProperty,
     OWL.IrreflexiveProperty,
-
     # Class/Property/Individual declarations (type assertions)
     OWL.Class,
     OWL.ObjectProperty,
@@ -1444,12 +1615,10 @@ OWL_METADATA_PREDICATES = {
     OWL.AnnotationProperty,
     OWL.NamedIndividual,
     OWL.Ontology,
-
     # Annotation properties
     OWL.annotatedSource,
     OWL.annotatedProperty,
     OWL.annotatedTarget,
-
     # Other OWL constructs
     OWL.AllDifferent,
     OWL.AllDisjointClasses,
@@ -1459,13 +1628,21 @@ OWL_METADATA_PREDICATES = {
     OWL.Nothing,
 }
 
+
 def get_types(graph: Graph, node: IdentifiedNode) -> List[URIRef]:
     """
     Return all rdf:type IRIs (classes or datatypes) for a given node.
     """
     return [t for t in graph.objects(node, RDF.type) if isinstance(t, URIRef)]
 
-def get_property_values(graph: Graph, subject: IdentifiedNode, property_: URIRef, object_only: bool = False, literal_only: bool = False) -> List[Any]:
+
+def get_property_values(
+    graph: Graph,
+    subject: IdentifiedNode,
+    property_: URIRef,
+    object_only: bool = False,
+    literal_only: bool = False,
+) -> List[Any]:
     """
     Return all values for a given subject and property.
     - If object_only is True: returns only URIRef/BNode values (object properties).
@@ -1482,7 +1659,10 @@ def get_property_values(graph: Graph, subject: IdentifiedNode, property_: URIRef
         return [v for v in values if isinstance(v, Literal)]
     return values
 
-def get_all_instance_properties(graph: Graph, instance_uri: IdentifiedNode, ctx: ExtractionContext) -> Dict[str, Any]:
+
+def get_all_instance_properties(
+    graph: Graph, instance_uri: IdentifiedNode, ctx: ExtractionContext
+) -> Dict[str, Any]:
     """
     Return a dictionary with all properties, annotation fields, and types for an RDF ABox individual.
     Keys:
@@ -1493,16 +1673,19 @@ def get_all_instance_properties(graph: Graph, instance_uri: IdentifiedNode, ctx:
     """
     data = {
         "uri": str(instance_uri),
-        "types": [ctx.iri2name_cls.get(str(t), iri_to_python_name(t)) for t in get_types(graph, instance_uri)],
+        "types": [
+            ctx.iri2name_cls.get(str(t), iri_to_python_name(t))
+            for t in get_types(graph, instance_uri)
+        ],
         "properties": {},
-        "annotations": {}
+        "annotations": {},
     }
 
     for pred, obj in graph.predicate_objects(instance_uri):
         if pred == RDF.type:
-            continue # Skip type predicate
+            continue  # Skip type predicate
         if pred in OWL_METADATA_PREDICATES:
-            continue # Skip: anything we need from here is handled by extract_owl_metadata
+            continue  # Skip: anything we need from here is handled by extract_owl_metadata
         if pred in STANDARD_ANNOTATION_MAP:
             key = STANDARD_ANNOTATION_MAP[pred]
             data["annotations"].setdefault(key, []).append(obj)
@@ -1513,11 +1696,16 @@ def get_all_instance_properties(graph: Graph, instance_uri: IdentifiedNode, ctx:
         # if str(pred) not in ctx.iri2name_prop:
         #     continue # skip things we don't have listed as properties
         else:
-            data["properties"].setdefault(ctx.iri2name_prop.get(str(pred), iri_to_python_name(pred)), []).append(obj)
+            data["properties"].setdefault(
+                ctx.iri2name_prop.get(str(pred), iri_to_python_name(pred)), []
+            ).append(obj)
 
     return data
 
-def find_instances_of_class(graph: Graph, cls: URIRef, include_subclasses: bool = False) -> List[URIRef]:
+
+def find_instances_of_class(
+    graph: Graph, cls: URIRef, include_subclasses: bool = False
+) -> List[URIRef]:
     """
     Find all named individuals (URIRefs) that are rdf:type of a class (optionally including subclasses).
     Does not include blank nodes.
@@ -1531,11 +1719,18 @@ def find_instances_of_class(graph: Graph, cls: URIRef, include_subclasses: bool 
     # Only include named (URIRef) individuals, skip BNodes
     return [s for s in instances if isinstance(s, URIRef)]
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Ontology Extraction =======================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
-def ensure_ontology_registered(namespace_iri: str, known_ontologies: Dict[str, OntologyInfo], graph: Graph, ctx: ExtractionContext) -> None:
+
+def ensure_ontology_registered(
+    namespace_iri: str,
+    known_ontologies: Dict[str, OntologyInfo],
+    graph: Graph,
+    ctx: ExtractionContext,
+) -> None:
     """
     Ensure the ontology with the given IRI is registered in known_ontologies.
     If not present, create and register an OntologyInfo instance for it.
@@ -1566,20 +1761,20 @@ def ensure_ontology_registered(namespace_iri: str, known_ontologies: Dict[str, O
             # Check all possible ways the namespace could appear at the end
             if namespace_iri.endswith(raw_namespace_part):
                 # Direct match (e.g., "om-2" at end of ".../om-2")
-                base_url = namespace_iri[:-len(raw_namespace_part)]
-            elif namespace_iri.endswith('/' + raw_namespace_part.rstrip('/')):
+                base_url = namespace_iri[: -len(raw_namespace_part)]
+            elif namespace_iri.endswith("/" + raw_namespace_part.rstrip("/")):
                 # With added slash (e.g., "/foaf/0.1" at end of ".../foaf/0.1")
-                base_url = namespace_iri[:-len(raw_namespace_part) - 1]
-            elif namespace_iri.endswith('#' + raw_namespace_part.rstrip('#')):
+                base_url = namespace_iri[: -len(raw_namespace_part) - 1]
+            elif namespace_iri.endswith("#" + raw_namespace_part.rstrip("#")):
                 # With added hash (e.g., "#ontology" at end of "...#ontology")
-                base_url = namespace_iri[:-len(raw_namespace_part) - 1]
+                base_url = namespace_iri[: -len(raw_namespace_part) - 1]
         else:
             # Fallback: entire IRI as base_url, empty namespace
             base_url = namespace_iri
             raw_namespace_part = ""
 
         # Generate Python identifier from the raw namespace part
-        python_name = sanitize_identifier(raw_namespace_part.rstrip('#/')) or "ontology"
+        python_name = sanitize_identifier(raw_namespace_part.rstrip("#/")) or "ontology"
         ctx.used_names.add(python_name)
 
         known_ontologies[namespace_iri] = OntologyInfo(
@@ -1598,6 +1793,7 @@ def ensure_ontology_registered(namespace_iri: str, known_ontologies: Dict[str, O
             identifiers=identifiers,
         )
 
+
 def generate_namespace(base_iri: str, known_ontologies: Dict[str, OntologyInfo]) -> str:
     """
     Generate the raw namespace part that satisfies: base_url + namespace = namespace_iri
@@ -1606,15 +1802,18 @@ def generate_namespace(base_iri: str, known_ontologies: Dict[str, OntologyInfo])
     # Collect existing namespaces to avoid duplicates
     existing_namespaces = set()
     for ont in known_ontologies.values():
-        if hasattr(ont, 'namespace') and ont.namespace:
+        if hasattr(ont, "namespace") and ont.namespace:
             existing_namespaces.add(ont.namespace)
 
     def _is_valid_identifier(s):
-        clean_s = s.replace('-', '_').replace('.', '_')
-        return re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', clean_s) and not clean_s.replace('_', '').isdigit()
+        clean_s = s.replace("-", "_").replace(".", "_")
+        return (
+            re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", clean_s)
+            and not clean_s.replace("_", "").isdigit()
+        )
 
     parsed = urlparse(base_iri)
-    path_parts = [p for p in parsed.path.split('/') if p]
+    path_parts = [p for p in parsed.path.split("/") if p]
 
     # Find a meaningful part to use as namespace
     namespace_base = None
@@ -1627,30 +1826,34 @@ def generate_namespace(base_iri: str, known_ontologies: Dict[str, OntologyInfo])
             for i, part in enumerate(reversed(path_parts)):
                 if _is_valid_identifier(part):  # This checks the cleaned version
                     # Found valid part, now include everything from this part to the end
-                    valid_index = len(path_parts) - 1 - i  # Convert back to forward index
-                    namespace_base = "/".join(path_parts[valid_index:])  # Include valid part + everything after
+                    valid_index = (
+                        len(path_parts) - 1 - i
+                    )  # Convert back to forward index
+                    namespace_base = "/".join(
+                        path_parts[valid_index:]
+                    )  # Include valid part + everything after
                     break
 
     # Fallback if nothing found
     if not namespace_base:
-        domain = parsed.netloc.replace('.', '_').replace('-', '_')
+        domain = parsed.netloc.replace(".", "_").replace("-", "_")
         namespace_base = domain if _is_valid_identifier(domain) else "ontology"
 
     # Determine separator from original IRI
-    if base_iri.endswith('#'):
+    if base_iri.endswith("#"):
         namespace_candidate = f"{namespace_base}#"
-    elif base_iri.endswith('/'):
+    elif base_iri.endswith("/"):
         namespace_candidate = f"{namespace_base}/"
     else:
         namespace_candidate = namespace_base
 
     # Check if namespace conflicts with keywords or builtins
     builtin_names = set(dir(builtins))
-    namespace_base_clean = namespace_candidate.rstrip('#/')
+    namespace_base_clean = namespace_candidate.rstrip("#/")
     if keyword.iskeyword(namespace_base_clean) or namespace_base_clean in builtin_names:
-        if namespace_candidate.endswith('#'):
+        if namespace_candidate.endswith("#"):
             namespace_candidate = f"ont_{namespace_base_clean}#"
-        elif namespace_candidate.endswith('/'):
+        elif namespace_candidate.endswith("/"):
             namespace_candidate = f"ont_{namespace_base_clean}/"
         else:
             namespace_candidate = f"ont_{namespace_base_clean}"
@@ -1660,49 +1863,55 @@ def generate_namespace(base_iri: str, known_ontologies: Dict[str, OntologyInfo])
         # Try adding more path parts from the beginning
         if path_parts and len(path_parts) > 1:
             # Find where our namespace_base starts in the original path
-            base_parts = namespace_base.split('/')
+            base_parts = namespace_base.split("/")
             start_index = -1
             for i in range(len(path_parts) - len(base_parts) + 1):
-                if path_parts[i:i + len(base_parts)] == base_parts:
+                if path_parts[i : i + len(base_parts)] == base_parts:
                     start_index = i
                     break
 
             # Try progressively longer paths from earlier in the path
             if start_index > 0:
-                for length in range(start_index, 0,
-                                    -1):  # Go backwards to include more
-                    extended_parts = path_parts[
-                                     length - 1:]  # Include one more part
+                for length in range(start_index, 0, -1):  # Go backwards to include more
+                    extended_parts = path_parts[length - 1 :]  # Include one more part
                     extended_base = "/".join(extended_parts)
 
-                    if base_iri.endswith('#'):
+                    if base_iri.endswith("#"):
                         candidate = f"{extended_base}#"
-                    elif base_iri.endswith('/'):
+                    elif base_iri.endswith("/"):
                         candidate = f"{extended_base}/"
                     else:
                         candidate = extended_base
 
                     # Check that candidate doesn't conflict with keywords/builtins
-                    candidate_base_clean = candidate.rstrip('#/')
-                    if (candidate not in existing_namespaces and
-                            not keyword.iskeyword(candidate_base_clean) and
-                            candidate_base_clean not in builtin_names):
+                    candidate_base_clean = candidate.rstrip("#/")
+                    if (
+                        candidate not in existing_namespaces
+                        and not keyword.iskeyword(candidate_base_clean)
+                        and candidate_base_clean not in builtin_names
+                    ):
                         namespace_candidate = candidate
                         break
 
         # If still conflicting, try numeric suffixes
         if namespace_candidate in existing_namespaces:
-            base = namespace_candidate.rstrip('#/')
-            separator = '#' if base_iri.endswith('#') else ('/' if base_iri.endswith('/') else '')
+            base = namespace_candidate.rstrip("#/")
+            separator = (
+                "#"
+                if base_iri.endswith("#")
+                else ("/" if base_iri.endswith("/") else "")
+            )
             counter = 2
 
             while counter < 1000:  # Safety limit
                 candidate_base = f"{base}_{counter}"
                 candidate = f"{candidate_base}{separator}"
 
-                if (candidate not in existing_namespaces and
-                        not keyword.iskeyword(candidate_base) and
-                        candidate_base not in builtin_names):
+                if (
+                    candidate not in existing_namespaces
+                    and not keyword.iskeyword(candidate_base)
+                    and candidate_base not in builtin_names
+                ):
                     namespace_candidate = candidate
                     break
                 counter += 1
@@ -1714,7 +1923,10 @@ def generate_namespace(base_iri: str, known_ontologies: Dict[str, OntologyInfo])
 
     return namespace_candidate
 
-def collect_explicit_ontologies(graph: Graph, ctx: ExtractionContext) -> Dict[str, OntologyInfo]:
+
+def collect_explicit_ontologies(
+    graph: Graph, ctx: ExtractionContext
+) -> Dict[str, OntologyInfo]:
     """
     Parse all owl:Ontology nodes into OntologyInfo objects and return a dictionary keyed by ontology IRI.
     """
@@ -1739,7 +1951,7 @@ def collect_explicit_ontologies(graph: Graph, ctx: ExtractionContext) -> Dict[st
         for creator in creators_raw:
             creators.extend([c.strip() for c in creator.split(",") if c.strip()])
 
-        namespace_iri = meta['namespace_iri']
+        namespace_iri = meta["namespace_iri"]
         # Generate the raw namespace part that will be appended to base_url
         raw_namespace_part = generate_namespace(namespace_iri, ont_infos)
 
@@ -1751,40 +1963,40 @@ def collect_explicit_ontologies(graph: Graph, ctx: ExtractionContext) -> Dict[st
             # Check all possible ways the namespace could appear at the end
             if namespace_iri.endswith(raw_namespace_part):
                 # Direct match (e.g., "om-2" at end of ".../om-2")
-                base_url = namespace_iri[:-len(raw_namespace_part)]
-            elif namespace_iri.endswith('/' + raw_namespace_part.rstrip('/')):
+                base_url = namespace_iri[: -len(raw_namespace_part)]
+            elif namespace_iri.endswith("/" + raw_namespace_part.rstrip("/")):
                 # With added slash (e.g., "/foaf/0.1" at end of ".../foaf/0.1")
-                base_url = namespace_iri[:-len(raw_namespace_part) - 1]
-            elif namespace_iri.endswith('#' + raw_namespace_part.rstrip('#')):
+                base_url = namespace_iri[: -len(raw_namespace_part) - 1]
+            elif namespace_iri.endswith("#" + raw_namespace_part.rstrip("#")):
                 # With added hash (e.g., "#ontology" at end of "...#ontology")
-                base_url = namespace_iri[:-len(raw_namespace_part) - 1]
+                base_url = namespace_iri[: -len(raw_namespace_part) - 1]
         else:
             # Fallback: entire IRI as base_url, empty namespace
             base_url = namespace_iri
             raw_namespace_part = ""
 
         # Generate Python identifier from the raw namespace part
-        python_name = sanitize_identifier(raw_namespace_part.rstrip('#/')) or "ontology"
+        python_name = sanitize_identifier(raw_namespace_part.rstrip("#/")) or "ontology"
         ctx.used_names.add(python_name)
 
         ont_info = OntologyInfo(
-            python_name = python_name,
+            python_name=python_name,
             base_url=base_url,
-            namespace = raw_namespace_part,
-            namespace_iri = namespace_iri,
-            owl_version_info = get_english_from_list(meta.get("owl_version_info", [])),
-            title = get_english_from_list(meta.get("dc:title", [])),
-            description = get_english_from_list(meta.get("dc:description", [])),
-            date = get_english_from_list(meta.get("dc:date", [])),
-            labels = labels,
-            comments = comments,
-            creators = creators,
-            imports = ontology_imports.get(meta['namespace_iri'], []),
-            identifiers = identifiers,
+            namespace=raw_namespace_part,
+            namespace_iri=namespace_iri,
+            owl_version_info=get_english_from_list(meta.get("owl_version_info", [])),
+            title=get_english_from_list(meta.get("dc:title", [])),
+            description=get_english_from_list(meta.get("dc:description", [])),
+            date=get_english_from_list(meta.get("dc:date", [])),
+            labels=labels,
+            comments=comments,
+            creators=creators,
+            imports=ontology_imports.get(meta["namespace_iri"], []),
+            identifiers=identifiers,
         )
 
         # Extract extra OWL metadata
-        ont_node = URIRef(meta['namespace_iri'])
+        ont_node = URIRef(meta["namespace_iri"])
         owl_metadata = extract_owl_metadata(graph, ont_node, ctx, node_type="ontology")
         if owl_metadata:
             ont_info.owl_metadata = owl_metadata
@@ -1794,7 +2006,13 @@ def collect_explicit_ontologies(graph: Graph, ctx: ExtractionContext) -> Dict[st
     return ont_infos
 
 
-def infer_ontology_iri(node_iri: str, known_ontologies: Dict[str, OntologyInfo], graph: Graph, ctx: ExtractionContext, create_stub: bool = True) -> str:
+def infer_ontology_iri(
+    node_iri: str,
+    known_ontologies: Dict[str, OntologyInfo],
+    graph: Graph,
+    ctx: ExtractionContext,
+    create_stub: bool = True,
+) -> str:
     """
     Infers the ontology IRI for a class/property node IRI, always omitting the trailing # or /.
     """
@@ -1839,20 +2057,20 @@ def infer_ontology_iri(node_iri: str, known_ontologies: Dict[str, OntologyInfo],
             # Check all possible ways the namespace could appear at the end
             if namespace_iri.endswith(raw_namespace_part):
                 # Direct match (e.g., "om-2" at end of ".../om-2")
-                base_url = namespace_iri[:-len(raw_namespace_part)]
-            elif namespace_iri.endswith('/' + raw_namespace_part.rstrip('/')):
+                base_url = namespace_iri[: -len(raw_namespace_part)]
+            elif namespace_iri.endswith("/" + raw_namespace_part.rstrip("/")):
                 # With added slash (e.g., "/foaf/0.1" at end of ".../foaf/0.1")
-                base_url = namespace_iri[:-len(raw_namespace_part) - 1]
-            elif namespace_iri.endswith('#' + raw_namespace_part.rstrip('#')):
+                base_url = namespace_iri[: -len(raw_namespace_part) - 1]
+            elif namespace_iri.endswith("#" + raw_namespace_part.rstrip("#")):
                 # With added hash (e.g., "#ontology" at end of "...#ontology")
-                base_url = namespace_iri[:-len(raw_namespace_part) - 1]
+                base_url = namespace_iri[: -len(raw_namespace_part) - 1]
         else:
             # Fallback: entire IRI as base_url, empty namespace
             base_url = namespace_iri
             raw_namespace_part = ""
 
         # Generate Python identifier from the raw namespace part
-        python_name = sanitize_identifier(raw_namespace_part.rstrip('#/')) or "ontology"
+        python_name = sanitize_identifier(raw_namespace_part.rstrip("#/")) or "ontology"
         ctx.used_names.add(python_name)
 
         known_ontologies[base_iri] = OntologyInfo(
@@ -1873,11 +2091,17 @@ def infer_ontology_iri(node_iri: str, known_ontologies: Dict[str, OntologyInfo],
 
     return base_iri
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Class Extraction ==========================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
-def extract_classes(graph: Graph, known_ontologies: Dict[str, OntologyInfo], ctx: ExtractionContext) -> Dict[str, ClassInfo]:
+
+def extract_classes(
+    graph: Graph,
+    known_ontologies: Dict[str, OntologyInfo],
+    ctx: ExtractionContext,
+) -> Dict[str, ClassInfo]:
     """
     Extract all named classes (owl:Class or rdfs:Class) from the RDFLib graph and return a mapping from
     Python class name to ClassInfo, including labels, comments, superclasses, restrictions, and enumerations.
@@ -1934,7 +2158,7 @@ def extract_classes(graph: Graph, known_ontologies: Dict[str, OntologyInfo], ctx
                     builtin_classes = {
                         str(OWL.Thing),
                         str(RDFS.Resource),
-                        str(OWL.Nothing)
+                        str(OWL.Nothing),
                     }
 
                     if sup_iri not in builtin_classes:
@@ -1960,28 +2184,45 @@ def extract_classes(graph: Graph, known_ontologies: Dict[str, OntologyInfo], ctx
                     # Named class reference
                     if parsed["type"] == "NamedClass":
                         sup_name = ctx.iri2name_cls.get(str(parsed["iri"]))
-                        if sup_name and sup_name not in class_info.superclasses and sup_name != py_name:
+                        if (
+                            sup_name
+                            and sup_name not in class_info.superclasses
+                            and sup_name != py_name
+                        ):
                             class_info.superclasses.append(sup_name)
                     # Property restriction
                     elif parsed["type"] == "Restriction":
-                            # Build and add RestrictionNode
-                            rn = restriction_dict_to_kwargs(parsed)
-                            # see if there's any “real” data in rn beyond the two metadata fields
-                            real_fields = {k: v for k, v in rn.items() if k not in ("on_property", "bnode_id") and v is not None}
-                            if real_fields:
-                                class_info.restrictions.append(RestrictionNode(**rn))
+                        # Build and add RestrictionNode
+                        rn = restriction_dict_to_kwargs(parsed)
+                        # see if there's any “real” data in rn beyond the two metadata fields
+                        real_fields = {
+                            k: v
+                            for k, v in rn.items()
+                            if k not in ("on_property", "bnode_id") and v is not None
+                        }
+                        if real_fields:
+                            class_info.restrictions.append(RestrictionNode(**rn))
                     # Intersection
                     elif parsed["type"] == "Intersection":
                         # Add any named classes in the intersection
                         for cls in parsed.get("classes", []):
                             name = ctx.iri2name_cls.get(str(cls))
-                            if name and name not in class_info.superclasses and name != py_name:
+                            if (
+                                name
+                                and name not in class_info.superclasses
+                                and name != py_name
+                            ):
                                 class_info.superclasses.append(name)
                         # Add any property restrictions in the intersection
                         for rest in parsed.get("restrictions", []):
                             rn = restriction_dict_to_kwargs(rest)
                             # see if there's any “real” data in rn beyond the two metadata fields
-                            real_fields = {k: v for k, v in rn.items() if k not in ("on_property", "bnode_id") and v is not None}
+                            real_fields = {
+                                k: v
+                                for k, v in rn.items()
+                                if k not in ("on_property", "bnode_id")
+                                and v is not None
+                            }
                             if real_fields:
                                 class_info.restrictions.append(RestrictionNode(**rn))
 
@@ -2011,7 +2252,11 @@ def extract_classes(graph: Graph, known_ontologies: Dict[str, OntologyInfo], ctx
                     # Build and add RestrictionNode
                     rn = restriction_dict_to_kwargs(parsed)
                     # see if there's any “real” data in rn beyond the two metadata fields
-                    real_fields = {k: v for k, v in rn.items() if k not in ("on_property", "bnode_id") and v is not None}
+                    real_fields = {
+                        k: v
+                        for k, v in rn.items()
+                        if k not in ("on_property", "bnode_id") and v is not None
+                    }
                     if real_fields:
                         class_info.restrictions.append(RestrictionNode(**rn))
                 elif parsed["type"] == "Intersection":
@@ -2019,7 +2264,11 @@ def extract_classes(graph: Graph, known_ontologies: Dict[str, OntologyInfo], ctx
                     for rest in parsed.get("restrictions", []):
                         rn = restriction_dict_to_kwargs(rest)
                         # see if there's any “real” data in rn beyond the two metadata fields
-                        real_fields = {k: v for k, v in rn.items() if k not in ("on_property", "bnode_id") and v is not None}
+                        real_fields = {
+                            k: v
+                            for k, v in rn.items()
+                            if k not in ("on_property", "bnode_id") and v is not None
+                        }
                         if real_fields:
                             class_info.restrictions.append(RestrictionNode(**rn))
                     for cls in parsed.get("classes", []):
@@ -2038,11 +2287,17 @@ def extract_classes(graph: Graph, known_ontologies: Dict[str, OntologyInfo], ctx
 
     return classes
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Property Extraction =======================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
-def extract_properties(graph: Graph, known_ontologies: Dict[str, OntologyInfo], ctx: ExtractionContext) -> Dict[str, PropertyInfo]:
+
+def extract_properties(
+    graph: Graph,
+    known_ontologies: Dict[str, OntologyInfo],
+    ctx: ExtractionContext,
+) -> Dict[str, PropertyInfo]:
     """
     Extract all named object and datatype properties from the RDFLib graph and return a mapping from
     Python property name to PropertyInfo, including labels, comments, domain, range, and characteristics.
@@ -2077,7 +2332,9 @@ def extract_properties(graph: Graph, known_ontologies: Dict[str, OntologyInfo], 
             # Try to infer from explicit range
             for range_node in graph.objects(prop_node, RDFS.range):
                 if isinstance(range_node, URIRef):
-                    if str(range_node).startswith(str(XSD)) or str(range_node) == str(RDFS.Literal):
+                    if str(range_node).startswith(str(XSD)) or str(range_node) == str(
+                        RDFS.Literal
+                    ):
                         is_datatype_prop = True
                     else:
                         is_object_prop = True
@@ -2112,7 +2369,9 @@ def extract_properties(graph: Graph, known_ontologies: Dict[str, OntologyInfo], 
             labels=labels,
             comments=comments,
             is_defined_by=is_defined_by,
-            is_functional=is_functional_property(graph, prop_node), # Extract property characteristics
+            is_functional=is_functional_property(
+                graph, prop_node
+            ),  # Extract property characteristics
             is_inverse_functional=is_inverse_functional_property(graph, prop_node),
             is_transitive=is_transitive_property(graph, prop_node),
             is_symmetric=is_symmetric_property(graph, prop_node),
@@ -2122,7 +2381,7 @@ def extract_properties(graph: Graph, known_ontologies: Dict[str, OntologyInfo], 
             domains=[],
             ranges=[],
             sub_property_of=[],
-            inverse_of=None
+            inverse_of=None,
         )
 
         properties[py_name] = prop_info
@@ -2134,7 +2393,9 @@ def extract_properties(graph: Graph, known_ontologies: Dict[str, OntologyInfo], 
 
         # Extract domains (handling unions)
         for domain_node in graph.objects(prop_node, RDFS.domain):
-            parsed_domain = parse_class_expression(domain_node, graph, ctx, context="domain")
+            parsed_domain = parse_class_expression(
+                domain_node, graph, ctx, context="domain"
+            )
             if parsed_domain:
                 if parsed_domain["type"] == "NamedClass":
                     domain_name = ctx.iri2name_cls.get(str(parsed_domain["iri"]))
@@ -2153,28 +2414,42 @@ def extract_properties(graph: Graph, known_ontologies: Dict[str, OntologyInfo], 
                 if type_info_dict.get("type") == "Union":
                     # Handle union of types - add each member separately
                     for member_info in type_info_dict.get("members", []):
-                        if member_info and "type" not in member_info:  # Regular TypeInfo, not another union
+                        if (
+                            member_info and "type" not in member_info
+                        ):  # Regular TypeInfo, not another union
                             try:
                                 type_info = TypeInfo(**member_info)
                                 # Check for duplicates before adding
-                                if not any(existing.name == type_info.name and existing.iri == type_info.iri for existing in prop_info.ranges):
+                                if not any(
+                                    existing.name == type_info.name
+                                    and existing.iri == type_info.iri
+                                    for existing in prop_info.ranges
+                                ):
                                     prop_info.ranges.append(type_info)
                             except Exception:
                                 # Skip malformed type info
                                 continue
                 else:
                     # Handle single type
-                    if "type" not in type_info_dict:  # Ensure it's a regular TypeInfo dict
+                    if (
+                        "type" not in type_info_dict
+                    ):  # Ensure it's a regular TypeInfo dict
                         try:
                             type_info = TypeInfo(**type_info_dict)
                             # Check for duplicates before adding
-                            if not any(existing.name == type_info.name and existing.iri == type_info.iri for existing in prop_info.ranges):
+                            if not any(
+                                existing.name == type_info.name
+                                and existing.iri == type_info.iri
+                                for existing in prop_info.ranges
+                            ):
                                 prop_info.ranges.append(type_info)
                         except Exception:
                             # Skip malformed type info
                             continue
 
-        if not prop_info.ranges and is_datatype_property(graph, prop_node): # try to find some range for datatypes
+        if not prop_info.ranges and is_datatype_property(
+            graph, prop_node
+        ):  # try to find some range for datatypes
             literal_types = set()
             # Iterate all triples using this property as predicate
             for s, p, o in graph.triples((None, prop_node, None)):
@@ -2195,8 +2470,16 @@ def extract_properties(graph: Graph, known_ontologies: Dict[str, OntologyInfo], 
                     chosen_type_iri = "http://www.w3.org/2001/XMLSchema#integer"
                 else:
                     chosen_type_iri = sorted(literal_types)[0]
-                inferred_type = TypeInfo(name=xsd_to_python_type_name(chosen_type_iri), iri=chosen_type_iri, is_datatype=True)
-                if not any(existing.name == inferred_type.name and existing.iri == inferred_type.iri for existing in prop_info.ranges):
+                inferred_type = TypeInfo(
+                    name=xsd_to_python_type_name(chosen_type_iri),
+                    iri=chosen_type_iri,
+                    is_datatype=True,
+                )
+                if not any(
+                    existing.name == inferred_type.name
+                    and existing.iri == inferred_type.iri
+                    for existing in prop_info.ranges
+                ):
                     prop_info.ranges.append(inferred_type)
 
         # Extract subPropertyOf
@@ -2219,7 +2502,10 @@ def extract_properties(graph: Graph, known_ontologies: Dict[str, OntologyInfo], 
 
     return properties
 
-def associate_properties_with_classes(classes: Dict[str, ClassInfo], properties: Dict[str, PropertyInfo]) -> None:
+
+def associate_properties_with_classes(
+    classes: Dict[str, ClassInfo], properties: Dict[str, PropertyInfo]
+) -> None:
     """
     Add property names to the ClassInfo.properties list for all domain classes specified by each property.
     Mutates the 'classes' dictionary in place.
@@ -2238,11 +2524,18 @@ def associate_properties_with_classes(classes: Dict[str, ClassInfo], properties:
             if prop_name in properties and prop_name not in class_info.properties:
                 class_info.properties.append(prop_name)
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Instance Extraction =======================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
-def extract_instances(graph: Graph, known_classes: Dict[str, ClassInfo], known_ontologies: Dict[str, OntologyInfo], ctx: ExtractionContext) -> Dict[str, InstanceInfo]:
+
+def extract_instances(
+    graph: Graph,
+    known_classes: Dict[str, ClassInfo],
+    known_ontologies: Dict[str, OntologyInfo],
+    ctx: ExtractionContext,
+) -> Dict[str, InstanceInfo]:
     """
     Extract all named individuals (instances) from the RDFLib graph and return a mapping from
     Python instance name to InstanceInfo, including types, labels, comments, and property values.
@@ -2262,17 +2555,17 @@ def extract_instances(graph: Graph, known_classes: Dict[str, ClassInfo], known_o
         for type_iri in type_iris:
             type_iri_str = str(type_iri)
             # Exclude meta-types (e.g. NamedIndividual, Thing, any RDF class)
-            if type_iri_str != str(OWL.NamedIndividual) and type_iri_str != str(OWL.Thing) and not type_iri_str.startswith(str(RDF)):
+            if (
+                type_iri_str != str(OWL.NamedIndividual)
+                and type_iri_str != str(OWL.Thing)
+                and not type_iri_str.startswith(str(RDF))
+            ):
                 type_name = ctx.iri2name_cls.get(type_iri_str)
                 if type_name and type_name not in types:
                     types.append(type_name)
 
         # Create InstanceInfo
-        inst_info = InstanceInfo(
-            name=py_name,
-            iri=inst_iri,
-            types=types
-        )
+        inst_info = InstanceInfo(name=py_name, iri=inst_iri, types=types)
 
         instances[py_name] = inst_info
 
@@ -2294,23 +2587,34 @@ def extract_instances(graph: Graph, known_classes: Dict[str, ClassInfo], known_o
                 if isinstance(val, Literal):
                     property_values[k].append(normalize_literal(val))
                 elif isinstance(val, URIRef):
-                    property_values[k].append(ctx.iri2name_inst.get(str(val), iri_to_python_name(val)))
+                    property_values[k].append(
+                        ctx.iri2name_inst.get(str(val), iri_to_python_name(val))
+                    )
                 else:
                     property_values[k].append(str(val))
         inst_info.property_values = property_values
 
         # Extract extra OWL metadata
-        owl_metadata = extract_owl_metadata(graph, inst_node, ctx, node_type="individual")
+        owl_metadata = extract_owl_metadata(
+            graph, inst_node, ctx, node_type="individual"
+        )
         if owl_metadata:
             inst_info.owl_metadata = owl_metadata
 
     return instances
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Main Assembly =============================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
-def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionContext, node_type: str = "class") -> Dict[str, Any]:
+
+def extract_owl_metadata(
+    graph: Graph,
+    node: IdentifiedNode,
+    ctx: ExtractionContext,
+    node_type: str = "class",
+) -> Dict[str, Any]:
     """
     Extract OWL properties that don't have direct Python representations
     but should be documented.
@@ -2319,7 +2623,9 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
     """
     metadata = {}
 
-    def _parse_simple_class_expr(expr_node: IdentifiedNode, depth: int = 0) -> Optional[Union[str, Dict[str, Any]]]:
+    def _parse_simple_class_expr(
+        expr_node: IdentifiedNode, depth: int = 0
+    ) -> Optional[Union[str, Dict[str, Any]]]:
         """
         Parse class expressions with limited depth, skipping what we handle elsewhere.
         """
@@ -2375,9 +2681,14 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
                         parsed_members.append(parsed)
 
                 # Only return if it's not just classes + restrictions (which we handle)
-                if parsed_members and not (has_restriction and all(isinstance(p, str) for p in parsed_members)):
+                if parsed_members and not (
+                    has_restriction and all(isinstance(p, str) for p in parsed_members)
+                ):
                     if len(parsed_members) > 1:
-                        return {"type": "owl:intersectionOf", "members": parsed_members}
+                        return {
+                            "type": "owl:intersectionOf",
+                            "members": parsed_members,
+                        }
                     elif len(parsed_members) == 1:
                         return parsed_members[0]
 
@@ -2420,7 +2731,11 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
         # Deprecated
         deprecated = graph.value(node, OWL.deprecated)
         if deprecated is not None:
-            metadata["owl:deprecated"] = normalize_literal(deprecated) if isinstance(deprecated, Literal) else bool(deprecated)
+            metadata["owl:deprecated"] = (
+                normalize_literal(deprecated)
+                if isinstance(deprecated, Literal)
+                else bool(deprecated)
+            )
 
     elif node_type == "class":
         # Disjoint classes
@@ -2488,7 +2803,9 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
                 if node in members:
                     other_members = [
                         ctx.iri2name_cls.get(str(m), iri_to_python_name(m))
-                        for m in members if m != node and isinstance(m, URIRef)]
+                        for m in members
+                        if m != node and isinstance(m, URIRef)
+                    ]
                     if other_members:
                         metadata["owl:AllDisjointClasses"] = other_members
                         break
@@ -2498,7 +2815,11 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
         for key in graph.objects(node, OWL.hasKey):
             if isinstance(key, BNode) and is_rdf_list(key, graph):
                 key_props = parse_rdf_list(key, graph)
-                key_names = [ctx.iri2name_prop.get(str(p), iri_to_python_name(p)) for p in key_props if isinstance(p, URIRef)]
+                key_names = [
+                    ctx.iri2name_prop.get(str(p), iri_to_python_name(p))
+                    for p in key_props
+                    if isinstance(p, URIRef)
+                ]
                 if key_names:
                     has_keys.append(key_names)
         if has_keys:
@@ -2507,14 +2828,22 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
         # Deprecated
         deprecated = graph.value(node, OWL.deprecated)
         if deprecated is not None:
-            metadata["owl:deprecated"] = normalize_literal(deprecated) if isinstance(deprecated, Literal) else bool(deprecated)
+            metadata["owl:deprecated"] = (
+                normalize_literal(deprecated)
+                if isinstance(deprecated, Literal)
+                else bool(deprecated)
+            )
 
     elif node_type == "property":
         # Property chains
         prop_chain = graph.value(node, OWL.propertyChainAxiom)
         if prop_chain and is_rdf_list(prop_chain, graph):
             chain = parse_rdf_list(prop_chain, graph)
-            chain_names = [ctx.iri2name_prop.get(str(p), iri_to_python_name(p)) for p in chain if isinstance(p, URIRef)]
+            chain_names = [
+                ctx.iri2name_prop.get(str(p), iri_to_python_name(p))
+                for p in chain
+                if isinstance(p, URIRef)
+            ]
             if chain_names:
                 metadata["owl:propertyChainAxiom"] = chain_names
 
@@ -2522,7 +2851,9 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
         equivalent_props = []
         for equiv in graph.objects(node, OWL.equivalentProperty):
             if isinstance(equiv, URIRef):
-                equiv_name = ctx.iri2name_prop.get(str(equiv),iri_to_python_name(equiv))
+                equiv_name = ctx.iri2name_prop.get(
+                    str(equiv), iri_to_python_name(equiv)
+                )
                 equivalent_props.append(equiv_name)
         if equivalent_props:
             metadata["owl:equivalentProperty"] = equivalent_props
@@ -2531,7 +2862,9 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
         disjoint_props = []
         for disjoint in graph.objects(node, OWL.propertyDisjointWith):
             if isinstance(disjoint, URIRef):
-                disjoint_name = ctx.iri2name_prop.get(str(disjoint), iri_to_python_name(disjoint))
+                disjoint_name = ctx.iri2name_prop.get(
+                    str(disjoint), iri_to_python_name(disjoint)
+                )
                 disjoint_props.append(disjoint_name)
         if disjoint_props:
             metadata["owl:propertyDisjointWith"] = disjoint_props
@@ -2542,7 +2875,11 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
             if members_node is not None:
                 members = parse_rdf_list(members_node, graph)
                 if node in members:
-                    other_members = [ctx.iri2name_prop.get(str(m), iri_to_python_name(m)) for m in members if m != node and isinstance(m, URIRef)]
+                    other_members = [
+                        ctx.iri2name_prop.get(str(m), iri_to_python_name(m))
+                        for m in members
+                        if m != node and isinstance(m, URIRef)
+                    ]
                     if other_members:
                         metadata["owl:AllDisjointProperties"] = other_members
                         break
@@ -2550,7 +2887,11 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
         # Deprecated
         deprecated = graph.value(node, OWL.deprecated)
         if deprecated is not None:
-            metadata["owl:deprecated"] = normalize_literal(deprecated) if isinstance(deprecated, Literal) else bool(deprecated)
+            metadata["owl:deprecated"] = (
+                normalize_literal(deprecated)
+                if isinstance(deprecated, Literal)
+                else bool(deprecated)
+            )
 
     elif node_type == "individual":
         # Same as
@@ -2581,7 +2922,9 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
                 if node in members:
                     other_members = [
                         ctx.iri2name_inst.get(str(m), iri_to_python_name(m))
-                        for m in members if m != node and isinstance(m, URIRef)]
+                        for m in members
+                        if m != node and isinstance(m, URIRef)
+                    ]
                     if other_members:
                         metadata["owl:AllDifferent"] = other_members
                         break
@@ -2589,7 +2932,11 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
         # Deprecated
         deprecated = graph.value(node, OWL.deprecated)
         if deprecated is not None:
-            metadata["owl:deprecated"] = normalize_literal(deprecated) if isinstance(deprecated, Literal) else bool(deprecated)
+            metadata["owl:deprecated"] = (
+                normalize_literal(deprecated)
+                if isinstance(deprecated, Literal)
+                else bool(deprecated)
+            )
 
     COMMON_PREFIXES = {
         str(OWL): "owl",
@@ -2604,7 +2951,7 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
         "http://xmlns.com/foaf/0.1/": "foaf",
         "http://schema.org/": "schema",
         "http://usefulinc.com/ns/doap#": "doap",
-        "http://www.w3.org/ns/prov#": "prov"
+        "http://www.w3.org/ns/prov#": "prov",
     }
 
     # For all types: custom annotation properties (and rdfs.seeAlso)
@@ -2614,17 +2961,36 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
 
     skip = set(STANDARD_ANNOTATION_MAP.keys())
     # Add common structural predicates that are not annotations
-    skip.update({
-        RDF.type, RDFS.subClassOf, RDFS.subPropertyOf,
-        RDFS.domain, RDFS.range,
-        OWL.imports, OWL.equivalentClass, OWL.disjointWith,
-        OWL.complementOf, OWL.unionOf, OWL.intersectionOf, OWL.oneOf,
-        OWL.allValuesFrom, OWL.someValuesFrom, OWL.hasValue,
-        OWL.cardinality, OWL.minCardinality, OWL.maxCardinality,
-        OWL.onProperty, OWL.onClass, OWL.onDatatype,
-        OWL.withRestrictions, OWL.inverseOf, OWL.sameAs,
-        OWL.differentFrom, OWL.distinctMembers,
-    })
+    skip.update(
+        {
+            RDF.type,
+            RDFS.subClassOf,
+            RDFS.subPropertyOf,
+            RDFS.domain,
+            RDFS.range,
+            OWL.imports,
+            OWL.equivalentClass,
+            OWL.disjointWith,
+            OWL.complementOf,
+            OWL.unionOf,
+            OWL.intersectionOf,
+            OWL.oneOf,
+            OWL.allValuesFrom,
+            OWL.someValuesFrom,
+            OWL.hasValue,
+            OWL.cardinality,
+            OWL.minCardinality,
+            OWL.maxCardinality,
+            OWL.onProperty,
+            OWL.onClass,
+            OWL.onDatatype,
+            OWL.withRestrictions,
+            OWL.inverseOf,
+            OWL.sameAs,
+            OWL.differentFrom,
+            OWL.distinctMembers,
+        }
+    )
 
     custom_annotations = []
     for pred, obj in graph.predicate_objects(node):
@@ -2632,17 +2998,17 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
             continue
 
         is_annotation = (
-                (pred, RDF.type, OWL.AnnotationProperty) in graph or
-                str(pred).startswith("http://purl.org/dc/elements/1.1/") or
-                str(pred).startswith("http://purl.org/dc/terms/") or
-                str(pred).startswith("http://www.w3.org/2004/02/skos/core#") or
-                str(pred).startswith("http://xmlns.com/foaf/0.1/") or
-                str(pred).startswith("http://purl.org/vocab/vann/") or
-                str(pred).startswith("http://www.w3.org/ns/prov#") or
-                str(pred).startswith("http://usefulinc.com/ns/doap#") or
-                str(pred).startswith("http://purl.org/ontology/bibo/") or
-                str(pred).startswith("http://schema.org/") or
-                str(pred).startswith("http://www.wurvoc.org/bibliography/om-2/")
+            (pred, RDF.type, OWL.AnnotationProperty) in graph
+            or str(pred).startswith("http://purl.org/dc/elements/1.1/")
+            or str(pred).startswith("http://purl.org/dc/terms/")
+            or str(pred).startswith("http://www.w3.org/2004/02/skos/core#")
+            or str(pred).startswith("http://xmlns.com/foaf/0.1/")
+            or str(pred).startswith("http://purl.org/vocab/vann/")
+            or str(pred).startswith("http://www.w3.org/ns/prov#")
+            or str(pred).startswith("http://usefulinc.com/ns/doap#")
+            or str(pred).startswith("http://purl.org/ontology/bibo/")
+            or str(pred).startswith("http://schema.org/")
+            or str(pred).startswith("http://www.wurvoc.org/bibliography/om-2/")
         )
 
         if is_annotation:
@@ -2652,7 +3018,7 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
             # Try to replace with CURIE if in COMMON_PREFIXES
             for base, prefix in COMMON_PREFIXES.items():
                 if pred_iri.startswith(base):
-                    local = pred_iri[len(base):].lstrip("#/")
+                    local = pred_iri[len(base) :].lstrip("#/")
                     prop_name = f"{prefix}:{local}"
                     break  # Stop after first match
 
@@ -2672,8 +3038,14 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
                 prop_uri = URIRef(pred_iri)
                 desc = describe_annotation_property(graph, prop_uri)
                 ann_dict = {
-                    "annotation": pred_iri, # changed from prop_name
-                    "values": [normalize_literal(obj) if isinstance(obj, Literal) else str(obj)]
+                    "annotation": pred_iri,  # changed from prop_name
+                    "values": [
+                        (
+                            normalize_literal(obj)
+                            if isinstance(obj, Literal)
+                            else str(obj)
+                        )
+                    ],
                 }
                 if desc.get("label") is not None:
                     ann_dict["label"] = desc["label"]
@@ -2689,7 +3061,9 @@ def extract_owl_metadata(graph: Graph, node: IdentifiedNode, ctx: ExtractionCont
     return metadata
 
 
-def create_all_mappings(graph: Graph) -> Tuple[Dict[str, OntologyInfo], ExtractionContext]:
+def create_all_mappings(
+    graph: Graph,
+) -> Tuple[Dict[str, OntologyInfo], ExtractionContext]:
     """
     Create all IRI to Python name mappings in a single pass.
     Returns ontologies dict and populated context.
@@ -2700,7 +3074,9 @@ def create_all_mappings(graph: Graph) -> Tuple[Dict[str, OntologyInfo], Extracti
     ontologies = collect_explicit_ontologies(graph, ctx)
 
     # 2. Map all classes
-    all_class_nodes = set(graph.subjects(RDF.type, OWL.Class)) | set(graph.subjects(RDF.type, RDFS.Class))
+    all_class_nodes = set(graph.subjects(RDF.type, OWL.Class)) | set(
+        graph.subjects(RDF.type, RDFS.Class)
+    )
     for class_node in all_class_nodes:
         if isinstance(class_node, URIRef):
             iri = str(class_node)
@@ -2711,14 +3087,16 @@ def create_all_mappings(graph: Graph) -> Tuple[Dict[str, OntologyInfo], Extracti
                     ensure_ontology_registered(is_defined_by, ontologies, graph, ctx)
                 else:
                     # Fallback: infer from IRI and known ontologies
-                    is_defined_by = infer_ontology_iri(iri, ontologies,graph, ctx)
+                    is_defined_by = infer_ontology_iri(iri, ontologies, graph, ctx)
 
                 prefix = ontologies[is_defined_by].namespace
                 py_name = make_unique_pyname(iri, prefix, ctx)
                 ctx.iri2name_cls[iri] = py_name
 
     # 3. Map all properties
-    all_property_nodes = set(graph.subjects(RDF.type, OWL.ObjectProperty)) | set(graph.subjects(RDF.type, OWL.DatatypeProperty))
+    all_property_nodes = set(graph.subjects(RDF.type, OWL.ObjectProperty)) | set(
+        graph.subjects(RDF.type, OWL.DatatypeProperty)
+    )
     for prop_node in all_property_nodes:
         if isinstance(prop_node, URIRef):
             iri = str(prop_node)
@@ -2756,7 +3134,11 @@ def create_all_mappings(graph: Graph) -> Tuple[Dict[str, OntologyInfo], Extracti
             types = []
             for type_iri in type_iris:
                 type_iri_str = str(type_iri)
-                if (type_iri_str != str(OWL.NamedIndividual) and type_iri_str != str(OWL.Thing) and not type_iri_str.startswith(str(RDF))):
+                if (
+                    type_iri_str != str(OWL.NamedIndividual)
+                    and type_iri_str != str(OWL.Thing)
+                    and not type_iri_str.startswith(str(RDF))
+                ):
                     type_name = ctx.iri2name_cls.get(type_iri_str)
                     if type_name not in types and type_name:
                         types.append(type_name)
@@ -2767,16 +3149,20 @@ def create_all_mappings(graph: Graph) -> Tuple[Dict[str, OntologyInfo], Extracti
                 # Find the first type that exists in known_classes
                 for type_name in types:
                     if type_name in ctx.iri2name_cls.values():
-                        for k,v in ctx.iri2name_cls.items():
+                        for k, v in ctx.iri2name_cls.items():
                             if ctx.iri2name_cls[k] == type_name:
                                 class_node = URIRef(k)
-                                annotations = extract_standard_annotations(graph, class_node)
+                                annotations = extract_standard_annotations(
+                                    graph, class_node
+                                )
                                 is_defined_by = None
                                 if annotations.get("is_defined_by"):
                                     is_defined_by = str(annotations["is_defined_by"][0])
                                 else:
                                     # Fallback: infer from IRI and known ontologies
-                                    is_defined_by = infer_ontology_iri(iri, ontologies, graph, ctx)
+                                    is_defined_by = infer_ontology_iri(
+                                        iri, ontologies, graph, ctx
+                                    )
                                 if is_defined_by:
                                     class_prefix = ontologies[is_defined_by].namespace
 
@@ -2787,6 +3173,7 @@ def create_all_mappings(graph: Graph) -> Tuple[Dict[str, OntologyInfo], Extracti
             ctx.iri2name_inst[iri] = py_name
 
     return ontologies, ctx
+
 
 def extract_complete_ontology(graph: Graph) -> Metamodel:
     """
@@ -2811,6 +3198,6 @@ def extract_complete_ontology(graph: Graph) -> Metamodel:
         ontologies=ontologies,
         classes=classes,
         properties=properties,
-        instances=instances
+        instances=instances,
     )
     return metamodel

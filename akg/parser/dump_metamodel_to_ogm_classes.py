@@ -46,6 +46,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from akg.parser.metamodels import Metamodel, OntologyInfo, PropertyInfo, RestrictionNode
 
+
 @dataclass
 class ConditionalImports:
     ogm_imports: List[str] = field(default_factory=list)
@@ -53,12 +54,14 @@ class ConditionalImports:
     typing_imports: List[str] = field(default_factory=list)
     other_imports: List[str] = field(default_factory=list)
 
+
 # Global registry mapping (class_name, property_name) -> is_list_type (boolean helper for annotated field generation)
 PROPERTY_LISTNESS_REGISTRY = {}
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Dumping Logic: Docstrings and Imports =======================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def generate_imports(conditional_imports: ConditionalImports) -> List[str]:
     """
@@ -80,6 +83,7 @@ def generate_imports(conditional_imports: ConditionalImports) -> List[str]:
 
     return lines
 
+
 def generate_script_docstring(metamodel: Metamodel, input_file: str) -> List[str]:
     """
     Generate file header with metadata.
@@ -91,17 +95,17 @@ def generate_script_docstring(metamodel: Metamodel, input_file: str) -> List[str
 
     lines = [
         '"""',
-        'Auto-generated Pydantic/OGM models from OWL ontologies or RDF Knowledge Graph',
-        f'Generated from input file: {Path(input_file).name}',
-        f'Generated (UTC): {timestamp}',
-        '',
-        'Ontologies:'
+        "Auto-generated Pydantic/OGM models from OWL ontologies or RDF Knowledge Graph",
+        f"Generated from input file: {Path(input_file).name}",
+        f"Generated (UTC): {timestamp}",
+        "",
+        "Ontologies:",
     ]
 
     for ont in sorted(metamodel.ontologies.values(), key=lambda o: o.python_name):
-        lines.append(f'  - {ont.python_name}: {ont.namespace_iri}')
+        lines.append(f"  - {ont.python_name}: {ont.namespace_iri}")
         if ont.title:
-            lines.append(f'    Title: {ont.title!r}')
+            lines.append(f"    Title: {ont.title!r}")
         if ont.creators:
             lines.append(f'    Creators: {", ".join(ont.creators)!r}')
 
@@ -109,41 +113,60 @@ def generate_script_docstring(metamodel: Metamodel, input_file: str) -> List[str
     lines.append("")
     return lines
 
-def format_extra_metadata_for_docstring(owl_metadata: dict, indent: int = 4) -> list[str]:
+
+def format_extra_metadata_for_docstring(
+    owl_metadata: dict, indent: int = 4
+) -> list[str]:
     """
     Formats owl_metadata for human-readable docstring output, avoiding dict syntax.
     """
     lines = []
     IND = " " * indent
     for key, value in owl_metadata.items():
-        if key == 'unsupported_restrictions':
-            lines.append(f"{IND}Unsupported OWL Restrictions (documented for reference):")
+        if key == "unsupported_restrictions":
+            lines.append(
+                f"{IND}Unsupported OWL Restrictions (documented for reference):"
+            )
             for prop_name, restrictions in value.items():
                 lines.append(f"{IND*2}Property '{prop_name}':")
                 for restriction in restrictions:
-                    if 'someValuesFrom' in restriction:
-                        lines.append(f"{IND*3}- owl:someValuesFrom: {restriction['someValuesFrom']}")
-                    elif 'allValuesFrom' in restriction:
-                        lines.append(f"{IND*3}- owl:allValuesFrom: {restriction['allValuesFrom']}")
+                    if "someValuesFrom" in restriction:
+                        lines.append(
+                            f"{IND*3}- owl:someValuesFrom: {restriction['someValuesFrom']}"
+                        )
+                    elif "allValuesFrom" in restriction:
+                        lines.append(
+                            f"{IND*3}- owl:allValuesFrom: {restriction['allValuesFrom']}"
+                        )
                     # Add other restriction types as needed
                     for k, v in restriction.items():
-                        if k not in ['on_property', 'someValuesFrom', 'allValuesFrom']:
+                        if k not in [
+                            "on_property",
+                            "someValuesFrom",
+                            "allValuesFrom",
+                        ]:
                             lines.append(f"{IND*3}- {k}: {v}")
 
         # Title-case and pretty print the key
-        elif key == 'custom_annotations' and isinstance(value, list):
+        elif key == "custom_annotations" and isinstance(value, list):
             # lines.append("")
             lines.append(f"{IND}Custom Annotations:")
             for annotation in value:
                 lines.append(f"{IND*2}- annotation: {annotation.get('annotation')!r}")
-                if 'label' in annotation:
+                if "label" in annotation:
                     lines.append(f"{IND*3}annotation label: {annotation['label']!r}")
-                if 'description' in annotation:
-                    lines.append(f"{IND*3}annotation description: {annotation['description']!r}")
-                if 'comment' in annotation:
-                    lines.append(f"{IND*3}annotation comment: {annotation['comment']!r}")
-                if 'values' in annotation:
-                    lines.append(f"{IND*3}value(s): {', '.join(map(str, annotation['values']))!r}")
+                if "description" in annotation:
+                    lines.append(
+                        f"{IND*3}annotation description: {annotation['description']!r}"
+                    )
+                if "comment" in annotation:
+                    lines.append(
+                        f"{IND*3}annotation comment: {annotation['comment']!r}"
+                    )
+                if "values" in annotation:
+                    lines.append(
+                        f"{IND*3}value(s): {', '.join(map(str, annotation['values']))!r}"
+                    )
         elif isinstance(value, list):
             joined = ", ".join(str(v) for v in value)
             lines.append(f"{IND}{key}: {joined}")
@@ -151,19 +174,21 @@ def format_extra_metadata_for_docstring(owl_metadata: dict, indent: int = 4) -> 
             lines.append(f"{IND}{key}: {value}")
     return lines
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Dumping Logic: Ontologies ===================================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def generate_ontologies(metamodel: Metamodel, ctx: ConditionalImports) -> List[str]:
     """
     Generate ontology classes with metadata for each ontology.
     """
     lines = [
-           "",
-           "# ==========================================================================================",
-           "#                                       ONTOLOGIES",
-           "# ==========================================================================================",
+        "",
+        "# ==========================================================================================",
+        "#                                       ONTOLOGIES",
+        "# ==========================================================================================",
     ]
 
     has_some_ontology = False
@@ -185,15 +210,21 @@ def generate_ontologies(metamodel: Metamodel, ctx: ConditionalImports) -> List[s
         if ont.identifiers:
             docstring_lines.append(f"Identifier(s): {', '.join(ont.identifiers)!r}")
         if ont.owl_metadata:
-            docstring_lines.append(f"Extra Metadata/Annotations/Semantics for {ont.python_name}:")
-            docstring_lines.extend(format_extra_metadata_for_docstring(ont.owl_metadata, indent=4))
+            docstring_lines.append(
+                f"Extra Metadata/Annotations/Semantics for {ont.python_name}:"
+            )
+            docstring_lines.extend(
+                format_extra_metadata_for_docstring(ont.owl_metadata, indent=4)
+            )
         return docstring_lines
 
-    for ont in sorted(metamodel.ontologies.values(), key=lambda o: o.python_name): # sort alphabetically for consistency
+    for ont in sorted(
+        metamodel.ontologies.values(), key=lambda o: o.python_name
+    ):  # sort alphabetically for consistency
         if "BaseOntology" not in ctx.ogm_imports:
             ctx.ogm_imports.append("BaseOntology")
 
-        lines.append(f"\nclass {ont.python_name}(BaseOntology):") # header
+        lines.append(f"\nclass {ont.python_name}(BaseOntology):")  # header
         ### DOCSTRING ###
         docstring = _ontology_docstring(ont)
         if docstring:
@@ -212,20 +243,22 @@ def generate_ontologies(metamodel: Metamodel, ctx: ConditionalImports) -> List[s
         # if ont.namespace_iri:
         #     lines.append(f'    namespace_iri = "{ont.namespace_iri}"')
         if ont.comments:
-            lines.append(f'    rdfs_comment = {repr(set(ont.comments))}')
+            lines.append(f"    rdfs_comment = {repr(set(ont.comments))}")
         if ont.owl_version_info:
-            lines.append(f'    owl_versionInfo = {ont.owl_version_info!r}')
+            lines.append(f"    owl_versionInfo = {ont.owl_version_info!r}")
 
-        lines.append("") # blank line after each ontology class
+        lines.append("")  # blank line after each ontology class
 
     if has_some_ontology:
         return lines
     else:
         return []
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Dumping Logic: Properties ===================================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def _property_docstring(prop_info: PropertyInfo) -> list[str]:
     """
@@ -248,11 +281,18 @@ def _property_docstring(prop_info: PropertyInfo) -> list[str]:
         lines.append(f"Inverse of: {prop_info.inverse_of}")
     if prop_info.owl_metadata:
         lines.append(f"Extra Metadata/Annotations/Semantics for {prop_info.name}:")
-        lines.extend(format_extra_metadata_for_docstring(prop_info.owl_metadata, indent=4))
+        lines.extend(
+            format_extra_metadata_for_docstring(prop_info.owl_metadata, indent=4)
+        )
     return lines
 
 
-def generate_object_properties(metamodel: Metamodel, ordered_ontology_data: dict, ctx: ConditionalImports, style: str = "explicit") -> list[str]:
+def generate_object_properties(
+    metamodel: Metamodel,
+    ordered_ontology_data: dict,
+    ctx: ConditionalImports,
+    style: str = "explicit",
+) -> list[str]:
     """
     Supports two styles for property generation:
     - explicit (default): Each property as a Python class with metadata.
@@ -263,12 +303,14 @@ def generate_object_properties(metamodel: Metamodel, ordered_ontology_data: dict
         "# ==========================================================================================",
         "#                                OBJECT PROPERTIES",
         "# ==========================================================================================",
-        ""
+        "",
     ]
 
     has_some_object_property = False
 
-    for onto_info in sorted(metamodel.ontologies.values(), key=lambda o: o.namespace_iri):
+    for onto_info in sorted(
+        metamodel.ontologies.values(), key=lambda o: o.namespace_iri
+    ):
         prop_names = ordered_ontology_data[onto_info.namespace_iri][1]
         for prop_name in prop_names:
             prop_info = metamodel.properties[prop_name]
@@ -278,23 +320,37 @@ def generate_object_properties(metamodel: Metamodel, ordered_ontology_data: dict
 
             has_some_object_property = True
 
-            if style == "compact": # e.g.) hasDenominator = Ontology.create_object_property('hasDenominator')
-                ont_python_name = metamodel.ontologies[prop_info.is_defined_by].python_name
+            if (
+                style == "compact"
+            ):  # e.g.) hasDenominator = Ontology.create_object_property('hasDenominator')
+                ont_python_name = metamodel.ontologies[
+                    prop_info.is_defined_by
+                ].python_name
                 base_classes = []
                 for super_prop in prop_info.sub_property_of:
                     super_info = metamodel.properties[super_prop]
                     if super_info.is_object_property or super_info.is_transitive:
                         base_classes.append(super_prop)
                 if base_classes:
-                    lines.append(f"{prop_name} = {base_classes[0]}.create_from_base('{prop_name}', {ont_python_name})")
+                    lines.append(
+                        f"{prop_name} = {base_classes[0]}.create_from_base('{prop_name}', {ont_python_name})"
+                    )
                 elif prop_info.is_transitive:
-                    lines.append(f"{prop_name} = {ont_python_name}.create_transitive_property('{prop_name}')")
+                    lines.append(
+                        f"{prop_name} = {ont_python_name}.create_transitive_property('{prop_name}')"
+                    )
                 else:
-                    lines.append(f"{prop_name} = {ont_python_name}.create_object_property('{prop_name}')")
+                    lines.append(
+                        f"{prop_name} = {ont_python_name}.create_object_property('{prop_name}')"
+                    )
                 if prop_info.labels:
-                    lines.append(f"{prop_name}.rdfs_label_clz = {repr(set(prop_info.labels))}")
+                    lines.append(
+                        f"{prop_name}.rdfs_label_clz = {repr(set(prop_info.labels))}"
+                    )
                 if prop_info.comments:
-                    lines.append(f"{prop_name}.rdfs_comment_clz = {repr(set(prop_info.comments))}")
+                    lines.append(
+                        f"{prop_name}.rdfs_comment_clz = {repr(set(prop_info.comments))}"
+                    )
                 # lines.append(f"{prop_name}.predicate_iri = {repr(prop_info.iri)}")
                 docstring_lines = _property_docstring(prop_info)
                 if docstring_lines:
@@ -304,7 +360,7 @@ def generate_object_properties(metamodel: Metamodel, ordered_ontology_data: dict
                     lines.append('"""')
                 lines.append("")  # blank line after each property
 
-            else: # Explicit/class-based (default)
+            else:  # Explicit/class-based (default)
                 if prop_info.is_transitive:
                     if "TransitiveProperty" not in ctx.ogm_imports:
                         ctx.ogm_imports.append("TransitiveProperty")
@@ -318,7 +374,11 @@ def generate_object_properties(metamodel: Metamodel, ordered_ontology_data: dict
                     if super_info.is_object_property or super_info.is_transitive:
                         base_classes.append(super_prop)
                 if not base_classes:
-                    base_classes.append("TransitiveProperty" if prop_info.is_transitive else "ObjectProperty")
+                    base_classes.append(
+                        "TransitiveProperty"
+                        if prop_info.is_transitive
+                        else "ObjectProperty"
+                    )
                 bases_str = ", ".join(base_classes)
 
                 lines.append(f"class {prop_name}({bases_str}):")
@@ -329,13 +389,17 @@ def generate_object_properties(metamodel: Metamodel, ordered_ontology_data: dict
                         lines.append(f"    {line}")
                     lines.append('    """')
 
-                ont_python_name = metamodel.ontologies[prop_info.is_defined_by].python_name
-                lines.append(f'    rdfs_isDefinedBy = {ont_python_name}')
+                ont_python_name = metamodel.ontologies[
+                    prop_info.is_defined_by
+                ].python_name
+                lines.append(f"    rdfs_isDefinedBy = {ont_python_name}")
                 # lines.append(f'    predicate_iri = {repr(prop_info.iri)}')
                 if prop_info.comments:
-                    lines.append(f'    rdfs_comment_clz = {repr(set(prop_info.comments))}')
+                    lines.append(
+                        f"    rdfs_comment_clz = {repr(set(prop_info.comments))}"
+                    )
                 if prop_info.labels:
-                    lines.append(f'    rdfs_label_clz = {repr(set(prop_info.labels))}')
+                    lines.append(f"    rdfs_label_clz = {repr(set(prop_info.labels))}")
                 lines.append("")
 
     if has_some_object_property:
@@ -343,7 +407,13 @@ def generate_object_properties(metamodel: Metamodel, ordered_ontology_data: dict
     else:
         return []
 
-def generate_datatype_properties(metamodel: Metamodel, ordered_ontology_data: dict, ctx: ConditionalImports, style: str = "explicit") -> list[str]:
+
+def generate_datatype_properties(
+    metamodel: Metamodel,
+    ordered_ontology_data: dict,
+    ctx: ConditionalImports,
+    style: str = "explicit",
+) -> list[str]:
     """
     Supports two styles for property generation:
     - explicit (default): Each property as a Python class with metadata.
@@ -354,12 +424,14 @@ def generate_datatype_properties(metamodel: Metamodel, ordered_ontology_data: di
         "# ==========================================================================================",
         "#                               DATATYPE PROPERTIES",
         "# ==========================================================================================",
-        ""
+        "",
     ]
 
     has_some_datatype_property = False
 
-    for onto_info in sorted(metamodel.ontologies.values(), key=lambda o: o.namespace_iri):
+    for onto_info in sorted(
+        metamodel.ontologies.values(), key=lambda o: o.namespace_iri
+    ):
         prop_names = ordered_ontology_data[onto_info.namespace_iri][1]
         for prop_name in prop_names:
             prop_info = metamodel.properties[prop_name]
@@ -374,16 +446,28 @@ def generate_datatype_properties(metamodel: Metamodel, ordered_ontology_data: di
                 if super_info.is_datatype_property:
                     base_classes.append(super_prop)
 
-            if style == "compact": # e.g.) hasDenominator = Ontology.create_object_property('hasDenominator')
-                ont_python_name = metamodel.ontologies[prop_info.is_defined_by].python_name
+            if (
+                style == "compact"
+            ):  # e.g.) hasDenominator = Ontology.create_object_property('hasDenominator')
+                ont_python_name = metamodel.ontologies[
+                    prop_info.is_defined_by
+                ].python_name
                 if base_classes:
-                    lines.append(f"{prop_name} = {base_classes[0]}.create_from_base('{prop_name}', {ont_python_name})")
+                    lines.append(
+                        f"{prop_name} = {base_classes[0]}.create_from_base('{prop_name}', {ont_python_name})"
+                    )
                 else:
-                    lines.append(f"{prop_name} = {ont_python_name}.create_datatype_property('{prop_name}')")
+                    lines.append(
+                        f"{prop_name} = {ont_python_name}.create_datatype_property('{prop_name}')"
+                    )
                 if prop_info.labels:
-                    lines.append(f"{prop_name}.rdfs_label_clz = {repr(set(prop_info.labels))}")
+                    lines.append(
+                        f"{prop_name}.rdfs_label_clz = {repr(set(prop_info.labels))}"
+                    )
                 if prop_info.comments:
-                    lines.append(f"{prop_name}.rdfs_comment_clz = {repr(set(prop_info.comments))}")
+                    lines.append(
+                        f"{prop_name}.rdfs_comment_clz = {repr(set(prop_info.comments))}"
+                    )
                 # lines.append(f"{prop_name}.predicate_iri = {repr(prop_info.iri)}")
                 docstring_lines = _property_docstring(prop_info)
                 if docstring_lines:
@@ -393,7 +477,7 @@ def generate_datatype_properties(metamodel: Metamodel, ordered_ontology_data: di
                     lines.append('"""')
                 lines.append("")  # blank line after each property
 
-            else: # Explicit/class-based (default)
+            else:  # Explicit/class-based (default)
                 if not base_classes:
                     base_classes.append("DatatypeProperty")
                     if "DatatypeProperty" not in ctx.ogm_imports:
@@ -409,13 +493,17 @@ def generate_datatype_properties(metamodel: Metamodel, ordered_ontology_data: di
                         lines.append(f"    {line}")
                     lines.append('    """')
 
-                ont_python_name = metamodel.ontologies[prop_info.is_defined_by].python_name
-                lines.append(f'    rdfs_isDefinedBy = {ont_python_name}')
+                ont_python_name = metamodel.ontologies[
+                    prop_info.is_defined_by
+                ].python_name
+                lines.append(f"    rdfs_isDefinedBy = {ont_python_name}")
                 # lines.append(f'    predicate_iri = {repr(prop_info.iri)}')
                 if prop_info.comments:
-                    lines.append(f'    rdfs_comment_clz = {repr(set(prop_info.comments))}')
+                    lines.append(
+                        f"    rdfs_comment_clz = {repr(set(prop_info.comments))}"
+                    )
                 if prop_info.labels:
-                    lines.append(f'    rdfs_label_clz = {repr(set(prop_info.labels))}')
+                    lines.append(f"    rdfs_label_clz = {repr(set(prop_info.labels))}")
                 lines.append("")
 
     if has_some_datatype_property:
@@ -423,9 +511,11 @@ def generate_datatype_properties(metamodel: Metamodel, ordered_ontology_data: di
     else:
         return []
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Dumping Logic: Classes and Instances ========================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def _get_is_list_type(class_name: str, prop_name: str, metamodel: Metamodel) -> bool:
     """
@@ -448,6 +538,7 @@ def _get_is_list_type(class_name: str, prop_name: str, metamodel: Metamodel) -> 
             queue.extend(class_info.superclasses)
     # Not found: default to False (scalar)
     return False
+
 
 def _map_to_supported_datatypes(datatype: str) -> str:
     """
@@ -475,22 +566,45 @@ def _map_to_supported_datatypes(datatype: str) -> str:
 
     return mapping.get(datatype, "str")
 
-def _is_property_functional(prop_info: PropertyInfo, restrictions: List[RestrictionNode]) -> bool:
+
+def _is_property_functional(
+    prop_info: PropertyInfo, restrictions: List[RestrictionNode]
+) -> bool:
     """Returns True if this property is functional, including class-level restrictions."""
     # Start with the property-level assertion
     is_func = getattr(prop_info, "is_functional", False)
     for r in restrictions:
-        if getattr(r, "exact_cardinality", None) == 1 or getattr(r, "max_cardinality", None) == 1:
+        if (
+            getattr(r, "exact_cardinality", None) == 1
+            or getattr(r, "max_cardinality", None) == 1
+        ):
             return True
-        if getattr(r, "exact_cardinality", None) and r.exact_cardinality and r.exact_cardinality == 1:
+        if (
+            getattr(r, "exact_cardinality", None)
+            and r.exact_cardinality
+            and r.exact_cardinality == 1
+        ):
             is_func = True
-        if getattr(r, "max_cardinality", None) and r.max_cardinality and r.max_cardinality <= 1:
+        if (
+            getattr(r, "max_cardinality", None)
+            and r.max_cardinality
+            and r.max_cardinality <= 1
+        ):
             is_func = True
-        if getattr(r, "exact_qualified_cardinality", None) and r.exact_qualified_cardinality and r.exact_qualified_cardinality == 1:
+        if (
+            getattr(r, "exact_qualified_cardinality", None)
+            and r.exact_qualified_cardinality
+            and r.exact_qualified_cardinality == 1
+        ):
             is_func = True
-        if getattr(r, "max_qualified_cardinality", None) and r.max_qualified_cardinality and r.max_qualified_cardinality == 1:
+        if (
+            getattr(r, "max_qualified_cardinality", None)
+            and r.max_qualified_cardinality
+            and r.max_qualified_cardinality == 1
+        ):
             is_func = True
     return is_func
+
 
 def _add_facet_constraints(facets: List, constraint_map: Dict[str, Any]) -> None:
     """Helper to add facet constraints to a map, avoiding duplicates."""
@@ -510,7 +624,10 @@ def _add_facet_constraints(facets: List, constraint_map: Dict[str, Any]) -> None
         elif facet.facet == "pattern" and "pattern" not in constraint_map:
             constraint_map["pattern"] = f'"{facet.value}"'
 
-def _format_property_value(value: Any, prop_info: PropertyInfo, metamodel: Metamodel) -> Optional[str]:
+
+def _format_property_value(
+    value: Any, prop_info: PropertyInfo, metamodel: Metamodel
+) -> Optional[str]:
     """
     Format a property value for Python code generation.
 
@@ -559,7 +676,12 @@ def _format_property_value(value: Any, prop_info: PropertyInfo, metamodel: Metam
         # Fallback for other types
         return repr(value)
 
-def _get_has_value_default(restrictions: List[RestrictionNode], prop_info: PropertyInfo, metamodel: Metamodel) -> List[Any]:
+
+def _get_has_value_default(
+    restrictions: List[RestrictionNode],
+    prop_info: PropertyInfo,
+    metamodel: Metamodel,
+) -> List[Any]:
     """
     Extract all hasValue restriction values if present.
     Returns the values formatted for Python code generation.
@@ -577,7 +699,9 @@ def _get_has_value_default(restrictions: List[RestrictionNode], prop_info: Prope
                 elif isinstance(value, (int, float, bool)):
                     defaults.append(repr(value))
                 elif isinstance(value, (date, datetime, time)):
-                    defaults.append(repr(str(value))) # OGM currently uses strings for dates
+                    defaults.append(
+                        repr(str(value))
+                    )  # OGM currently uses strings for dates
                 else:
                     defaults.append(repr(str(value)))
             else:  # Object property
@@ -588,7 +712,14 @@ def _get_has_value_default(restrictions: List[RestrictionNode], prop_info: Prope
                     defaults.append(f"{value}()")  # Class instantiation
     return defaults
 
-def create_annotated_field(class_name: str, prop_name: str, restrictions: List[RestrictionNode], metamodel: Metamodel, ctx: ConditionalImports) -> str:
+
+def create_annotated_field(
+    class_name: str,
+    prop_name: str,
+    restrictions: List[RestrictionNode],
+    metamodel: Metamodel,
+    ctx: ConditionalImports,
+) -> str:
     """
     Create an Annotated field definition following Pydantic standards.
 
@@ -622,7 +753,9 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
             qualified_types.append(r.qualified_cardinality_on_class)
             # Check if this qualified type has datatype restrictions
             if r.datatype_restriction:
-                datatype_restrictions_map[r.qualified_cardinality_on_class] = r.datatype_restriction
+                datatype_restrictions_map[
+                    r.qualified_cardinality_on_class
+                ] = r.datatype_restriction
 
         # allValuesFrom types
         if r.all_values_from:
@@ -643,7 +776,11 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
 
     # Check property-level literal enumerations
     for rt in prop_info.ranges:
-        if hasattr(rt, 'datatype_restriction') and rt.datatype_restriction and rt.datatype_restriction.literal_enumeration:
+        if (
+            hasattr(rt, "datatype_restriction")
+            and rt.datatype_restriction
+            and rt.datatype_restriction.literal_enumeration
+        ):
             literal_enumerations.extend(rt.datatype_restriction.literal_enumeration)
 
     # Determine the inner type based on precedence
@@ -660,7 +797,7 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
         for qt in qualified_types:
             if qt in metamodel.classes:
                 base_types.append(qt)
-            elif qt == 'Class':  # Handle owl:Class
+            elif qt == "Class":  # Handle owl:Class
                 base_types.append("GraphBaseModel")
                 if "GraphBaseModel" not in ctx.ogm_imports:
                     ctx.ogm_imports.append("GraphBaseModel")
@@ -688,7 +825,7 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
         for avt in all_values_types:
             if avt in metamodel.classes:
                 base_types.append(avt)
-            elif avt == 'Class':  # Handle owl:Class
+            elif avt == "Class":  # Handle owl:Class
                 base_types.append("GraphBaseModel")
                 if "GraphBaseModel" not in ctx.ogm_imports:
                     ctx.ogm_imports.append("GraphBaseModel")
@@ -706,8 +843,8 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
                 ctx.typing_imports.append("Union")
 
     else:
-    # Fall back to property range
-    # Detect unionOf facet on any restriction
+        # Fall back to property range
+        # Detect unionOf facet on any restriction
         union_vals = None
         for r in restrictions:
             dr = getattr(r, "datatype_restriction", None)
@@ -741,11 +878,15 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
             for range_type in prop_info.ranges:
                 if range_type.is_datatype:
                     if range_type.datatype_restriction:
-                        base_types.append(_map_to_supported_datatypes(range_type.datatype_restriction.base))
+                        base_types.append(
+                            _map_to_supported_datatypes(
+                                range_type.datatype_restriction.base
+                            )
+                        )
                     else:
                         base_types.append(_map_to_supported_datatypes(range_type.name))
                 else:
-                    if range_type.name == 'Class':
+                    if range_type.name == "Class":
                         base_types.append("GraphBaseModel")
                         if "GraphBaseModel" not in ctx.ogm_imports:
                             ctx.ogm_imports.append("GraphBaseModel")
@@ -776,12 +917,16 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
 
     for restriction in restrictions:
         if restriction.datatype_restriction:
-            _add_facet_constraints(restriction.datatype_restriction.facets, inner_constraint_map)
+            _add_facet_constraints(
+                restriction.datatype_restriction.facets, inner_constraint_map
+            )
 
     # Also check range type restrictions
     for range_type in prop_info.ranges:
         if range_type.datatype_restriction:
-            _add_facet_constraints(range_type.datatype_restriction.facets, inner_constraint_map)
+            _add_facet_constraints(
+                range_type.datatype_restriction.facets, inner_constraint_map
+            )
 
     # Build inner field constraints
     inner_field_constraints = []
@@ -799,7 +944,18 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
 
     # Process restrictions
     for restriction in restrictions:
-        if (restriction.min_cardinality and restriction.min_cardinality >= 1) or (restriction.min_qualified_cardinality and restriction.min_qualified_cardinality >= 1) or (restriction.exact_cardinality and restriction.exact_cardinality >= 1) or (restriction.exact_qualified_cardinality and restriction.exact_qualified_cardinality >= 1):
+        if (
+            (restriction.min_cardinality and restriction.min_cardinality >= 1)
+            or (
+                restriction.min_qualified_cardinality
+                and restriction.min_qualified_cardinality >= 1
+            )
+            or (restriction.exact_cardinality and restriction.exact_cardinality >= 1)
+            or (
+                restriction.exact_qualified_cardinality
+                and restriction.exact_qualified_cardinality >= 1
+            )
+        ):
             is_required = True
 
         # For lists (non-functional properties)
@@ -809,9 +965,12 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
             elif restriction.min_qualified_cardinality is not None:
                 min_items = max(min_items or 0, restriction.min_qualified_cardinality)
             if restriction.max_cardinality is not None:
-                max_items = min(max_items or float('inf'), restriction.max_cardinality)
+                max_items = min(max_items or float("inf"), restriction.max_cardinality)
             elif restriction.max_qualified_cardinality is not None:
-                max_items = min(max_items or float('inf'), restriction.max_qualified_cardinality)
+                max_items = min(
+                    max_items or float("inf"),
+                    restriction.max_qualified_cardinality,
+                )
             if restriction.exact_cardinality is not None:
                 min_items = restriction.exact_cardinality
                 max_items = restriction.exact_cardinality
@@ -834,12 +993,16 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
         else:
             # has default value or is optional
             if has_value_defaults:
-                has_value_default = has_value_defaults[0] if has_value_defaults else None
+                has_value_default = (
+                    has_value_defaults[0] if has_value_defaults else None
+                )
                 if inner_field_constraints:
                     if "Field" not in ctx.pydantic_imports:
                         ctx.pydantic_imports.append("Field")
                     new_inner_field_constraints = copy(inner_field_constraints)
-                    new_inner_field_constraints.insert(0, f"default={has_value_default}")
+                    new_inner_field_constraints.insert(
+                        0, f"default={has_value_default}"
+                    )
                     return f"{prop_name}: {inner_type} = Field({', '.join(new_inner_field_constraints)})"
                 else:
                     return f"{prop_name}: {inner_type} = {has_value_default}"
@@ -856,15 +1019,17 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
                 else:
                     return f"{prop_name}: Optional[{inner_type}] = None"
 
-    else: # List property
+    else:  # List property
         PROPERTY_LISTNESS_REGISTRY[(class_name, prop_name)] = True
 
-        default_value = f"[{', '.join(has_value_defaults)}]" if has_value_defaults else None
+        default_value = (
+            f"[{', '.join(has_value_defaults)}]" if has_value_defaults else None
+        )
 
         outer_list_constraint = []
         if min_items is not None and min_items > 0:
             outer_list_constraint.append(f"min_length={min_items}")
-        if max_items is not None and (0 < max_items < float('inf')):
+        if max_items is not None and (0 < max_items < float("inf")):
             outer_list_constraint.append(f"max_length={max_items}")
 
         if inner_field_constraints:
@@ -872,7 +1037,9 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
                 ctx.pydantic_imports.append("Field")
             if "Annotated" not in ctx.typing_imports:
                 ctx.typing_imports.append("Annotated")
-            inner_type_str = f"Annotated[{inner_type}, Field({', '.join(inner_field_constraints)})]"
+            inner_type_str = (
+                f"Annotated[{inner_type}, Field({', '.join(inner_field_constraints)})]"
+            )
         else:
             inner_type_str = inner_type
 
@@ -897,7 +1064,11 @@ def create_annotated_field(class_name: str, prop_name: str, restrictions: List[R
                 # return f"{prop_name}: Annotated[List[{inner_type_str}], Field(default_factory=list)]"
 
 
-def generate_classes_and_instances(metamodel: Metamodel, ordered_classes_and_instances: List[str], ctx: ConditionalImports) -> List[str]:
+def generate_classes_and_instances(
+    metamodel: Metamodel,
+    ordered_classes_and_instances: List[str],
+    ctx: ConditionalImports,
+) -> List[str]:
     """
     Emits Python code for all ontology classes and instance skeletons
     in topological order (no instance property values yet).
@@ -907,7 +1078,7 @@ def generate_classes_and_instances(metamodel: Metamodel, ordered_classes_and_ins
         "# ==========================================================================================",
         "#                                  CLASSES AND INSTANCES",
         "# ==========================================================================================",
-        ""
+        "",
     ]
 
     has_some_entity = False
@@ -948,7 +1119,9 @@ def generate_classes_and_instances(metamodel: Metamodel, ordered_classes_and_ins
                 mappings = property_mappings[entity_name]
                 if len(mappings) == 1:
                     for prop_name, prop_class_name in mappings.items():
-                        lines.append(f"@{ont_python_name}.irirefs({prop_name}={prop_class_name})")
+                        lines.append(
+                            f"@{ont_python_name}.irirefs({prop_name}={prop_class_name})"
+                        )
                 else:
                     lines.append(f"@{ont_python_name}.irirefs(")
                     for prop_name, prop_class_name in mappings.items():
@@ -970,8 +1143,14 @@ def generate_classes_and_instances(metamodel: Metamodel, ordered_classes_and_ins
             # Docstring
             docstring_lines = []
             if class_info.owl_metadata:
-                docstring_lines.append(f"Extra Metadata/Annotations/Semantics for {entity_name}:")
-                docstring_lines.extend(format_extra_metadata_for_docstring(class_info.owl_metadata, indent=4))
+                docstring_lines.append(
+                    f"Extra Metadata/Annotations/Semantics for {entity_name}:"
+                )
+                docstring_lines.extend(
+                    format_extra_metadata_for_docstring(
+                        class_info.owl_metadata, indent=4
+                    )
+                )
 
             # Add enumeration members if any
             if getattr(class_info, "enumeration_members", None):
@@ -996,26 +1175,36 @@ def generate_classes_and_instances(metamodel: Metamodel, ordered_classes_and_ins
 
             # Only add rdfs_isDefinedBy if this class and its ancestors don't have @irirefs
             if not _class_or_ancestors_have_properties(entity_name):
-                lines.append(f'    rdfs_isDefinedBy = {metamodel.ontologies[class_info.is_defined_by].python_name}')
+                lines.append(
+                    f"    rdfs_isDefinedBy = {metamodel.ontologies[class_info.is_defined_by].python_name}"
+                )
                 class_has_lines = True
             if class_info.labels:
-                lines.append(f'    rdfs_label_clz = {repr(set(class_info.labels))}')
+                lines.append(f"    rdfs_label_clz = {repr(set(class_info.labels))}")
                 class_has_lines = True
             if class_info.comments:
-                lines.append(f'    rdfs_comment_clz = {repr(set(class_info.comments))}')
+                lines.append(f"    rdfs_comment_clz = {repr(set(class_info.comments))}")
                 class_has_lines = True
 
             # Add properties
             for prop_name in class_info.properties:
                 prop_info = metamodel.properties.get(prop_name)
                 if prop_info:
-                    restrictions = [r for r in class_info.restrictions if r.on_property == prop_name]
-                    field_def = create_annotated_field(class_info.name, prop_name, restrictions, metamodel, ctx)
+                    restrictions = [
+                        r for r in class_info.restrictions if r.on_property == prop_name
+                    ]
+                    field_def = create_annotated_field(
+                        class_info.name,
+                        prop_name,
+                        restrictions,
+                        metamodel,
+                        ctx,
+                    )
                     if field_def:
-                        lines.append(f'    {field_def}')
+                        lines.append(f"    {field_def}")
                         class_has_lines = True
             if not class_has_lines:
-                lines.append('    pass')
+                lines.append("    pass")
 
             lines.append("")
 
@@ -1031,8 +1220,14 @@ def generate_classes_and_instances(metamodel: Metamodel, ordered_classes_and_ins
             # Add docstring if there's metadata
             docstring_lines = []
             if instance_info.owl_metadata:
-                docstring_lines.append(f"Extra Metadata/Annotations/Semantics for {entity_name}:")
-                docstring_lines.extend(format_extra_metadata_for_docstring(instance_info.owl_metadata, indent=4))
+                docstring_lines.append(
+                    f"Extra Metadata/Annotations/Semantics for {entity_name}:"
+                )
+                docstring_lines.extend(
+                    format_extra_metadata_for_docstring(
+                        instance_info.owl_metadata, indent=4
+                    )
+                )
 
             if docstring_lines:
                 lines.append('"""')
@@ -1041,18 +1236,22 @@ def generate_classes_and_instances(metamodel: Metamodel, ordered_classes_and_ins
                 lines.append('"""')
 
             class_type = instance_info.types[0]
-            lines.append(f'{entity_name} = {class_type}(')
+            lines.append(f"{entity_name} = {class_type}(")
             lines.append(f'    instance_iri="{instance_info.iri}",')
 
             if instance_info.labels:
-                lines.append(f'    rdfs_label={repr(set(instance_info.labels))},')
+                lines.append(f"    rdfs_label={repr(set(instance_info.labels))},")
             if instance_info.comments:
-                lines.append(f'    rdfs_comment={repr(set(instance_info.comments))},')
+                lines.append(f"    rdfs_comment={repr(set(instance_info.comments))},")
 
             # Only add datatype properties in initial creation
             for prop_name, values in instance_info.property_values.items():
                 prop_info = metamodel.properties.get(prop_name)
-                if prop_info and (prop_info.is_datatype_property or prop_info.is_object_property or prop_info.is_transitive):
+                if prop_info and (
+                    prop_info.is_datatype_property
+                    or prop_info.is_object_property
+                    or prop_info.is_transitive
+                ):
                     class_name = instance_info.types[0]
                     is_list_type = _get_is_list_type(class_name, prop_name, metamodel)
 
@@ -1074,22 +1273,32 @@ def generate_classes_and_instances(metamodel: Metamodel, ordered_classes_and_ins
                             if isinstance(v, str) and v in metamodel.instances:
                                 lines.append(f"    {prop_name}={v},")
                             else:
-                                formatted = _format_property_value(v, prop_info, metamodel)
+                                formatted = _format_property_value(
+                                    v, prop_info, metamodel
+                                )
                                 if formatted is not None:
                                     lines.append(f"    {prop_name}={formatted},")
-            lines.append(')\n')
+            lines.append(")\n")
 
     if has_some_entity:
         return lines
     else:
         return []
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Dumping Logic: Main Entry Point =============================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
-def dump_to_py(metamodel: Metamodel, ordered_ontology_data: Dict[str, Tuple[List[str], List[str]]],
-               sorted_instances_and_classes: List[str], input_file: str, output_file: str, property_style: str = "explicit"):
+
+def dump_to_py(
+    metamodel: Metamodel,
+    ordered_ontology_data: Dict[str, Tuple[List[str], List[str]]],
+    sorted_instances_and_classes: List[str],
+    input_file: str,
+    output_file: str,
+    property_style: str = "explicit",
+):
     """
     Orchestrator which calls all line generation functions and compiles them to produce the final script.
     """
@@ -1099,9 +1308,19 @@ def dump_to_py(metamodel: Metamodel, ordered_ontology_data: Dict[str, Tuple[List
     lines.extend(generate_script_docstring(metamodel, input_file))
     lines_two = []
     lines_two.extend(generate_ontologies(metamodel, ctx))
-    lines_two.extend(generate_object_properties(metamodel, ordered_ontology_data, ctx, property_style))
-    lines_two.extend(generate_datatype_properties(metamodel, ordered_ontology_data, ctx, property_style))
-    lines_two.extend(generate_classes_and_instances(metamodel, sorted_instances_and_classes, ctx))
+    lines_two.extend(
+        generate_object_properties(
+            metamodel, ordered_ontology_data, ctx, property_style
+        )
+    )
+    lines_two.extend(
+        generate_datatype_properties(
+            metamodel, ordered_ontology_data, ctx, property_style
+        )
+    )
+    lines_two.extend(
+        generate_classes_and_instances(metamodel, sorted_instances_and_classes, ctx)
+    )
 
     lines.extend(generate_imports(ctx))
 

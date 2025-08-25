@@ -1,53 +1,65 @@
-import pytest
-import math
 import collections
+import math
 from enum import Enum
-
 from typing import (
-    List,
+    Annotated,
+    Any,
     Dict,
+    List,
+    Literal,
+    Optional,
+    Self,
     Set,
     Tuple,
-    Optional,
     Union,
-    Annotated,
-    Literal,
-    Any,
-    Self,
     get_args,
     get_origin,
 )
+
+import pytest
+import rdflib
+from annotated_types import Ge, Gt, Le, Len, Lt, MaxLen, MinLen
 from pydantic import BaseModel, Field
 from pydantic.fields import FieldInfo
-from annotated_types import Len, MinLen, MaxLen, Gt, Ge, Le, Lt
-
-import rdflib
 from rdflib import URIRef
-from rdflib.namespace import RDF, RDFS, OWL, XSD
+from rdflib.namespace import OWL, RDF, RDFS, XSD
 
-from akg.ogm import GraphBaseModel, BaseOntology, DatatypeProperty
-from akg.ogm import unpack_field_info, FieldProcessingError, UnsupportedFieldTypeError
-
+from akg.ogm import (
+    BaseOntology,
+    DatatypeProperty,
+    FieldProcessingError,
+    GraphBaseModel,
+    UnsupportedFieldTypeError,
+    unpack_field_info,
+)
 
 # ----------------------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------------------
 
+
 def make_fieldinfo(annotation, **constraints):
     """Helper to create FieldInfo with metadata constraints."""
     metadata = []
-    if 'min_length' in constraints and 'max_length' in constraints:
-        if constraints['min_length'] is not None and constraints['max_length'] is not None:
+    if "min_length" in constraints and "max_length" in constraints:
+        if (
+            constraints["min_length"] is not None
+            and constraints["max_length"] is not None
+        ):
             metadata.append(
-                Len(min_length=constraints['min_length'], max_length=constraints['max_length']))
-        elif constraints['min_length'] is not None:
-            metadata.append(MinLen(min_length=constraints['min_length']))
-        elif constraints['max_length'] is not None:
-            metadata.append(MaxLen(max_length=constraints['max_length']))
-    elif 'min_length' in constraints and constraints['min_length'] is not None:
-        metadata.append(MinLen(min_length=constraints['min_length']))
-    elif 'max_length' in constraints and constraints['max_length'] is not None:
-        metadata.append(MaxLen(max_length=constraints['max_length']))
+                Len(
+                    min_length=constraints["min_length"],
+                    max_length=constraints["max_length"],
+                )
+            )
+        elif constraints["min_length"] is not None:
+            metadata.append(MinLen(min_length=constraints["min_length"]))
+        elif constraints["max_length"] is not None:
+            metadata.append(MaxLen(max_length=constraints["max_length"]))
+    elif "min_length" in constraints and constraints["min_length"] is not None:
+        metadata.append(MinLen(min_length=constraints["min_length"]))
+    elif "max_length" in constraints and constraints["max_length"] is not None:
+        metadata.append(MaxLen(max_length=constraints["max_length"]))
 
     fi = FieldInfo()
     fi.annotation = annotation
@@ -102,10 +114,10 @@ class PydanticTestModel(GraphBaseModel):
     annotated_union_int_str_none: Annotated[int | str | None, Field(gt=0)]
 
     # nested annotated containers with constraints
-    annotated_list_str_len: Annotated[List[str], Len(
-        min_length=1, max_length=1)]
-    annotated_optional_list_len: Annotated[Optional[List[str]], Len(
-        min_length=0, max_length=5)]
+    annotated_list_str_len: Annotated[List[str], Len(min_length=1, max_length=1)]
+    annotated_optional_list_len: Annotated[
+        Optional[List[str]], Len(min_length=0, max_length=5)
+    ]
 
     # Optional / Union types
     optional_int: Optional[int]
@@ -127,7 +139,7 @@ class PydanticTestModel(GraphBaseModel):
 
     # literal types that won't work yet
     literal_int: Literal[1, 2, 3]
-    literal_str: Literal['example', 'another']
+    literal_str: Literal["example", "another"]
 
     # Any type (not supported yet)
     any_type: Any
@@ -139,6 +151,7 @@ class PydanticTestModel(GraphBaseModel):
 # ----------------------------------------------------------------------------------
 # Basic type processing tests
 # ----------------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "annotation, expected_type, expected_card",
@@ -154,7 +167,9 @@ class PydanticTestModel(GraphBaseModel):
 def test_basic_types(annotation, expected_type, expected_card):
     """Test processing of basic primitive types, enums, and models."""
     fi = make_fieldinfo(annotation)
-    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info("test_field", fi)
+    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "test_field", fi
+    )
 
     assert resolved_type is expected_type
     assert (min_card, max_card) == expected_card
@@ -163,6 +178,7 @@ def test_basic_types(annotation, expected_type, expected_card):
 # ----------------------------------------------------------------------------------
 # Optional and Union type tests
 # ----------------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "annotation, expected_type, expected_card",
@@ -177,7 +193,9 @@ def test_basic_types(annotation, expected_type, expected_card):
 def test_optional_types(annotation, expected_type, expected_card):
     """Test processing of Optional types."""
     fi = make_fieldinfo(annotation)
-    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info("test_field", fi)
+    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "test_field", fi
+    )
 
     assert resolved_type is expected_type
     assert (min_card, max_card) == expected_card
@@ -196,7 +214,9 @@ def test_optional_types(annotation, expected_type, expected_card):
 def test_union_types(annotation, expected_args, expected_card):
     """Test processing of Union types."""
     fi = make_fieldinfo(annotation)
-    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info("union_field", fi)
+    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "union_field", fi
+    )
 
     assert get_origin(resolved_type) is Union
     assert set(get_args(resolved_type)) == expected_args
@@ -206,6 +226,7 @@ def test_union_types(annotation, expected_args, expected_card):
 # ----------------------------------------------------------------------------------
 # Container type tests
 # ----------------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "annotation, expected_type, expected_min, expected_max",
@@ -223,7 +244,9 @@ def test_union_types(annotation, expected_args, expected_card):
 def test_container_types(annotation, expected_type, expected_min, expected_max):
     """Test processing of container types."""
     fi = make_fieldinfo(annotation)
-    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info("container_field", fi)
+    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "container_field", fi
+    )
 
     assert resolved_type is expected_type
     assert min_card == expected_min
@@ -232,8 +255,11 @@ def test_container_types(annotation, expected_type, expected_min, expected_max):
     else:
         assert max_card == expected_max
 
-@pytest.mark.xfail(raises=UnsupportedFieldTypeError,
-                   reason="TODO: add support for Tuple[int, str] and similar types")
+
+@pytest.mark.xfail(
+    raises=UnsupportedFieldTypeError,
+    reason="TODO: add support for Tuple[int, str] and similar types",
+)
 @pytest.mark.parametrize(
     "annotation, expected_args, expected_card",
     [
@@ -246,7 +272,9 @@ def test_container_types(annotation, expected_type, expected_min, expected_max):
 def test_fixed_tuple_types(annotation, expected_args, expected_card):
     """Test processing of fixed-length tuple types."""
     fi = make_fieldinfo(annotation)
-    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info("tuple_field", fi)
+    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "tuple_field", fi
+    )
 
     assert get_origin(resolved_type) is tuple
     assert get_args(resolved_type) == expected_args
@@ -266,7 +294,8 @@ def test_variable_tuple_types(annotation, expected_type, expected_min, expected_
     """Test processing of variable-length tuple types."""
     fi = make_fieldinfo(annotation)
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
-        "tuple_var_field", fi)
+        "tuple_var_field", fi
+    )
 
     assert resolved_type is expected_type
     assert min_card == expected_min
@@ -276,6 +305,7 @@ def test_variable_tuple_types(annotation, expected_type, expected_min, expected_
 # ----------------------------------------------------------------------------------
 # Constraint processing tests
 # ----------------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "annotation, constraints, expected_type, expected_card",
@@ -292,7 +322,8 @@ def test_length_constraints(annotation, constraints, expected_type, expected_car
     """Test processing of length constraints."""
     fi = make_fieldinfo(annotation, **constraints)
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
-        "constrained_field", fi)
+        "constrained_field", fi
+    )
 
     assert resolved_type is expected_type
     assert min_card == expected_card[0]
@@ -322,8 +353,10 @@ def test_conflicting_constraints(annotation, min_len, max_len):
 # Error handling tests
 # ----------------------------------------------------------------------------------
 
+
 class NotAModel:
     """Custom class that's not a Pydantic/GraphBase model."""
+
     pass
 
 
@@ -360,8 +393,10 @@ def test_unparameterized_containers(container_type, error_message):
         unpack_field_info("bad_field", fi)
 
 
-@pytest.mark.xfail(raises=UnsupportedFieldTypeError,
-                   reason="TODO: add support for Dict and similar types")
+@pytest.mark.xfail(
+    raises=UnsupportedFieldTypeError,
+    reason="TODO: add support for Dict and similar types",
+)
 @pytest.mark.parametrize(
     "dict_annotation",
     [
@@ -380,8 +415,10 @@ def test_dict_not_implemented(dict_annotation):
         unpack_field_info("dict_field", fi)
 
 
-@pytest.mark.xfail(raises=UnsupportedFieldTypeError,
-                   reason="TODO: add support for complex tuples")
+@pytest.mark.xfail(
+    raises=UnsupportedFieldTypeError,
+    reason="TODO: add support for complex tuples",
+)
 @pytest.mark.parametrize(
     "complex_tuple_annotation",
     [
@@ -417,13 +454,16 @@ def test_union_with_only_none(union_annotation):
 # Special types tests
 # ----------------------------------------------------------------------------------
 
-@pytest.mark.xfail(raises=UnsupportedFieldTypeError,
-                   reason="TODO: add support for special types like Literal, Any, Self")
+
+@pytest.mark.xfail(
+    raises=UnsupportedFieldTypeError,
+    reason="TODO: add support for special types like Literal, Any, Self",
+)
 @pytest.mark.parametrize(
     "field_name, expected_type, expected_card",
     [
         ("literal_int", Literal[1, 2, 3], (1, 1)),
-        ("literal_str", Literal['example', 'another'], (1, 1)),
+        ("literal_str", Literal["example", "another"], (1, 1)),
         ("any_type", Any, (0, math.inf)),
         ("self_type", Self, (1, 1)),
     ],
@@ -433,7 +473,8 @@ def test_special_types(field_name, expected_type, expected_card):
     model = PydanticTestModel
     field_info = model.model_fields[field_name]
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
-        field_name, field_info)
+        field_name, field_info
+    )
 
     assert resolved_type is expected_type
     assert min_card == expected_card[0]
@@ -446,6 +487,7 @@ def test_special_types(field_name, expected_type, expected_card):
 # ----------------------------------------------------------------------------------
 # Integration tests with real GraphBaseModel models
 # ----------------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "field_name, expected_type, expected_card",
@@ -474,7 +516,8 @@ def test_basic_and_simple_container_types(field_name, expected_type, expected_ca
     model = PydanticTestModel
     field_info = model.model_fields[field_name]
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
-        field_name, field_info)
+        field_name, field_info
+    )
 
     assert resolved_type is expected_type
     assert min_card == expected_card[0]
@@ -501,7 +544,8 @@ def test_annotated_types(field_name, expected_type, expected_card):
     model = PydanticTestModel
     field_info = model.model_fields[field_name]
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
-        field_name, field_info)
+        field_name, field_info
+    )
 
     assert resolved_type is expected_type
     assert min_card == expected_card[0]
@@ -528,15 +572,18 @@ def test_optional_and_union_fields(field_name, expected_union_args, expected_car
     model = PydanticTestModel
     field_info = model.model_fields[field_name]
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
-        field_name, field_info)
+        field_name, field_info
+    )
     print(f"Resolved type: {resolved_type}, min_card: {min_card}, max_card: {max_card}")
 
     assert resolved_type == expected_union_args
     assert (min_card, max_card) == expected_card
 
 
-@pytest.mark.xfail(raises=UnsupportedFieldTypeError,
-                   reason="TODO: add support for complex tuple types")
+@pytest.mark.xfail(
+    raises=UnsupportedFieldTypeError,
+    reason="TODO: add support for complex tuple types",
+)
 @pytest.mark.parametrize(
     "field_name, expected_tuple_args, expected_card",
     [
@@ -549,15 +596,17 @@ def test_complex_tuple_fields(field_name, expected_tuple_args, expected_card):
     model = PydanticTestModel
     field_info = model.model_fields[field_name]
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
-        field_name, field_info)
+        field_name, field_info
+    )
 
     assert get_origin(resolved_type) is tuple
     assert get_args(resolved_type) == expected_tuple_args
     assert (min_card, max_card) == expected_card
 
 
-@pytest.mark.xfail(raises=UnsupportedFieldTypeError,
-                   reason="TODO: add support for dict types")
+@pytest.mark.xfail(
+    raises=UnsupportedFieldTypeError, reason="TODO: add support for dict types"
+)
 @pytest.mark.parametrize(
     "field_name",
     [
@@ -577,6 +626,7 @@ def test_complex_dict_field(field_name):
 # Comprehensive parametrized tests
 # ----------------------------------------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "annotation, constraints, expected_type, expected_card",
     [
@@ -585,37 +635,36 @@ def test_complex_dict_field(field_name):
         (str, {}, str, (1, 1)),
         (Colour, {}, Colour, (1, 1)),
         (Foo, {}, Foo, (1, 1)),
-
         # Optional types
         (Optional[int], {}, int, (0, 1)),
         (Optional[str], {}, str, (0, 1)),
         (Optional[Colour], {}, Colour, (0, 1)),
-
         # Container types without constraints
         (List[int], {}, int, (0, math.inf)),
         (Set[str], {}, str, (0, math.inf)),
         (List[Foo], {}, Foo, (0, math.inf)),
-
         # Container types with constraints
         (List[int], {"min_length": 1, "max_length": 5}, int, (1, 5)),
         (Set[str], {"min_length": 2}, str, (2, math.inf)),
         (List[Colour], {"max_length": 10}, Colour, (0, 10)),
-
         # Variable tuple types
         (Tuple[int, ...], {}, int, (1, math.inf)),
         (Tuple[str, ...], {}, str, (1, math.inf)),
         (Tuple[Foo, ...], {}, Foo, (1, math.inf)),
-
         # Nested optional containers
         (Optional[List[int]], {}, int, (0, math.inf)),
         (Optional[Set[str]], {}, str, (0, math.inf)),
         (Optional[List[Foo]], {}, Foo, (0, math.inf)),
     ],
 )
-def test_comprehensive_field_processing(annotation, constraints, expected_type, expected_card):
+def test_comprehensive_field_processing(
+    annotation, constraints, expected_type, expected_card
+):
     """Comprehensive parametrized test for field processing."""
     fi = make_fieldinfo(annotation, **constraints)
-    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info("test_field", fi)
+    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "test_field", fi
+    )
 
     assert resolved_type is expected_type
     assert min_card == expected_card[0]
@@ -632,18 +681,27 @@ def test_comprehensive_field_processing(annotation, constraints, expected_type, 
         (list, FieldProcessingError, "Unparameterised container type"),
         (set, FieldProcessingError, "Unparameterised container type"),
         (tuple, FieldProcessingError, "Unparameterised container type"),
-
         # Dict types (not implemented)
         (Dict[str, int], UnsupportedFieldTypeError, "dict type"),
         (List[Dict[str, int]], UnsupportedFieldTypeError, "dict type"),
         (Optional[Dict[str, Foo]], UnsupportedFieldTypeError, "dict type"),
         (Dict[str, List[int]], UnsupportedFieldTypeError, "dict type"),
-        (Optional[List[Dict[str, Optional[int]]]], UnsupportedFieldTypeError, "dict type"),
-
+        (
+            Optional[List[Dict[str, Optional[int]]]],
+            UnsupportedFieldTypeError,
+            "dict type",
+        ),
         # Complex tuples (not implemented)
-        (Tuple[int, str, float], UnsupportedFieldTypeError, "complex tuple type"),
-        (Tuple[Foo, str, int, Colour], UnsupportedFieldTypeError, "complex tuple type"),
-
+        (
+            Tuple[int, str, float],
+            UnsupportedFieldTypeError,
+            "complex tuple type",
+        ),
+        (
+            Tuple[Foo, str, int, Colour],
+            UnsupportedFieldTypeError,
+            "complex tuple type",
+        ),
         # Unsupported types
         (NotAModel, FieldProcessingError, "Unsupported type"),
         (object, FieldProcessingError, "Unsupported type"),
@@ -661,17 +719,16 @@ def test_comprehensive_error_cases(bad_annotation, exception_type, error_message
 # Edge cases and boundary conditions
 # ----------------------------------------------------------------------------------
 
+
 @pytest.mark.parametrize(
     "annotation, constraints, expected_min, expected_max",
     [
         # Zero constraints
         (List[int], {"min_length": 0, "max_length": 0}, 0, 0),
         (Set[str], {"min_length": 0, "max_length": 0}, 0, 0),
-
         # Large constraints
         (List[int], {"min_length": 100, "max_length": 1000}, 100, 1000),
         (Set[Foo], {"min_length": 50}, 50, math.inf),
-
         # Equal min/max
         (List[Colour], {"min_length": 5, "max_length": 5}, 5, 5),
         (Set[int], {"min_length": 1, "max_length": 1}, 1, 1),
@@ -681,7 +738,8 @@ def test_constraint_edge_cases(annotation, constraints, expected_min, expected_m
     """Test edge cases for constraint processing."""
     fi = make_fieldinfo(annotation, **constraints)
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
-        "edge_case_field", fi)
+        "edge_case_field", fi
+    )
 
     assert min_card == expected_min
     if math.isinf(expected_max):
@@ -694,15 +752,26 @@ def test_constraint_edge_cases(annotation, constraints, expected_min, expected_m
 # Nested Annotated types tests
 # ----------------------------------------------------------------------------------
 
+
 class NestedAnnotatedModel(GraphBaseModel):
     """Test model with nested Annotated types for comprehensive testing."""
+
     rdfs_isDefinedBy = DummyOntology
     constrained_list: list[Annotated[int, Field(gt=0, le=100)]]
-    annotated_container: Annotated[list[Annotated[str, Field(min_length=1, max_length=50)]], Field(min_length=1, max_length=10)]
+    annotated_container: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=50)]],
+        Field(min_length=1, max_length=10),
+    ]
     optional_nested: Optional[list[Annotated[float, Field(ge=0.0, le=1.0)]]]
-    deeply_nested: Annotated[set[Annotated[int, Field(gt=0)]], Field(min_length=1, max_length=5)]
-    union_annotated: Union[Annotated[int, Field(gt=0)], Annotated[str, Field(min_length=1)]]
-    optional_annotated: Optional[Annotated[list[int], Field(min_length=2, max_length=8)]]
+    deeply_nested: Annotated[
+        set[Annotated[int, Field(gt=0)]], Field(min_length=1, max_length=5)
+    ]
+    union_annotated: Union[
+        Annotated[int, Field(gt=0)], Annotated[str, Field(min_length=1)]
+    ]
+    optional_annotated: Optional[
+        Annotated[list[int], Field(min_length=2, max_length=8)]
+    ]
 
 
 @pytest.mark.parametrize(
@@ -719,7 +788,9 @@ class NestedAnnotatedModel(GraphBaseModel):
 def test_nested_annotated_field_processing(field_name, expected_type, expected_card):
     """Test processing of nested Annotated types with various constraint combinations."""
     field_info = NestedAnnotatedModel.model_fields[field_name]
-    unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info(field_name, field_info)
+    unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        field_name, field_info
+    )
 
     assert unpacked_type == expected_type
     assert min_card == expected_card[0]
@@ -735,28 +806,61 @@ def test_nested_annotated_field_processing(field_name, expected_type, expected_c
         # simple nested annotations
         (list[Annotated[int, Field(gt=0)]], int, (0, math.inf)),
         (set[Annotated[str, Field(min_length=1)]], str, (0, math.inf)),
-
         # container with constraints and nested annotations
-        (Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=1)], int, (1, math.inf)),
-        (Annotated[set[Annotated[str, Field(min_length=1)]], Field(max_length=5)], str, (0, 5)),
-        (Annotated[list[Annotated[float, Field(ge=0.0)]], Field(min_length=2, max_length=8)], float, (2, 8)),
-
+        (
+            Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=1)],
+            int,
+            (1, math.inf),
+        ),
+        (
+            Annotated[set[Annotated[str, Field(min_length=1)]], Field(max_length=5)],
+            str,
+            (0, 5),
+        ),
+        (
+            Annotated[
+                list[Annotated[float, Field(ge=0.0)]],
+                Field(min_length=2, max_length=8),
+            ],
+            float,
+            (2, 8),
+        ),
         # optional with nested annotations
         (Optional[list[Annotated[int, Field(gt=0)]]], int, (0, math.inf)),
-        (Optional[Annotated[list[int], Field(min_length=1, max_length=3)]], int, (1, 3)),
-
+        (
+            Optional[Annotated[list[int], Field(min_length=1, max_length=3)]],
+            int,
+            (1, 3),
+        ),
         # tuple with nested annotations
         (Tuple[Annotated[int, Field(gt=0)], ...], int, (1, math.inf)),
-
         # union with nested annotations - should extract union of base types
-        (Union[Annotated[int, Field(gt=0)], Annotated[str, Field(min_length=1)]], Union[int, str], (1, 1)),
-        (Optional[Union[Annotated[int, Field(gt=0)], Annotated[str, Field(min_length=1)]]], Union[int, str], (0, 1)),
+        (
+            Union[
+                Annotated[int, Field(gt=0)],
+                Annotated[str, Field(min_length=1)],
+            ],
+            Union[int, str],
+            (1, 1),
+        ),
+        (
+            Optional[
+                Union[
+                    Annotated[int, Field(gt=0)],
+                    Annotated[str, Field(min_length=1)],
+                ]
+            ],
+            Union[int, str],
+            (0, 1),
+        ),
     ],
 )
 def test_nested_annotated_parametrized(annotation, expected_type, expected_card):
     """Parametrized test for various nested Annotated type combinations."""
     fi = make_fieldinfo(annotation)
-    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info("test_field", fi)
+    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "test_field", fi
+    )
 
     assert resolved_type == expected_type
     assert min_card == expected_card[0]
@@ -772,9 +876,14 @@ def test_complex_nested_constraint_scenarios():
     # test 1: conflicting constraints at different levels
     # container says min=1, max=5, but element has length constraints too
     # NOTE TODO the element length constraints are not processed in the current implementation
-    annotation = Annotated[list[Annotated[str, Field(min_length=3, max_length=20)]], Field(min_length=1, max_length=5)]
+    annotation = Annotated[
+        list[Annotated[str, Field(min_length=3, max_length=20)]],
+        Field(min_length=1, max_length=5),
+    ]
     fi = make_fieldinfo(annotation)
-    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info("complex_field", fi)
+    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "complex_field", fi
+    )
 
     # container constraints should be used for cardinality
     assert resolved_type == str
@@ -783,9 +892,14 @@ def test_complex_nested_constraint_scenarios():
 
     # test 2: deeply nested with multiple constraint types
     # Annotated[Optional[list[Annotated[int, Field(gt=0, le=100)]]], Field(min_length=2, max_length=10)]
-    annotation = Annotated[Optional[list[Annotated[int, Field(gt=0, le=100)]]], Field(min_length=2, max_length=10)]
+    annotation = Annotated[
+        Optional[list[Annotated[int, Field(gt=0, le=100)]]],
+        Field(min_length=2, max_length=10),
+    ]
     fi = make_fieldinfo(annotation)
-    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info("deep_field", fi)
+    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "deep_field", fi
+    )
 
     # NOTE TODO Optional would mean min_card = 0, but here we take the container constraint in the current implementation
     assert resolved_type == int
@@ -793,9 +907,14 @@ def test_complex_nested_constraint_scenarios():
     assert max_card == 10
 
     # test 3: set with complex nested constraints
-    annotation = Annotated[set[Annotated[Colour, Field(description="Color choice")]], Field(min_length=1, max_length=3)]
+    annotation = Annotated[
+        set[Annotated[Colour, Field(description="Color choice")]],
+        Field(min_length=1, max_length=3),
+    ]
     fi = make_fieldinfo(annotation)
-    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info("enum_set_field", fi)
+    resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "enum_set_field", fi
+    )
 
     assert resolved_type == Colour
     assert min_card == 1
@@ -806,15 +925,18 @@ def test_nested_annotated_error_cases():
     """Test error handling with nested Annotated types."""
 
     # Invalid constraint combination in nested context
-    annotation = Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=10, max_length=5)]
+    annotation = Annotated[
+        list[Annotated[int, Field(gt=0)]], Field(min_length=10, max_length=5)
+    ]
     fi = make_fieldinfo(annotation, min_length=10, max_length=5)
 
     with pytest.raises(FieldProcessingError, match="Invalid cardinality"):
         unpack_field_info("bad_nested_field", fi)
 
 
-@pytest.mark.xfail(raises=UnsupportedFieldTypeError,
-                   reason="TODO: add support for dict types")
+@pytest.mark.xfail(
+    raises=UnsupportedFieldTypeError, reason="TODO: add support for dict types"
+)
 def test_unsupported_nested_types():
     # Unsupported nested type
     annotation = list[Annotated[Dict[str, int], Field(description="Not supported")]]
@@ -826,6 +948,7 @@ def test_unsupported_nested_types():
 # Constraint metadata processing tests
 # ----------------------------------------------------------------------------------
 
+
 def test_constraint_metadata_extraction():
     class TestOntology(BaseOntology):
         pass
@@ -836,8 +959,10 @@ def test_constraint_metadata_extraction():
         constrained_list: List[Annotated[int, Field(gt=0, le=10)]]
 
     # test 1: basic constraint on integer
-    fi = TestModel.model_fields['constrained_int']
-    unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info("constrained_int", fi)
+    fi = TestModel.model_fields["constrained_int"]
+    unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "constrained_int", fi
+    )
 
     assert unpacked_type == int
     assert min_card == 1 and max_card == 1
@@ -847,14 +972,18 @@ def test_constraint_metadata_extraction():
     assert constraint_metadata[1] == Le(10)
 
     # test 2: List with constrained elements
-    fi2 = TestModel.model_fields['constrained_list']
+    fi2 = TestModel.model_fields["constrained_list"]
     print(unpack_field_info("constrained_list", fi2))
-    unpacked_type2, min_card2, max_card2, constraint_metadata2 = unpack_field_info("constrained_list", fi2)
+    unpacked_type2, min_card2, max_card2, constraint_metadata2 = unpack_field_info(
+        "constrained_list", fi2
+    )
 
     assert unpacked_type2 == int
     assert min_card2 == 0 and max_card2 == math.inf
     # should have constraint metadata from the inner Annotated[int, Field(gt=0, le=10)]
-    assert len(constraint_metadata2) == 2, "Expected two constraints for the list elements"
+    assert (
+        len(constraint_metadata2) == 2
+    ), "Expected two constraints for the list elements"
     assert constraint_metadata2[0] == Gt(0)
     assert constraint_metadata2[1] == Le(10)
 
@@ -874,46 +1003,55 @@ def test_constraint_metadata_extraction():
 )
 def test_constraint_metadata_parametrized(annotation, expected_constraints_present):
     fi = make_fieldinfo(annotation)
-    unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info("test_field", fi)
+    unpacked_type, min_card, max_card, constraint_metadata = unpack_field_info(
+        "test_field", fi
+    )
 
     if expected_constraints_present:
         assert len(constraint_metadata) > 0, f"Expected constraints for {annotation}"
     else:
-        assert len(constraint_metadata) == 0, f"Expected no constraints for {annotation}"
+        assert (
+            len(constraint_metadata) == 0
+        ), f"Expected no constraints for {annotation}"
 
 
 # ----------------------------------------------------------------------------------
 # OWL export tests with constraint metadata
 # ----------------------------------------------------------------------------------
 
+
 class ConstraintTestOntology(BaseOntology):
-    base_url = 'https://example.org/'
-    namespace = 'constraint_test'
+    base_url = "https://example.org/"
+    namespace = "constraint_test"
+
 
 class HasAge(DatatypeProperty):
     rdfs_isDefinedBy = ConstraintTestOntology
 
+
 class HasScore(DatatypeProperty):
     rdfs_isDefinedBy = ConstraintTestOntology
+
 
 class HasName(DatatypeProperty):
     rdfs_isDefinedBy = ConstraintTestOntology
 
-@ConstraintTestOntology.irirefs(
-    hasAge=HasAge,
-    hasScore=HasScore,
-    hasName=HasName
-)
+
+@ConstraintTestOntology.irirefs(hasAge=HasAge, hasScore=HasScore, hasName=HasName)
 class TestEntity(GraphBaseModel):
     rdfs_isDefinedBy = ConstraintTestOntology
     hasAge: List[Annotated[int, Field(gt=0, lt=120)]]  # Age between 0 and 120
-    hasScore: List[Annotated[float, Field(ge=0.0, le=100.0)]]  # Score between 0.0 and 100.0
-    hasName: List[Annotated[str, Field(min_length=1, max_length=50)]]  # Name with length constraints
+    hasScore: List[
+        Annotated[float, Field(ge=0.0, le=100.0)]
+    ]  # Score between 0.0 and 100.0
+    hasName: List[
+        Annotated[str, Field(min_length=1, max_length=50)]
+    ]  # Name with length constraints
 
 
 def test_constraint_metadata_extraction_and_owl_export():
     g = ConstraintTestOntology.export_to_graph()
-    turtle_output = g.serialize(format='ttl')
+    turtle_output = g.serialize(format="ttl")
     print("Generated OWL:")
     print(turtle_output)
 
@@ -921,7 +1059,9 @@ def test_constraint_metadata_extraction_and_owl_export():
     hasAge_triples = list(g.triples((URIRef(HasAge.predicate_iri), RDFS.range, None)))
     assert len(hasAge_triples) == 1, "hasAge should have exactly one range"
 
-    age_range = hasAge_triples[0][2]  # should be a restriction node, e.g. rdflib.term.BNode('N386c1b4db35c468cb9598a7ff35820cc')
+    age_range = hasAge_triples[0][
+        2
+    ]  # should be a restriction node, e.g. rdflib.term.BNode('N386c1b4db35c468cb9598a7ff35820cc')
     # check it's a restriction
     assert (age_range, RDF.type, OWL.Restriction) in g
     assert (age_range, OWL.onDatatype, XSD.integer) in g
@@ -932,12 +1072,19 @@ def test_constraint_metadata_extraction_and_owl_export():
 
     # check for specific constraints
     with_restriction_node = with_restrictions[0][2]
-    assert g.value(g.value(with_restriction_node, RDF.first), XSD.minExclusive) == rdflib.Literal(0)
-    assert g.value(g.value(g.value(with_restriction_node, RDF.rest), RDF.first), XSD.maxExclusive) == rdflib.Literal(120)
+    assert g.value(
+        g.value(with_restriction_node, RDF.first), XSD.minExclusive
+    ) == rdflib.Literal(0)
+    assert g.value(
+        g.value(g.value(with_restriction_node, RDF.rest), RDF.first),
+        XSD.maxExclusive,
+    ) == rdflib.Literal(120)
     assert g.value(g.value(with_restriction_node, RDF.rest), RDF.rest) == RDF.nil
 
     # test 2: hasScore has correct datatype restriction
-    hasScore_triples = list(g.triples((URIRef(HasScore.predicate_iri), RDFS.range, None)))
+    hasScore_triples = list(
+        g.triples((URIRef(HasScore.predicate_iri), RDFS.range, None))
+    )
     assert len(hasScore_triples) == 1, "hasScore should have exactly one range"
     score_range = hasScore_triples[0][2]
     assert (score_range, RDF.type, OWL.Restriction) in g
@@ -945,8 +1092,13 @@ def test_constraint_metadata_extraction_and_owl_export():
     with_restrictions = list(g.triples((score_range, OWL.withRestrictions, None)))
     assert len(with_restrictions) == 1, "Should have withRestrictions"
     with_restriction_node = with_restrictions[0][2]
-    assert g.value(g.value(with_restriction_node, RDF.first), XSD.minInclusive) == rdflib.Literal(0.0)
-    assert g.value(g.value(g.value(with_restriction_node, RDF.rest), RDF.first), XSD.maxInclusive) == rdflib.Literal(100.0)
+    assert g.value(
+        g.value(with_restriction_node, RDF.first), XSD.minInclusive
+    ) == rdflib.Literal(0.0)
+    assert g.value(
+        g.value(g.value(with_restriction_node, RDF.rest), RDF.first),
+        XSD.maxInclusive,
+    ) == rdflib.Literal(100.0)
     assert g.value(g.value(with_restriction_node, RDF.rest), RDF.rest) == RDF.nil
 
     # test 3: hasName has correct datatype restriction
@@ -958,15 +1110,20 @@ def test_constraint_metadata_extraction_and_owl_export():
     with_restrictions = list(g.triples((name_range, OWL.withRestrictions, None)))
     assert len(with_restrictions) == 1, "Should have withRestrictions"
     with_restriction_node = with_restrictions[0][2]
-    assert g.value(g.value(with_restriction_node, RDF.first), XSD.minLength) == rdflib.Literal(1, datatype=XSD.nonNegativeInteger)
-    assert g.value(g.value(g.value(with_restriction_node, RDF.rest), RDF.first), XSD.maxLength) == rdflib.Literal(50, datatype=XSD.nonNegativeInteger)
+    assert g.value(
+        g.value(with_restriction_node, RDF.first), XSD.minLength
+    ) == rdflib.Literal(1, datatype=XSD.nonNegativeInteger)
+    assert g.value(
+        g.value(g.value(with_restriction_node, RDF.rest), RDF.first),
+        XSD.maxLength,
+    ) == rdflib.Literal(50, datatype=XSD.nonNegativeInteger)
     assert g.value(g.value(with_restriction_node, RDF.rest), RDF.rest) == RDF.nil
 
 
 def test_constraint_metadata_without_constraints():
     class SimpleTestOntology(BaseOntology):
-        base_url = 'https://example.org/'
-        namespace = 'simple_test'
+        base_url = "https://example.org/"
+        namespace = "simple_test"
 
     class HasValue(DatatypeProperty):
         rdfs_isDefinedBy = SimpleTestOntology
@@ -979,7 +1136,9 @@ def test_constraint_metadata_without_constraints():
     g = SimpleTestOntology.export_to_graph()
 
     # check that hasValue has a simple range (no restriction blank node)
-    hasValue_triples = list(g.triples((URIRef(HasValue.predicate_iri), RDFS.range, None)))
+    hasValue_triples = list(
+        g.triples((URIRef(HasValue.predicate_iri), RDFS.range, None))
+    )
     assert len(hasValue_triples) == 1
 
     value_range = hasValue_triples[0][2]

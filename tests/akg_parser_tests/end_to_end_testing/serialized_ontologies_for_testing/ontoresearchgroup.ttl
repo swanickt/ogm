@@ -98,4 +98,3 @@
     dc:date "2025-06-06T14:10:54.499594" ;
     rdfs:comment "An ontology to represent a research group specializing in chemistry, materials science, AI/ML, and the automation of scientific workflows." ;
     owl:versionInfo "1.0.0" .
-

@@ -23,10 +23,10 @@ _For full details on the OGM framework, see [`akg/ogm.py`](https://github.com/jb
 
 This tool ingests OWL/RDF files (e.g. Turtle, RDF/XML, JSON-LD) and emits Python modules that:
 
-- Define **type-safe** Python classes for every ontology concept.  
-- Leverage Pydantic for **automated input validation**.  
+- Define **type-safe** Python classes for every ontology concept.
+- Leverage Pydantic for **automated input validation**.
 - Allow round-trip **synchronization with RDF triple stores**.
-- Preserve labels, comments, annotations, and other custom metadata in docstrings. 
+- Preserve labels, comments, annotations, and other custom metadata in docstrings.
 - Enable AI-agent workflows via structured Pydantic models (e.g. reduce hallucinations, validate outputs).
 
 ---
@@ -34,9 +34,9 @@ This tool ingests OWL/RDF files (e.g. Turtle, RDF/XML, JSON-LD) and emits Python
 ## Limitations & Assumptions
 
 - **Structural Validity**: We only perform simple structural checks to the input ontologies (e.g., inheritance cycles, missing IRIs). Mal-formed inputs may lead to omissions of key features in the final Python script.
-- **Feature subset**: Only OWL constructs representable in [`akg/ogm.py`](https://github.com/jb2197/akg4pyscf/blob/main/akg/ogm.py) are guaranteed to be fully parsed. Complex or incompatible features are flattened or documented.  
-- **Semantic well-formedness**: Input ontologies should be logically consistent. Contradictory property restrictions, illegal instance inputs, etc. may yield valid Python that violates intended semantics.  
-- **Imports**: `owl:imports` statements are parsed and documented in ontology class docstrings but not fetched or merged. 
+- **Feature subset**: Only OWL constructs representable in [`akg/ogm.py`](https://github.com/jb2197/akg4pyscf/blob/main/akg/ogm.py) are guaranteed to be fully parsed. Complex or incompatible features are flattened or documented.
+- **Semantic well-formedness**: Input ontologies should be logically consistent. Contradictory property restrictions, illegal instance inputs, etc. may yield valid Python that violates intended semantics.
+- **Imports**: `owl:imports` statements are parsed and documented in ontology class docstrings but not fetched or merged.
 
 For full OWL spec details, see the [W3C OWL 2 Web Ontology Language Document](https://www.w3.org/TR/owl-ref/).
 
@@ -44,12 +44,12 @@ For full OWL spec details, see the [W3C OWL 2 Web Ontology Language Document](ht
 
 ### Prerequisites
 
-- Python 3.10+  
-- `rdflib`  
+- Python 3.10+
+- `rdflib`
 - `pydantic`
 
 ### Input Requirements and Optimization
-Some implicit deduction logic is implemented throughout the pipeline for circumventing missing definitions. 
+Some implicit deduction logic is implemented throughout the pipeline for circumventing missing definitions.
 However, for best performance, we recommend inputting ontologies which satisfy these constraints:
 
 - **Well-formed RDF/OWL**: Input files must be syntactically valid RDF (not circumventable)
@@ -84,7 +84,7 @@ The `convert_ontology_to_ogm` function contains the following parameters:
 | `input_file`         | Path to your ontology file (Turtle, RDF/XML, N-Triples, JSON-LD)                                                  |
 | `output_file`        | Destination Python module (defaults to `input_file.py`)                                                           |
 | `rdf_format`         | File format for the input ontology `"ttl"`, `"xml"`, `"nt"`, or `"json-ld"`. Auto-detection attempted if omitted  |
-| `property_style`     | `"explicit"` (individual classes) or `"compact"` (factory methods) for property definitions in code gen           | 
+| `property_style`     | `"explicit"` (individual classes) or `"compact"` (factory methods) for property definitions in code gen           |
 | `print_process`      | Whether to print the statements describing the execution of the pipeline                                                                   |
 
 `property_style` options:
@@ -266,7 +266,7 @@ In this section we outline some of the most common examples of mappings from OWL
 ### Advanced OWL Constructs
 - Property chains
 - Equivalent classes (beyond simple cases)
-- Disjoint classes 
+- Disjoint classes
 - Class complements
 - Complex intersections/unions
 

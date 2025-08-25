@@ -166,4 +166,3 @@ dc:date a owl:AnnotationProperty .
     :gitCommitHash "c0599beca8df55873a1ab061dee64e52c510c6a0" ;
     rdfs:comment "OntoKin is an ontology developed for representing chemical kinetic reaction mechanisms." ;
     owl:versionInfo "1" .
-

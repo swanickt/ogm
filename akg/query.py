@@ -24,9 +24,10 @@
 
 
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Set, Union
-from SPARQLWrapper import SPARQLWrapper, JSON
+from typing import Any, Dict, List, Set, Union
+
 from rdflib import Graph, Literal
+from SPARQLWrapper import JSON, SPARQLWrapper
 
 
 def _trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
@@ -67,7 +68,9 @@ class QueryClient(ABC):
                      WHERE {{}}"""
         self.update(update)
 
-    def get_outgoing_and_attributes(self, node_iris: Set[str]) -> Dict[str, Dict[str, Set[Any]]]:
+    def get_outgoing_and_attributes(
+        self, node_iris: Set[str]
+    ) -> Dict[str, Dict[str, Set[Any]]]:
         result = {}
         if isinstance(node_iris, str):
             node_iris = [node_iris]
@@ -79,19 +82,23 @@ class QueryClient(ABC):
         response = self.query(query)
         try:
             for r in response:
-                if r['s'] not in result:
-                    result[r['s']] = {}
-                if r['p'] not in result[r['s']]:
-                    result[r['s']][r['p']] = set()
-                result[r['s']][r['p']].add(r['o'])
+                if r["s"] not in result:
+                    result[r["s"]] = {}
+                if r["p"] not in result[r["s"]]:
+                    result[r["s"]][r["p"]] = set()
+                result[r["s"]][r["p"]].add(r["o"])
         except KeyError as e:
             raise KeyError(f"Unexpected response format: {response}") from e
         return result
 
     def get_amount_of_triples(self):
-        return self.query('SELECT (COUNT(*) as ?triples) WHERE { ?s ?p ?o}')[0]['triples']
+        return self.query("SELECT (COUNT(*) as ?triples) WHERE { ?s ?p ?o}")[0][
+            "triples"
+        ]
 
-    def check_if_triple_exist(self, s: str, p: str, o: Any, data_type: str = None) -> bool:
+    def check_if_triple_exist(
+        self, s: str, p: str, o: Any, data_type: str = None
+    ) -> bool:
         """
         This function checks if the given triple exists in the knowledge graph.
 
@@ -106,7 +113,15 @@ class QueryClient(ABC):
         """
         s = "?s" if s is None else f"<{_trim_iri(s)}>"
         p = "?p" if p is None else f"<{_trim_iri(p)}>"
-        o = "?o" if o is None else f"<{_trim_iri(o)}>" if data_type is None else Literal(o, datatype=_trim_iri(data_type))._literal_n3()
+        o = (
+            "?o"
+            if o is None
+            else (
+                f"<{_trim_iri(o)}>"
+                if data_type is None
+                else Literal(o, datatype=_trim_iri(data_type))._literal_n3()
+            )
+        )
         query = f"""ASK {{{s} {p} {o}.}}"""
         return self.query(query, ask=True)
 
@@ -131,6 +146,7 @@ class QueryClient(ABC):
 
 class RdflibClient(QueryClient):
     """A QueryClient that uses rdflib to query a local RDF graph."""
+
     def __init__(self, store: Graph = None):
         self.store = store or Graph()
 
@@ -154,6 +170,7 @@ class RdflibClient(QueryClient):
 
 class SparqlClient(QueryClient):
     """A QueryClient that uses SPARQLWrapper to query a remote SPARQL endpoint."""
+
     def __init__(self, endpoint_url: str):
         self.endpoint_url = endpoint_url
         self.sparql = SPARQLWrapper(self.endpoint_url)
@@ -169,7 +186,7 @@ class SparqlClient(QueryClient):
         ]
 
     def update(self, u: str):
-        self.sparql.setMethod('POST')
+        self.sparql.setMethod("POST")
         self.sparql.setQuery(u)
         self.sparql.query()
 

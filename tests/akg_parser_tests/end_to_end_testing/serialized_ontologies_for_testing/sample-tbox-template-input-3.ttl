@@ -33,4 +33,3 @@ dc:date a owl:AnnotationProperty .
         owl:ObjectProperty .
 
 foaf:Person a owl:Class .
-
