@@ -84,7 +84,7 @@ def generate_imports(conditional_imports: ConditionalImports) -> List[str]:
     return lines
 
 
-def generate_script_docstring(metamodel: Metamodel, input_file: str) -> List[str]:
+def generate_script_docstring(metamodel: Metamodel, input_file: str, fresh_llm_generation: bool = False) -> List[str]:
     """
     Generate file header with metadata.
     """
@@ -93,14 +93,24 @@ def generate_script_docstring(metamodel: Metamodel, input_file: str) -> List[str
     # ISO8601 timestamp with +00:00 UTC offset
     timestamp = now_utc.isoformat()
 
-    lines = [
-        '"""',
-        "Auto-generated Pydantic/OGM models from OWL ontologies or RDF Knowledge Graph",
-        f"Generated from input file: {Path(input_file).name}",
-        f"Generated (UTC): {timestamp}",
-        "",
-        "Ontologies:",
-    ]
+    if fresh_llm_generation:
+        lines = [
+            '"""',
+            'Auto-generated Pydantic/OGM models from the LLM-based Ontology Generation Agent in `akg/automated_concept_generation`',
+            f'Generated (UTC): {timestamp}',
+            '',
+            'Ontologies:'
+        ]
+
+    else:
+        lines = [
+            '"""',
+            'Auto-generated Pydantic/OGM models from OWL ontologies or RDF Knowledge Graph',
+            f'Generated from input file: {Path(input_file).name}',
+            f'Generated (UTC): {timestamp}',
+            '',
+            'Ontologies:'
+        ]
 
     for ont in sorted(metamodel.ontologies.values(), key=lambda o: o.python_name):
         lines.append(f"  - {ont.python_name}: {ont.namespace_iri}")
@@ -1298,6 +1308,7 @@ def dump_to_py(
     input_file: str,
     output_file: str,
     property_style: str = "explicit",
+    fresh_llm_generation: bool = False
 ):
     """
     Orchestrator which calls all line generation functions and compiles them to produce the final script.
@@ -1305,7 +1316,7 @@ def dump_to_py(
     ctx = ConditionalImports()
 
     lines = []
-    lines.extend(generate_script_docstring(metamodel, input_file))
+    lines.extend(generate_script_docstring(metamodel, input_file, fresh_llm_generation))
     lines_two = []
     lines_two.extend(generate_ontologies(metamodel, ctx))
     lines_two.extend(
