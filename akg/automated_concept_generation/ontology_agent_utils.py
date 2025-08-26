@@ -103,6 +103,72 @@ def _clear_ogm_registries() -> None:
         # Never make cleanup fatal
         pass
 
+def list_ogm_ontologies(script_path: str | Path) -> list[str]:
+    """
+    Import an OGM script in-process, discover all subclasses of BaseOntology,
+    and return their class names (sorted, unique). Does NOT export TTL.
+
+    NOTE:
+        - This executes the target Python file; any top-level code will run.
+    """
+    script_path = Path(script_path).resolve()
+    if not script_path.exists():
+        raise FileNotFoundError(f"Script not found: {script_path}")
+
+    # Make relative imports in the target script behave as if run from its folder
+    script_dir = script_path.parent
+    old_cwd = os.getcwd()
+    added_sys_path = False
+    module_name = f"_temp_ogm_{script_path.stem}_{uuid4().hex[:8]}"
+
+    # Start from a clean OGM registry to avoid stale classes/properties
+    _clear_ogm_registries()
+
+    module_loaded = False
+    try:
+        os.chdir(script_dir)
+        sys.path.insert(0, str(script_dir))
+        added_sys_path = True
+
+        # Import the module
+        spec = importlib.util.spec_from_file_location(module_name, str(script_path))
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Failed to create module spec for {script_path}")
+
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = module
+        module_loaded = True
+
+        # Execute the module
+        try:
+            spec.loader.exec_module(module)
+        except Exception as e:
+            raise ImportError(f"Failed to execute module {script_path}: {e}") from e
+
+        # Collect BaseOntology subclasses defined in this module
+        found = []
+        for name, obj in module.__dict__.items():
+            if isinstance(obj, type) and issubclass(obj, BaseOntology) and obj is not BaseOntology:
+                # Heuristic: only include classes actually defined in this module
+                if getattr(obj, "__module__", None) == module.__name__:
+                    found.append(name)
+
+        return sorted(set(found))
+
+    finally:
+        # Reset OGM state so later runs start clean
+        _clear_ogm_registries()
+
+        # Remove temp module and env tweaks
+        if module_loaded and module_name in sys.modules:
+            del sys.modules[module_name]
+        sys.modules.pop(module_name, None)
+        if added_sys_path:
+            try: sys.path.remove(str(script_dir))
+            except ValueError: pass
+        try: os.chdir(old_cwd)
+        except Exception: pass
+
 def find_ogm_ontology(script_path: str | Path, ontology_class_name: str, tmpdir: Path, keep_ttl: bool = False) -> Metamodel:
     """
     Import an OGM script in-process, find the requested BaseOntology subclass,
@@ -1070,7 +1136,3 @@ def pretty_print_ontology_patch_schema(schema: OntologyPatchSchema, ontology_nam
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
-import pydantic_ai, pydantic_ai.models.openai as openai_mod
-import pydantic_ai.models.openai as openai_mod
-print(openai_mod.__file__)              # should be the same path as above
-print(getattr(openai_mod, "__PATCH_MARKER__", "no marker"))  # expect "ts-verify-2025-08-22. If not, using unmodified PydanticAI source code"

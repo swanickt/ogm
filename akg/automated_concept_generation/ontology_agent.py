@@ -55,7 +55,7 @@ from akg.automated_concept_generation.modify_ogm_script import OGMPatchApplier, 
 from akg.automated_concept_generation.ontology_agent_utils import \
     _path_rel_to_akg4pyscf, build_generation_messages, build_patch_messages, \
     build_refinement_user_turn, clean_history_remove_input_files, \
-    default_agent_dir, find_ogm_ontology, \
+    default_agent_dir, find_ogm_ontology, list_ogm_ontologies, \
     merge_unique_paths, output_generation_review, output_patch_review
 from akg.automated_concept_generation.ontology_schema import OntologyPatchSchema, OntologySchema
 from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import \
@@ -122,7 +122,7 @@ class OntologyGenerationState:
 ontology_generation_agent = Agent(
     model="gpt-5",
     output_type=OntologySchema,
-    retries=2,
+    retries=3,
     system_prompt=ontology_generation_system_prompt,
     model_settings={
         'parallel_tool_calls': True,
@@ -131,7 +131,7 @@ ontology_generation_agent = Agent(
 
 ontology_patch_agent = Agent(
     model="gpt-5",
-    retries=2,
+    retries=3,
     deps_type=OntologyGenerationState,
     output_type=OntologyPatchSchema,
     system_prompt=ontology_patch_system_prompt,
@@ -377,7 +377,7 @@ class ChooseGenerationOrPatch(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class CollectPatchRequirements(BaseNode[OntologyGenerationState]):
-    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> ValidateUserRequirements:
+    async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> ValidateUserRequirements | CollectPatchRequirements:
 
         # Preconditions
         if ctx.state.mode != "patch":
@@ -388,9 +388,34 @@ class CollectPatchRequirements(BaseNode[OntologyGenerationState]):
         if not ctx.state.original_ogm_script_path:
             ogm_script = Prompt.ask("\n>>> Enter the path to the OGM-based Python script you wish to modify", console=Console(width=200)).strip()
             ctx.state.original_ogm_script_path = ogm_script or None
-        if not ctx.state.ontology_name:
-            ontology_name = Prompt.ask("\n>>> Enter the name of the BaseOntology class you wish to modify", console=Console(width=200)).strip()
-            ctx.state.ontology_name = ontology_name or None
+
+        # Discover available BaseOntology subclasses in the script and let the user pick.
+        try:
+            candidates = list_ogm_ontologies(ctx.state.original_ogm_script_path)
+
+        except Exception as e:
+            print(f"\n>>> Could not analyze OGM script: {e}")
+            ctx.state.original_ogm_script_path = None
+            return CollectPatchRequirements()
+
+        if not candidates:
+            print("\n>>> No BaseOntology subclasses were found in that script. "
+                  "Please pick a different file or ensure it defines at least one ontology class.")
+            ctx.state.original_ogm_script_path = None
+            return CollectPatchRequirements()
+
+        if len(candidates) == 1:
+            ctx.state.ontology_name = candidates[0]
+            print(f"\n>>> Found one ontology in the script. Using: {ctx.state.ontology_name}")
+
+        else:
+            choice = Prompt.ask(
+                "\n>>> Multiple ontologies found in the script. Please choose one\n",
+                choices=candidates,
+                show_choices=True,
+                console=Console(width=200)
+            ).strip()
+            ctx.state.ontology_name = choice
 
         # User Prompt Information
         if not (ctx.state.user_prompt or "").strip(): # skip if user_prompt already provided
