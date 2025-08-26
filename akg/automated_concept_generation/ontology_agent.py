@@ -47,6 +47,8 @@ import libcst as cst
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, \
     ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.settings import ModelSettings
 from pydantic_graph import BaseNode, End, Graph, GraphRunContext
 from rich.prompt import Prompt
 from rich.console import Console
@@ -91,6 +93,7 @@ class OntologyGenerationState:
 
     # mode & inputs
     mode: Optional[Literal["generate", "patch"]] = None
+    reasoning_effort: Optional[Literal["medium", "high"]] = None
     user_prompt: Optional[str] = None
     prompt_file_path: Optional[str] = None
     ontology_domain: Optional[str] = None
@@ -118,36 +121,41 @@ class OntologyGenerationState:
 # ==================== Agents & Tools ======================
 # ==========================================================
 
+model = OpenAIResponsesModel('gpt-5')
 
 ontology_generation_agent = Agent(
-    model="gpt-5",
+    model=model,
     output_type=OntologySchema,
     retries=3,
     system_prompt=ontology_generation_system_prompt,
     model_settings={
-        'parallel_tool_calls': True,
+        'parallel_tool_calls': True
     }
 )
 
 ontology_patch_agent = Agent(
-    model="gpt-5",
+    model=model,
     retries=3,
     deps_type=OntologyGenerationState,
     output_type=OntologyPatchSchema,
     system_prompt=ontology_patch_system_prompt,
     model_settings={
-        'parallel_tool_calls': True,
+        'parallel_tool_calls': True
     }
 )
-
 
 @ontology_patch_agent.tool(retries=3)
 def validate_patch(ctx: RunContext[OntologyGenerationState], patch: OntologyPatchSchema) -> str:
     """
-    Validate the current patch against the baseline metamodel.
+    Final validation of the proposed patch against the baseline metamodel.
 
     IMPORTANT: This only CHECKS your patch. After validation succeeds, you must
     still RETURN the OntologyPatchSchema as your final output.
+
+    ONLY USE THIS TOOL WHEN:
+    - Your patch design is 100% complete
+    - You're ready to submit it as final output
+    - You won't make any more changes if it validates succesfully
 
     Args:
         patch: Your proposed ontology patch
@@ -185,8 +193,7 @@ def validate_patch(ctx: RunContext[OntologyGenerationState], patch: OntologyPatc
     # Build report
     report = {
         "status": "INVALID" if (errors or post_process_error or warnings) else "VALID",
-        "errors": errors,
-        "warnings": warnings,
+        "errors": errors + warnings,
         "post_processing_error": post_process_error,
         "summary": {
             "error_count": len(errors),
@@ -355,6 +362,14 @@ def get_property_details(ctx: RunContext[OntologyGenerationState], property_name
     return json.dumps(results, indent=2, default=str)
 
 
+def _effort_settings(effort: Optional[str]) -> dict:
+    if effort is not None:
+        return {
+            "parallel_tool_calls": True,
+            "extra_body": {"reasoning": {"effort": effort}},
+        }
+    return {"parallel_tool_calls": True}
+
 # ==========================================================
 # ==================== Graph Nodes =========================
 # ==========================================================
@@ -370,6 +385,14 @@ class ChooseGenerationOrPatch(BaseNode[OntologyGenerationState]):
                 choices=["generate", "patch"],
                 show_choices=True,
                 console=Console(width=200)
+            )
+
+        if ctx.state.reasoning_effort not in {"medium", "high"}:
+            ctx.state.reasoning_effort = Prompt.ask(
+                "\n>>> Choose GPT-5 reasoning effort\n",
+                choices=["medium", "high"],
+                show_choices=True,
+                console=Console(width=200),
             )
 
         return CollectGenerationRequirements() if ctx.state.mode == "generate" else CollectPatchRequirements()
@@ -557,28 +580,9 @@ class GenerateInitialOntologySchema(BaseNode[OntologyGenerationState]):
 
         user_messages = build_generation_messages(prompt, input_files, name, domain)
         print("\n>>> The agent is creating your ontology schema...")
-        result = await ontology_generation_agent.run(user_messages)
+        result = await ontology_generation_agent.run(user_messages, model_settings=_effort_settings(ctx.state.reasoning_effort))
         ctx.state.proposed_ontology = result.output
         ctx.state.agent_message_history = result.all_messages()
-
-        # =========================================================
-        ## pseudo-hack (removing binary content) ###
-        # history = ctx.state.agent_message_history
-        # for node in history:
-        #     if isinstance(node, ModelRequest):
-        #         parts = node.parts
-        #         for part in parts:
-        #             if isinstance(part, UserPromptPart):
-        #                 content = []
-        #                 for cont in part.content:
-        #                     if not isinstance(cont, BinaryContent):
-        #                         content.append(cont)
-        #                 part.content = content
-        #
-        # console = Console(width=200)
-        # # console.print(result.all_messages())
-        # ctx.state.agent_message_history = history
-        # =========================================================
 
         print("\n====== Initial schema generated successfully! ======")
         print("\n====== Entering review and refinement phase... ======")
@@ -598,7 +602,7 @@ class GenerateInitialOntologyPatch(BaseNode[OntologyGenerationState]):
 
         user_messages = build_patch_messages(prompt, input_files, name, metamodel)
         print("\n>>> The agent is creating your ontology patch...")
-        result = await ontology_patch_agent.run(user_messages, deps=ctx.state)
+        result = await ontology_patch_agent.run(user_messages, model_settings=_effort_settings(ctx.state.reasoning_effort), deps=ctx.state)
         ctx.state.proposed_ontology_patch = result.output
         ctx.state.agent_message_history = result.all_messages()
 
@@ -794,13 +798,13 @@ class AgentRevision(BaseNode[OntologyGenerationState]):
 
 
         if ctx.state.mode == 'generate':
-            result = await ontology_generation_agent.run(refinement_parts, message_history=ctx.state.agent_message_history)
+            result = await ontology_generation_agent.run(refinement_parts, model_settings=_effort_settings(ctx.state.reasoning_effort), message_history=ctx.state.agent_message_history)
             ctx.state.proposed_ontology = result.output
             ctx.state.agent_message_history = result.all_messages()
             print("\n====== Schema refinement complete! ======")
             return ReviewOntologySchema()
         else:
-            result = await ontology_patch_agent.run(refinement_parts, message_history=ctx.state.agent_message_history, deps=ctx.state)
+            result = await ontology_patch_agent.run(refinement_parts, model_settings=_effort_settings(ctx.state.reasoning_effort), message_history=ctx.state.agent_message_history, deps=ctx.state)
             ctx.state.proposed_ontology_patch = result.output
             ctx.state.agent_message_history = result.all_messages()
             print("\n====== Patch refinement complete! ======")
@@ -833,7 +837,7 @@ class FinalizeAcceptedPatch(BaseNode[OntologyGenerationState]):
                 print(f"\n[error] Could not read original script: {e}")
                 return End(None)
 
-        print("\n====== Applying accepted patch to source (in place)... ======")
+        print("\n====== Applying accepted patch... ======")
         try:
             applier = OGMPatchApplier(
                 ctx.state.proposed_ontology_patch,

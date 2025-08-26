@@ -747,13 +747,6 @@ class ClassExtension(BaseModel):
 class OntologyPatchSchema(BaseModel):
     """
     Comprehensive patch for modifying an existing ontology.
-
-    Operations are applied in order:
-      1) add_object_properties / add_datatype_properties (defined new properties)
-      2) add_classes (new classes that can use any properties)
-      3) extend_classes (add properties to existing classes)
-
-    All lists represent additions only; deletions are not supported.
     """
     # To support deletions or modifications in the future, we could add:
     #   delete_classes: List[str]
