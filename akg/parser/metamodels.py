@@ -331,7 +331,7 @@ class Metamodel(BaseModel):
     # Core components
     ontologies: Dict[str, OntologyInfo] = Field(
         default_factory=dict
-    )  # name -> OntologyInfo
+    )  # iri -> OntologyInfo
     classes: Dict[str, ClassInfo] = Field(default_factory=dict)  # name -> ClassInfo
     properties: Dict[str, PropertyInfo] = Field(
         default_factory=dict
