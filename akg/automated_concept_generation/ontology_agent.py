@@ -145,81 +145,6 @@ ontology_patch_agent = Agent(
 )
 
 @ontology_patch_agent.tool(retries=3)
-def validate_patch(ctx: RunContext[OntologyGenerationState], patch: OntologyPatchSchema) -> str:
-    """
-    Final validation of the proposed patch against the baseline metamodel.
-
-    IMPORTANT: This only CHECKS your patch. After validation succeeds, you must
-    still RETURN the OntologyPatchSchema as your final output.
-
-    ONLY USE THIS TOOL WHEN:
-    - Your patch design is 100% complete
-    - You're ready to submit it as final output
-    - You won't make any more changes if it validates succesfully
-
-    Args:
-        patch: Your proposed ontology patch
-
-    Returns:
-        Validation report with warnings and errors
-    """
-    if not patch:
-        raise ModelRetry("No patch to validate. Create a patch first.")
-
-    if not ctx.deps.original_metamodel:
-        raise ModelRetry("No baseline metamodel available for validation.")
-
-    base_metamodel = ctx.deps.original_metamodel
-
-    # Get namespace
-    ontology_namespace_iri = list(base_metamodel.ontologies.values())[0].namespace_iri
-
-    # Apply patch with error accumulation
-    patched_metamodel, errors, warnings = apply_ontology_patch_with_validation(
-        base_metamodel,
-        patch,
-        ontology_namespace_iri
-    )
-
-    # Try post-processing if no errors so far
-    post_process_error = None
-    if patched_metamodel and not errors:
-        try:
-            from akg.parser.metamodel_post_processor import post_process_metamodel
-            post_process_metamodel(patched_metamodel)
-        except Exception as e:
-            post_process_error = str(e)
-
-    # Build report
-    report = {
-        "status": "INVALID" if (errors or post_process_error or warnings) else "VALID",
-        "errors": errors + warnings,
-        "post_processing_error": post_process_error,
-        "summary": {
-            "error_count": len(errors),
-            "warning_count": len(warnings),
-            "can_proceed": not errors and not post_process_error
-        }
-    }
-
-    preview = {
-        "adds": {
-            "classes": [c.name for c in patch.add_classes],
-            "object_properties": [p.name for p in patch.add_object_properties],
-            "datatype_properties": [p.name for p in patch.add_datatype_properties]
-        },
-        "extends": {
-            c.class_name: len(c.add_object_properties) + len(c.add_datatype_properties)
-            for c in patch.extend_classes
-        }
-    }
-    report["preview"] = preview
-
-    return json.dumps(report, indent=2)
-
-
-
-@ontology_patch_agent.tool(retries=3)
 def get_class_details(ctx: RunContext[OntologyGenerationState], class_names: List[str]) -> str:
     """
     Get complete details for specific classes from the ontology.
@@ -360,6 +285,80 @@ def get_property_details(ctx: RunContext[OntologyGenerationState], property_name
         raise ModelRetry("No valid property names were processed")
 
     return json.dumps(results, indent=2, default=str)
+
+@ontology_patch_agent.tool(retries=3)
+def validate_patch(ctx: RunContext[OntologyGenerationState], patch: OntologyPatchSchema) -> str:
+    """
+    Validation tool — call exactly once per draft.
+
+    Purpose:
+      - Use this tool after drafting a patch to check whether it is correct.
+      - If status == VALID: return the same OntologyPatchSchema JSON as your final output.
+      - If status == INVALID: revise your patch and validate again until it becomes VALID.
+
+
+    IMPORTANT: This tool only CHECKS your patch. After validation succeeds, you must
+    still RETURN the patch as your final output.
+
+    Args:
+        patch: The proposed OntologyPatchSchema JSON to validate.
+
+    Returns:
+        A report of the validation result.
+    """
+    if not patch:
+        raise ModelRetry("No patch to validate. Create a patch first.")
+
+    if not ctx.deps.original_metamodel:
+        raise ModelRetry("No baseline metamodel available for validation.")
+
+    base_metamodel = ctx.deps.original_metamodel
+
+    # Get namespace
+    ontology_namespace_iri = list(base_metamodel.ontologies.values())[0].namespace_iri
+
+    # Apply patch with error accumulation
+    patched_metamodel, errors, warnings = apply_ontology_patch_with_validation(
+        base_metamodel,
+        patch,
+        ontology_namespace_iri
+    )
+
+    # Try post-processing if no errors so far
+    post_process_error = None
+    if patched_metamodel and not errors:
+        try:
+            from akg.parser.metamodel_post_processor import post_process_metamodel
+            post_process_metamodel(patched_metamodel)
+        except Exception as e:
+            post_process_error = str(e)
+
+    # Build report
+    report = {
+        "status": "INVALID" if (errors or post_process_error or warnings) else "VALID",
+        "errors": errors + warnings,
+        "post_processing_error": post_process_error,
+        "summary": {
+            "error_count": len(errors),
+            "warning_count": len(warnings),
+            "can_proceed": not errors and not post_process_error
+        }
+    }
+
+    preview = {
+        "adds": {
+            "classes": [c.name for c in patch.add_classes],
+            "object_properties": [p.name for p in patch.add_object_properties],
+            "datatype_properties": [p.name for p in patch.add_datatype_properties]
+        },
+        "extends": {
+            c.class_name: len(c.add_object_properties) + len(c.add_datatype_properties)
+            for c in patch.extend_classes
+        }
+    }
+    report["preview"] = preview
+
+    return json.dumps(report, indent=2)
 
 
 def _effort_settings(effort: Optional[str]) -> dict:
