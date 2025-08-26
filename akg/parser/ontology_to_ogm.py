@@ -28,7 +28,14 @@ from akg.parser.load_ontology import load_ontology_graph
 from akg.parser.metamodel_post_processor import post_process_metamodel
 from akg.parser.parsing_helpers import extract_complete_ontology
 
-def convert_ontology_to_ogm(input_file: str, rdf_format: Optional[str] = None, output_file: Optional[str] = None, property_style: str = "explicit", print_process: bool = True) -> None:
+
+def convert_ontology_to_ogm(
+    input_file: str,
+    rdf_format: Optional[str] = None,
+    output_file: Optional[str] = None,
+    property_style: str = "explicit",
+    print_process: bool = True,
+) -> None:
     """
     Convert an ontology file to OGM Python code.
 
@@ -53,7 +60,7 @@ def convert_ontology_to_ogm(input_file: str, rdf_format: Optional[str] = None, o
 
     # Determine output file
     if output_file is None:
-        output_file = str(input_path.with_suffix('.py'))
+        output_file = str(input_path.with_suffix(".py"))
 
     # load input into in-memory RDFLib graph
     if print_process:
@@ -75,7 +82,9 @@ def convert_ontology_to_ogm(input_file: str, rdf_format: Optional[str] = None, o
     # post-process and clean metamodel for code gen
     if print_process:
         print("Post-processing metamodel for code generation...")
-    ordered_ontology_data, sorted_instances_and_classes = post_process_metamodel(metamodel)
+    ordered_ontology_data, sorted_instances_and_classes = post_process_metamodel(
+        metamodel
+    )
     if print_process:
         print("  Resolved inheritance hierarchies")
         print("  Cleaned redundant properties")
@@ -84,6 +93,13 @@ def convert_ontology_to_ogm(input_file: str, rdf_format: Optional[str] = None, o
     # generate python script
     if print_process:
         print(f"Generating Python code to {output_file}...")
-    dump_to_py(metamodel, ordered_ontology_data, sorted_instances_and_classes, input_file, output_file, property_style)
+    dump_to_py(
+        metamodel,
+        ordered_ontology_data,
+        sorted_instances_and_classes,
+        input_file,
+        output_file,
+        property_style,
+    )
     if print_process:
         print("Conversion complete!")

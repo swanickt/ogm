@@ -102,4 +102,3 @@
     dc:date "2025-07-22T10:59:05.294469" ;
     rdfs:comment "An ontology to represent fruits." ;
     owl:versionInfo "1.0.0" .
-

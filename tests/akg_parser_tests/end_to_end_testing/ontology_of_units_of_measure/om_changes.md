@@ -57,7 +57,7 @@ om:kilogramOfCarbonDioxideEquivalent a om:PrefixedUnit ;
     om:hasPrefix om:kilo ;
     om:hasUnit om:gramOfCarbonDioxideEquivalent ; # THIS LINE WAS REMOVED
     om:symbol "kgCO2eq" .
-    
+
 om:gramOfCarbonDioxideEquivalent a om:SingularUnit,
         om:Unit ;
     rdfs:label "gram of carbon dioxide equivalent"@en ;
@@ -79,7 +79,7 @@ om:KelvinScale a om:RatioScale ;
         "开氏温标"@zh ;
     om:alternativeLabel "International Kelvin Temperature scale of 1990"@en ;
     om:hasDimension om:thermodynamicTemperature-Dimension ;
-    om:hasPoint om:_1234.93OnTheKelvinScale, 
+    om:hasPoint om:_1234.93OnTheKelvinScale,
         om:_13.8033OnTheKelvinScale,
         om:_1337.33OnTheKelvinScale,
         om:_1357.77OnTheKelvinScale,
@@ -219,7 +219,7 @@ om:ThermodynamicTemperature a owl:Class ;
 Dropping `om:hasQuantity` from kelvin breaks the cycle. The class `ThermodynamicTemperature` still lists `om:kelvin` among its common units, so no semantic intent is lost.
 
 ## Removal of `owl:allValuesFrom` Restrictions
-In the original OM (`om-2.0.ttl`), many classes used universal restrictions (`owl:allValuesFrom`) inside anonymous intersections. 
+In the original OM (`om-2.0.ttl`), many classes used universal restrictions (`owl:allValuesFrom`) inside anonymous intersections.
 However, those restrictions were often not respected when later defining instances. As such, the generated Python code when running `om-2.0.ttl` through the parser
 raised Pydantic validation errors. After consideration, we chose to omit all `owl:allValuesFrom` clauses rather than attempt ad-hoc fixes. We achieved this by
 simply including the commented out block of code from the `restriction_is_redundant` function in the `akg.parser/metamodel_post_processor.py` script before performing the transformation

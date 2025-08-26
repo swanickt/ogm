@@ -36,4 +36,3 @@ owl:versionInfo a owl:DatatypeProperty ;
     rdfs:range xsd:string .
 
 foaf:Person a owl:Class .
-

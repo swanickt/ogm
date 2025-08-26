@@ -8,7 +8,9 @@ Raises exceptions for missing files and parsing errors.
 
 from pathlib import Path
 from typing import Optional
+
 from rdflib import Graph
+
 
 def load_ontology_graph(file_path: str, rdf_format: Optional[str] = None) -> Graph:
     """
@@ -41,10 +43,12 @@ def load_ontology_graph(file_path: str, rdf_format: Optional[str] = None) -> Gra
             ".nt": "nt",
             ".jsonld": "json-ld",
             ".trig": "trig",
-            ".xml": "xml"
+            ".xml": "xml",
         }.get(suffix)
         if rdf_format is None:
-            raise ValueError(f"Could not auto-detect RDF format for file '{file_path}'. Please specify rdf_format explicitly.")
+            raise ValueError(
+                f"Could not auto-detect RDF format for file '{file_path}'. Please specify rdf_format explicitly."
+            )
 
     g = Graph()
     try:

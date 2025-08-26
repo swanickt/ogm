@@ -1,14 +1,14 @@
 # AKG Parser Tests
 
-A comprehensive test suite for the Ontology to OGM Mapper pipeline (`akg.parser`), 
+A comprehensive test suite for the Ontology to OGM Mapper pipeline (`akg.parser`),
 split into unit tests and end-to-end roundtrip validation.
 
 ## Directory Structure
 ```
-akg_parser_tests/  
+akg_parser_tests/
 ├── unit_tests/                             # Individual unit tests
 ├── end_to_end_testing/                     # Roundtrip and end-to-end tests
-│   ├── ontology_of_units_of_measure/       # OM related scripts 
+│   ├── ontology_of_units_of_measure/       # OM related scripts
 │   ├── ogm_scripts_for_testing/            # Testing OGM Python scripts
 │   ├── serialized_ontologies_for_testing/  # Test ontology files
 │   ├── complex_datatype_parsing/           # Example parsing for datatypes
@@ -63,7 +63,7 @@ The `complex_datatype_parsing/` directory contains:
 - The `datatypes_test.ttl` ontology showcasing every common `XSD datatype`, the most common datatype restrictions, and named custom datatypes (including enumerations and unions of existing types).
 - The `datatypes_test.py` Python module, obtained from running `datatypes_test.ttl` through the `akg.parser` pipeline.
 
-This end-to-end conversion demonstrates the pipeline's ability to handle both standard and highly customized datatypes. 
+This end-to-end conversion demonstrates the pipeline's ability to handle both standard and highly customized datatypes.
 
 ### Ontology of Units of Measure (OM)
 

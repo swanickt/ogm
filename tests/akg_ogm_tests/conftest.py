@@ -22,18 +22,15 @@
 #   WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 # =====================================================================================================================================================================
 
-from typing import get_type_hints
-from pathlib import Path
-from rdflib import Literal
-from rdflib import URIRef
-from rdflib import Graph
-from rdflib import XSD
-import requests
-import pytest
 import os
-import time
-
 import shutil
+import time
+from pathlib import Path
+from typing import get_type_hints
+
+import pytest
+import requests
+from rdflib import XSD, Graph, Literal, URIRef
 
 from akg.query import RdflibClient, SparqlClient
 
@@ -43,29 +40,52 @@ from akg.query import RdflibClient, SparqlClient
 
 BLAZEGRAPH_DOCKER_INTERNAL_PORT = 8080
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
-RESOURCE_DIR = os.path.join(str(Path(__file__).absolute().parent),'resources')
-ENV_FILES_DIR = os.path.join(THIS_DIR,'env_files')
-SECRETS_PATH = os.path.join(THIS_DIR,'dummy_services_secrets')
-SECRETS_FILE_PATH = os.path.join(THIS_DIR,'dummy_services_secrets', 'dummy_test_auth')
-URL_FILE_PATH = os.path.join(THIS_DIR,'dummy_services_secrets', 'dummy_test_url')
-TEMP_ENV_FILE_DIR = os.path.join(THIS_DIR,'_temp_env_file')
+RESOURCE_DIR = os.path.join(str(Path(__file__).absolute().parent), "resources")
+ENV_FILES_DIR = os.path.join(THIS_DIR, "env_files")
+SECRETS_PATH = os.path.join(THIS_DIR, "dummy_services_secrets")
+SECRETS_FILE_PATH = os.path.join(THIS_DIR, "dummy_services_secrets", "dummy_test_auth")
+URL_FILE_PATH = os.path.join(THIS_DIR, "dummy_services_secrets", "dummy_test_url")
+TEMP_ENV_FILE_DIR = os.path.join(THIS_DIR, "_temp_env_file")
 
 
 # ----------------------------------------------------------------------------------
 # Helper classes
 # ----------------------------------------------------------------------------------
 
-GEOSPATIAL_LAT_LON_TIME = 'http://www.bigdata.com/rdf/geospatial/literals/v1#lat-lon-time'
+GEOSPATIAL_LAT_LON_TIME = (
+    "http://www.bigdata.com/rdf/geospatial/literals/v1#lat-lon-time"
+)
 
 test_triples_for_check_exist = [
-    ['http://s', 'http://p0', 'http://o', None], # object property
-    ['http://s', 'http://p1', 'http://o', XSD.string], # data property
-    ['http://s', 'http://p2', 'o', XSD.string.toPython()], # data property with string
-    ['http://s', 'http://p3', 3, XSD.int.toPython()], # data property with int
-    ['http://s', 'http://p4', 3.14, XSD.double.toPython()], # data property with double
-    ['http://s', 'http://p5', True, XSD.boolean.toPython()], # data property with boolean
-    ['http://s', 'http://p6', '48.13188#11.54965#1379714400', GEOSPATIAL_LAT_LON_TIME], # data property with custom datatype
+    ["http://s", "http://p0", "http://o", None],  # object property
+    ["http://s", "http://p1", "http://o", XSD.string],  # data property
+    [
+        "http://s",
+        "http://p2",
+        "o",
+        XSD.string.toPython(),
+    ],  # data property with string
+    ["http://s", "http://p3", 3, XSD.int.toPython()],  # data property with int
+    [
+        "http://s",
+        "http://p4",
+        3.14,
+        XSD.double.toPython(),
+    ],  # data property with double
+    [
+        "http://s",
+        "http://p5",
+        True,
+        XSD.boolean.toPython(),
+    ],  # data property with boolean
+    [
+        "http://s",
+        "http://p6",
+        "48.13188#11.54965#1379714400",
+        GEOSPATIAL_LAT_LON_TIME,
+    ],  # data property with custom datatype
 ]
+
 
 def clear_loggers():
     """
@@ -73,9 +93,10 @@ def clear_loggers():
     [this comment](https://github.com/pytest-dev/pytest/issues/5502#issuecomment-647157873).
     """
     import logging
+
     loggers = [logging.getLogger()] + list(logging.Logger.manager.loggerDict.values())
     for logger in loggers:
-        handlers = getattr(logger, 'handlers', [])
+        handlers = getattr(logger, "handlers", [])
         for handler in handlers:
             logger.removeHandler(handler)
 
@@ -84,8 +105,9 @@ def clear_loggers():
 # Pytest session related functions
 # ----------------------------------------------------------------------------------
 
+
 def pytest_sessionstart(session):
-    """ This will run before all the tests"""
+    """This will run before all the tests"""
     if os.path.exists(SECRETS_FILE_PATH):
         os.remove(SECRETS_FILE_PATH)
     if os.path.exists(URL_FILE_PATH):
@@ -93,8 +115,9 @@ def pytest_sessionstart(session):
     if os.path.exists(TEMP_ENV_FILE_DIR):
         shutil.rmtree(TEMP_ENV_FILE_DIR)
 
+
 def pytest_sessionfinish(session):
-    """ This will run after all the tests"""
+    """This will run after all the tests"""
     if os.path.exists(SECRETS_FILE_PATH):
         os.remove(SECRETS_FILE_PATH)
     if os.path.exists(URL_FILE_PATH):
@@ -106,6 +129,7 @@ def pytest_sessionfinish(session):
 # ----------------------------------------------------------------------------------
 # Session-scoped test fixtures
 # ----------------------------------------------------------------------------------
+
 
 @pytest.fixture(scope="session")
 def get_service_url(session_scoped_container_getter):
@@ -128,21 +152,24 @@ def get_service_url(session_scoped_container_getter):
                 time.sleep(3)
 
         if not service_available:
-            raise RuntimeError(f"Blazegraph service did not become available within the timeout period: {timeout} seconds")
+            raise RuntimeError(
+                f"Blazegraph service did not become available within the timeout period: {timeout} seconds"
+            )
 
         return service_url
+
     return _get_service_url
 
 
 @pytest.fixture(scope="session")
 def get_service_auth():
     def _get_service_auth(service_name):
-        password_file = os.path.join(SECRETS_PATH,service_name+'_passwd.txt')
-        user_file = os.path.join(SECRETS_PATH,service_name+'_user.txt')
+        password_file = os.path.join(SECRETS_PATH, service_name + "_passwd.txt")
+        user_file = os.path.join(SECRETS_PATH, service_name + "_user.txt")
 
         # read service auth from files
-        username = ''
-        password = ''
+        username = ""
+        password = ""
         if os.path.exists(user_file):
             with open(user_file) as f:
                 username = f.read().strip()
@@ -163,7 +190,7 @@ def get_service_auth():
 @pytest.fixture(scope="module")
 def initialise_triple_store():
     # For more information regarding the registry, see: https://github.com/cambridge-cares/TheWorldAvatar/wiki/Docker%3A-Image-registry
-    blazegraph = DockerContainer('ghcr.io/cambridge-cares/blazegraph:1.2.0')
+    blazegraph = DockerContainer("ghcr.io/cambridge-cares/blazegraph:1.2.0")
     # the port is set as BLAZEGRAPH_DOCKER_INTERNAL_PORT to match with the value set in the docker image
     blazegraph.with_exposed_ports(BLAZEGRAPH_DOCKER_INTERNAL_PORT)
 
@@ -184,7 +211,9 @@ def initialise_triple_store():
                 time.sleep(3)
 
         if not service_available:
-            raise RuntimeError("Blazegraph service did not become available within the timeout period")
+            raise RuntimeError(
+                "Blazegraph service did not become available within the timeout period"
+            )
 
         yield endpoint
 
@@ -215,26 +244,33 @@ def initialise_test_triples():
 # Function-scoped test fixtures
 # ----------------------------------------------------------------------------------
 
+
 @pytest.fixture(scope="function")
 def initialise_sparql_client():
     sparql_client = RdflibClient()
-    sparql_client.update('delete where { ?s ?p ?o }')
+    sparql_client.update("delete where { ?s ?p ?o }")
     yield sparql_client
-    sparql_client.update('delete where { ?s ?p ?o }')
+    sparql_client.update("delete where { ?s ?p ?o }")
 
 
 # ----------------------------------------------------------------------------------
 # Helper functions
 # ----------------------------------------------------------------------------------
 
+
 def host_docker_internal_to_localhost(endpoint: str):
     return endpoint.replace("host.docker.internal:", "localhost:")
+
 
 def get_endpoint(docker_container):
     # Retrieve SPARQL endpoint for temporary testcontainer
     # endpoint acts as both Query and Update endpoint
-    endpoint = 'http://' + docker_container.get_container_host_ip().replace('localnpipe', 'localhost') + ':' \
-               + docker_container.get_exposed_port(BLAZEGRAPH_DOCKER_INTERNAL_PORT)
+    endpoint = (
+        "http://"
+        + docker_container.get_container_host_ip().replace("localnpipe", "localhost")
+        + ":"
+        + docker_container.get_exposed_port(BLAZEGRAPH_DOCKER_INTERNAL_PORT)
+    )
     # 'kb' is default namespace in Blazegraph
-    endpoint += '/blazegraph/namespace/kb/sparql'
+    endpoint += "/blazegraph/namespace/kb/sparql"
     return endpoint

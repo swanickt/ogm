@@ -15,14 +15,27 @@ from tempfile import NamedTemporaryFile
 
 import pytest
 from rdflib import (
-    BNode, DCTERMS, Graph, Literal, Namespace,
-    OWL, RDF, RDFS, SKOS, URIRef, XSD
+    DCTERMS,
+    OWL,
+    RDF,
+    RDFS,
+    SKOS,
+    XSD,
+    BNode,
+    Graph,
+    Literal,
+    Namespace,
+    URIRef,
 )
 
 import akg.parser.dump_metamodel_to_ogm_classes as dumper
 from akg.parser.metamodels import (
-    ClassInfo, InstanceInfo, Metamodel,
-    OntologyInfo, PropertyInfo, TypeInfo
+    ClassInfo,
+    InstanceInfo,
+    Metamodel,
+    OntologyInfo,
+    PropertyInfo,
+    TypeInfo,
 )
 
 # ===================
@@ -73,13 +86,16 @@ EX_BASE = "http://foo.org/ontology"
 EXV = Namespace("http://example.org/vocab#")
 EXINST = Namespace("http://example.org/inst#")
 
+
 def EX_two(x):
     """Quick namespace helper."""
     return URIRef(f"http://example.org/{x}")
 
+
 # =================
 # UTILITY FUNCTIONS
 # =================
+
 
 @contextmanager
 def temp_rdf_file(content, suffix):
@@ -107,6 +123,7 @@ def temp_rdf_file(content, suffix):
 # ============
 # MOCK CLASSES
 # ============
+
 
 class DummyCtx:
     """Mock context for tests that need IRI to name mappings."""
@@ -138,6 +155,7 @@ class MockCtx:
 # ========================
 # CONTEXT HELPER FUNCTIONS
 # ========================
+
 
 def make_ctx(prop_map=None, cls_map=None):
     """Helper for consistent prop/class mapping in test outputs."""
@@ -177,6 +195,7 @@ add_instance_to_ctx = add_instance
 # RDF CONSTRUCTION HELPERS
 # ========================
 
+
 def make_min_inclusive_facet(graph, min_val):
     """Create a minInclusive facet node."""
     facet = BNode()
@@ -209,6 +228,7 @@ def make_enum_list(graph, values):
 # =======================
 # GRAPH FACTORY FUNCTIONS
 # =======================
+
 
 def make_simple_graph():
     """Create a simple class hierarchy: A -> B -> C."""
@@ -282,9 +302,11 @@ def make_property_hierarchy_graph(ex):
     g.add((ex.untyped, RDFS.subPropertyOf, ex.direct_func))
     return g
 
+
 # =================
 # METAMODEL HELPERS
 # =================
+
 
 def make_prop_info(datatype=True):
     """
@@ -304,104 +326,164 @@ def make_prop_info(datatype=True):
         comments=[],
     )
 
+
 # ===========================
 # METAMODEL FACTORY FUNCTIONS
 # ===========================
 
+
 def make_metamodel_classes_props():
     m = Metamodel()
     # OntologyInfo requires python_name, namespace, namespace_iri
-    ont = OntologyInfo(python_name='ex', namespace='ex', namespace_iri='http://ex/')
+    ont = OntologyInfo(python_name="ex", namespace="ex", namespace_iri="http://ex/")
     m.ontologies[ont.namespace_iri] = ont
     # Classes: X<-Y<-Z
-    clsX = ClassInfo(name='X', iri='http://ex/X', superclasses=[], is_defined_by=ont.namespace_iri)
-    clsY = ClassInfo(name='Y', iri='http://ex/Y', superclasses=['X'], is_defined_by=ont.namespace_iri)
-    clsZ = ClassInfo(name='Z', iri='http://ex/Z', superclasses=['Y'], is_defined_by=ont.namespace_iri)
+    clsX = ClassInfo(
+        name="X",
+        iri="http://ex/X",
+        superclasses=[],
+        is_defined_by=ont.namespace_iri,
+    )
+    clsY = ClassInfo(
+        name="Y",
+        iri="http://ex/Y",
+        superclasses=["X"],
+        is_defined_by=ont.namespace_iri,
+    )
+    clsZ = ClassInfo(
+        name="Z",
+        iri="http://ex/Z",
+        superclasses=["Y"],
+        is_defined_by=ont.namespace_iri,
+    )
     m.classes.update({c.name: c for c in (clsX, clsY, clsZ)})
     # Properties: p1<-p2, p3 unconstrained. Provide classification flags
     p1 = PropertyInfo(
-        name='p1', iri='http://ex/p1', sub_property_of=[], is_defined_by=ont.namespace_iri,
-        is_object_property=True, is_datatype_property=False
+        name="p1",
+        iri="http://ex/p1",
+        sub_property_of=[],
+        is_defined_by=ont.namespace_iri,
+        is_object_property=True,
+        is_datatype_property=False,
     )
     p2 = PropertyInfo(
-        name='p2', iri='http://ex/p2', sub_property_of=['p1'], is_defined_by=ont.namespace_iri,
-        is_object_property=True, is_datatype_property=False
+        name="p2",
+        iri="http://ex/p2",
+        sub_property_of=["p1"],
+        is_defined_by=ont.namespace_iri,
+        is_object_property=True,
+        is_datatype_property=False,
     )
     p3 = PropertyInfo(
-        name='p3', iri='http://ex/p3', sub_property_of=[], is_defined_by=ont.namespace_iri,
-        is_object_property=True, is_datatype_property=False
+        name="p3",
+        iri="http://ex/p3",
+        sub_property_of=[],
+        is_defined_by=ont.namespace_iri,
+        is_object_property=True,
+        is_datatype_property=False,
     )
     m.properties.update({p.name: p for p in (p1, p2, p3)})
     return m, ont
 
+
 def make_metamodel_instances():
     m = Metamodel()
     # Add ontology for 'ns'
-    ont = OntologyInfo(python_name='ns', namespace='ns', namespace_iri='ns')
+    ont = OntologyInfo(python_name="ns", namespace="ns", namespace_iri="ns")
     m.ontologies[ont.namespace_iri] = ont
     # Classes
-    m.classes['C'] = ClassInfo(name='C', iri='http://ex/C', superclasses=[], is_defined_by='ns')
+    m.classes["C"] = ClassInfo(
+        name="C", iri="http://ex/C", superclasses=[], is_defined_by="ns"
+    )
     # Instances
-    inst1 = InstanceInfo(name='i1', iri='http://ex/i1', types=['C'], property_values={})
-    inst2 = InstanceInfo(name='i2', iri='http://ex/i2', types=['C'], property_values={})
-    m.instances.update({'i1': inst1, 'i2': inst2})
+    inst1 = InstanceInfo(name="i1", iri="http://ex/i1", types=["C"], property_values={})
+    inst2 = InstanceInfo(name="i2", iri="http://ex/i2", types=["C"], property_values={})
+    m.instances.update({"i1": inst1, "i2": inst2})
     # Object property mapping
     prop_obj = PropertyInfo(
-        name='pObj', iri='http://ex/pObj', sub_property_of=[], is_defined_by='ns',
-        is_object_property=True, is_datatype_property=False
+        name="pObj",
+        iri="http://ex/pObj",
+        sub_property_of=[],
+        is_defined_by="ns",
+        is_object_property=True,
+        is_datatype_property=False,
     )
-    m.properties['pObj'] = prop_obj
-    inst1.property_values['pObj'] = ['i2']
+    m.properties["pObj"] = prop_obj
+    inst1.property_values["pObj"] = ["i2"]
     return m
+
 
 def make_simple_metamodel():
     m = Metamodel()
-    ont = OntologyInfo(python_name='ns', namespace='ns', namespace_iri='ns')
+    ont = OntologyInfo(python_name="ns", namespace="ns", namespace_iri="ns")
     m.ontologies[ont.namespace_iri] = ont
     return m, ont
 
+
 def make_basic_metamodel():
     m = Metamodel()
-    ont = OntologyInfo(python_name='ns', namespace='ns', namespace_iri='ns')
+    ont = OntologyInfo(python_name="ns", namespace="ns", namespace_iri="ns")
     m.ontologies[ont.namespace_iri] = ont
     return m
 
+
 def make_basic_metamodel_with_ontologies():
     m = Metamodel()
-    ont1 = OntologyInfo(python_name='o1', namespace='o1', namespace_iri='iri1')
-    ont2 = OntologyInfo(python_name='o2', namespace='o2', namespace_iri='iri2')
-    m.ontologies = {
-        'iri1': ont1,
-        'iri2': ont2
-    }
+    ont1 = OntologyInfo(python_name="o1", namespace="o1", namespace_iri="iri1")
+    ont2 = OntologyInfo(python_name="o2", namespace="o2", namespace_iri="iri2")
+    m.ontologies = {"iri1": ont1, "iri2": ont2}
     return m, ont1, ont2
+
 
 def make_metamodel_for_post_process():
     m = Metamodel()
     # two ontologies
-    ont1 = OntologyInfo(python_name='o1', namespace='o1', namespace_iri='iri1')
-    ont2 = OntologyInfo(python_name='o2', namespace='o2', namespace_iri='iri2')
-    m.ontologies = {'iri1': ont1, 'iri2': ont2}
+    ont1 = OntologyInfo(python_name="o1", namespace="o1", namespace_iri="iri1")
+    ont2 = OntologyInfo(python_name="o2", namespace="o2", namespace_iri="iri2")
+    m.ontologies = {"iri1": ont1, "iri2": ont2}
     # classes: X in iri1
-    clsX = ClassInfo(name='X', iri='http://x', superclasses=[], is_defined_by='iri1')
-    m.classes['X'] = clsX
+    clsX = ClassInfo(name="X", iri="http://x", superclasses=[], is_defined_by="iri1")
+    m.classes["X"] = clsX
     # define properties p and q in iri1
-    p = PropertyInfo(name='p', iri='http://p', sub_property_of=[], is_defined_by='iri1', is_object_property=True, is_datatype_property=False)
-    q = PropertyInfo(name='q', iri='http://q', sub_property_of=[], is_defined_by='iri1', is_object_property=True, is_datatype_property=False)
-    m.properties['p'] = p
-    m.properties['q'] = q
+    p = PropertyInfo(
+        name="p",
+        iri="http://p",
+        sub_property_of=[],
+        is_defined_by="iri1",
+        is_object_property=True,
+        is_datatype_property=False,
+    )
+    q = PropertyInfo(
+        name="q",
+        iri="http://q",
+        sub_property_of=[],
+        is_defined_by="iri1",
+        is_object_property=True,
+        is_datatype_property=False,
+    )
+    m.properties["p"] = p
+    m.properties["q"] = q
     # instances: i1 valid of X, with no properties
-    i1 = InstanceInfo(name='i1', iri='http://i1', types=['X'], property_values={})
+    i1 = InstanceInfo(name="i1", iri="http://i1", types=["X"], property_values={})
     # i2 invalid type
-    i2 = InstanceInfo(name='i2', iri='http://i2', types=['Y'], property_values={'p':['v']})
+    i2 = InstanceInfo(
+        name="i2", iri="http://i2", types=["Y"], property_values={"p": ["v"]}
+    )
     # i3 uses q (should be inferred to class and kept)
-    i3 = InstanceInfo(name='i3', iri='http://i3', types=['X'], property_values={'q':['v3'],'z':['v4']})
-    m.instances = {'i1': i1, 'i2': i2, 'i3': i3}
+    i3 = InstanceInfo(
+        name="i3",
+        iri="http://i3",
+        types=["X"],
+        property_values={"q": ["v3"], "z": ["v4"]},
+    )
+    m.instances = {"i1": i1, "i2": i2, "i3": i3}
     return m
+
 
 # =======================
 # PYTEST FIXTURES - BASIC
 # =======================
+
 
 @pytest.fixture
 def ex():
@@ -418,6 +500,7 @@ def sample_ns():
 # ==========================
 # PYTEST FIXTURES - CONTEXTS
 # ==========================
+
 
 @pytest.fixture
 def ctx():
@@ -469,6 +552,7 @@ def known_classes():
 # ========================
 # PYTEST FIXTURES - GRAPHS
 # ========================
+
 
 @pytest.fixture
 def minimal_graph():
@@ -576,6 +660,7 @@ def node_with_custom_annos(sample_ns):
     # Add a standard annotation (should be ignored)
     g.add((node, RDFS.label, Literal("lbl")))
     return g, node
+
 
 @pytest.fixture(autouse=True)
 def clear_registry():

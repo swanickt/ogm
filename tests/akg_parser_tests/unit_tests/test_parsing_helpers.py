@@ -1,58 +1,115 @@
-import warnings
-import pytest
-import keyword
 import builtins
+import keyword
+import warnings
+from datetime import date, datetime, time
 from decimal import Decimal
-from datetime import time, date, datetime
 
-from rdflib import Graph, Namespace, OWL, URIRef, BNode, Literal, XSD, RDF, RDFS, SKOS, DCTERMS
+import pytest
+from conftest import (
+    EX,
+    EX_BASE,
+    EXINST,
+    EXV,
+    DummyCtx,
+    EX_two,
+    add_class,
+    add_class_to_ctx,
+    add_instance,
+    add_instance_to_ctx,
+    add_property,
+    add_property_to_ctx,
+    make_blanknode_graph,
+    make_branching_graph,
+    make_ctx,
+    make_ctx_two,
+    make_cycle_graph,
+    make_enum_list,
+    make_min_inclusive_facet,
+    make_pattern_facet,
+    make_property_branching_graph,
+    make_property_cycle_graph,
+    make_property_graph,
+    make_simple_graph,
+    minimal_graph,
+)
+from rdflib import (
+    DCTERMS,
+    OWL,
+    RDF,
+    RDFS,
+    SKOS,
+    XSD,
+    BNode,
+    Graph,
+    Literal,
+    Namespace,
+    URIRef,
+)
 
 from akg.parser.metamodels import Metamodel, OntologyInfo
-from akg.parser.parsing_helpers import (
-    # Literal Extraction & Normalization
-    normalize_literal, get_english_from_list, prioritize_literals_by_language,
-    # RDF List/Collection Utilities
-    is_rdf_list, parse_rdf_list,
-    # Class and Datatype Expression Parsing
-    parse_class_expression, parse_restriction_dict, parse_datatype_restriction,
-    parse_facet_node, parse_type_info, restriction_dict_to_kwargs,
-    # Annotation and Metadata Extraction
-    list_owl_imports, extract_standard_annotations, extract_custom_annotations,
-    extract_all_annotations, describe_annotation_property, extract_ontology_metadata,
-    # Sanitization and Naming
-    sanitize_identifier, iri_to_python_name, get_base_namespace_iri, make_unique_pyname,
-    # Class/Property Hierarchy Extraction
-    get_all_superclasses, get_direct_superclasses, get_all_subclasses,
-    get_superproperties, get_subproperties,
-    # Property Characteristic Checkers and Utilities
-    is_functional_property, is_inverse_functional_property, is_transitive_property,
-    is_symmetric_property, is_asymmetric_property, is_reflexive_property,
-    is_irreflexive_property, is_object_property, is_datatype_property,
-    # Type and Range Conversion
-    xsd_to_python_type_name, xsd_to_python_type, python_type_to_xsd,
-    # Instance Extraction Utilities
-    get_types, get_property_values, get_all_instance_properties, find_instances_of_class,
-    # Ontology Extraction
-    ensure_ontology_registered, generate_namespace, collect_explicit_ontologies,
+from akg.parser.parsing_helpers import (  # Literal Extraction & Normalization; RDF List/Collection Utilities; Class and Datatype Expression Parsing; Annotation and Metadata Extraction; Sanitization and Naming; Class/Property Hierarchy Extraction; Property Characteristic Checkers and Utilities; Type and Range Conversion; Instance Extraction Utilities; Ontology Extraction; High-level extraction and Main Assembly
+    associate_properties_with_classes,
+    collect_explicit_ontologies,
+    describe_annotation_property,
+    ensure_ontology_registered,
+    extract_all_annotations,
+    extract_classes,
+    extract_complete_ontology,
+    extract_custom_annotations,
+    extract_instances,
+    extract_ontology_metadata,
+    extract_owl_metadata,
+    extract_properties,
+    extract_standard_annotations,
+    find_instances_of_class,
+    generate_namespace,
+    get_all_instance_properties,
+    get_all_subclasses,
+    get_all_superclasses,
+    get_base_namespace_iri,
+    get_direct_superclasses,
+    get_english_from_list,
+    get_property_values,
+    get_subproperties,
+    get_superproperties,
+    get_types,
     infer_ontology_iri,
-    # High-level extraction and Main Assembly
-    extract_classes, extract_properties, associate_properties_with_classes,
-    extract_instances, extract_owl_metadata, extract_complete_ontology
-)
-from conftest import (
-    EX, EX_BASE, EXV, EXINST, DummyCtx, make_ctx, make_ctx_two, minimal_graph,
-    make_min_inclusive_facet, make_pattern_facet, make_enum_list, EX_two,
-    make_simple_graph, make_cycle_graph, make_branching_graph, make_blanknode_graph,
-    make_property_graph, make_property_cycle_graph, make_property_branching_graph,
-    add_class, add_property, add_instance, add_property_to_ctx, add_class_to_ctx, add_instance_to_ctx
+    iri_to_python_name,
+    is_asymmetric_property,
+    is_datatype_property,
+    is_functional_property,
+    is_inverse_functional_property,
+    is_irreflexive_property,
+    is_object_property,
+    is_rdf_list,
+    is_reflexive_property,
+    is_symmetric_property,
+    is_transitive_property,
+    list_owl_imports,
+    make_unique_pyname,
+    normalize_literal,
+    parse_class_expression,
+    parse_datatype_restriction,
+    parse_facet_node,
+    parse_rdf_list,
+    parse_restriction_dict,
+    parse_type_info,
+    prioritize_literals_by_language,
+    python_type_to_xsd,
+    restriction_dict_to_kwargs,
+    sanitize_identifier,
+    xsd_to_python_type,
+    xsd_to_python_type_name,
 )
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Literal Extraction and Normalization ======================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
+
 def test_none_input():
     assert normalize_literal(None) is None
+
 
 def test_already_native_types():
     assert normalize_literal(42) == 42
@@ -62,9 +119,11 @@ def test_already_native_types():
     dt = datetime(2023, 1, 1, 12, 0)
     assert normalize_literal(dt) == dt
 
+
 def test_string_literal():
     lit = Literal("hello")
     assert normalize_literal(lit) == "hello"
+
 
 def test_integer_literal():
     lit = Literal("123", datatype=XSD.integer)
@@ -72,13 +131,16 @@ def test_integer_literal():
     lit = Literal("0", datatype=XSD.integer)
     assert normalize_literal(lit) == 0
 
+
 def test_float_literal():
     lit = Literal("3.1415", datatype=XSD.float)
     assert abs(normalize_literal(lit) - 3.1415) < 1e-6
 
+
 def test_decimal_literal():
     lit = Literal("12.5", datatype=XSD.decimal)
     assert float(normalize_literal(lit)) == 12.5
+
 
 def test_boolean_literal():
     assert normalize_literal(Literal("true", datatype=XSD.boolean)) is True
@@ -86,20 +148,24 @@ def test_boolean_literal():
     assert normalize_literal(Literal("1", datatype=XSD.boolean)) is True
     assert normalize_literal(Literal("0", datatype=XSD.boolean)) is False
 
+
 def test_datetime_literal():
     lit = Literal("2022-04-11T15:30:00", datatype=XSD.dateTime)
     val = normalize_literal(lit)
     assert isinstance(val, datetime)
+
 
 def test_date_literal():
     lit = Literal("2021-12-25", datatype=XSD.date)
     val = normalize_literal(lit)
     assert isinstance(val, date)
 
+
 def test_time_literal():
     lit = Literal("13:45:59", datatype=XSD.time)
     val = normalize_literal(lit)
     assert isinstance(val, time)
+
 
 def test_language_tagged_literal():
     lit = Literal("bonjour", lang="fr")
@@ -107,9 +173,11 @@ def test_language_tagged_literal():
     lit = Literal("hello", lang="en")
     assert normalize_literal(lit) == "hello"
 
+
 def test_literal_with_no_datatype():
     lit = Literal("just a string")
     assert normalize_literal(lit) == "just a string"
+
 
 def test_malformed_datatype():
     # This will return the original string because .toPython() can't parse
@@ -118,6 +186,7 @@ def test_malformed_datatype():
     assert isinstance(result, str)
     assert "not-a-date" in result
 
+
 def test_unrecognized_datatype():
     # If datatype is unrecognized, .toPython() returns the string
     fake_datatype = "http://example.org/fakeDatatype"
@@ -125,13 +194,16 @@ def test_unrecognized_datatype():
     result = normalize_literal(lit)
     assert result == "mystery"
 
+
 def test_literal_with_unicode():
     lit = Literal("naïve café")
     assert normalize_literal(lit) == "naïve café"
 
+
 def test_literal_with_newline_and_whitespace():
     lit = Literal(" line\nwith\r\nwhitespace\t")
     assert normalize_literal(lit) == " line\nwith\r\nwhitespace\t"
+
 
 def test_literal_with_surrogate_escape():
     # Unusual characters should not crash
@@ -140,34 +212,43 @@ def test_literal_with_surrogate_escape():
     assert isinstance(result, str)
     assert "foo" in result and "bar" in result
 
+
 def test_literal_list():
     # .toPython() on an RDF list returns itself; we should just return as str
     lit = Literal("[1,2,3]")
     assert normalize_literal(lit) == "[1,2,3]"
 
+
 def test_literal_with_custom_python_object():
     class Custom:
-        def __str__(self): return "custom"
+        def __str__(self):
+            return "custom"
+
     obj = Custom()
     assert normalize_literal(obj) == obj
+
 
 def test_literal_with_xml_literal():
     # XSD XMLLiteral: .toPython() returns the XML string
     lit = Literal("<tag>value</tag>", datatype=XSD.string)
     assert normalize_literal(lit) == "<tag>value</tag>"
 
+
 def test_literal_with_no_value():
     lit = Literal("")
     assert normalize_literal(lit) == ""
+
 
 def test_fallback_on_exception(monkeypatch):
     # Simulate .toPython() raising an exception
     class BadLiteral(Literal):
         def toPython(self):
             raise ValueError("bad")
+
     lit = BadLiteral("oops")
     result = normalize_literal(lit)
     assert result == "oops"
+
 
 def test_prioritize_literals_by_language_all_categories():
     lits = [
@@ -182,6 +263,7 @@ def test_prioritize_literals_by_language_all_categories():
     assert [str(x) for x in groups[2]] == ["NoLang"]
     assert [str(x) for x in groups[3]] == ["FR"]
 
+
 def test_prioritize_literals_by_language_missing_categories():
     lits = [Literal("NL", lang="nl")]
     groups = prioritize_literals_by_language(lits)
@@ -190,11 +272,13 @@ def test_prioritize_literals_by_language_missing_categories():
     assert groups[2] == []
     assert groups[3] == [Literal("NL", lang="nl")]
 
+
 def test_prioritize_literals_by_language_non_literals_ignored():
     lits = [Literal("EN", lang="en"), "Not a literal", 123]
     groups = prioritize_literals_by_language(lits)
     assert groups[0] == [Literal("EN", lang="en")]
-    assert all(not groups[i] for i in [1,2,3])
+    assert all(not groups[i] for i in [1, 2, 3])
+
 
 def test_get_english_from_list_prefers_en():
     lits = [
@@ -207,6 +291,7 @@ def test_get_english_from_list_prefers_en():
     result = get_english_from_list(lits)
     assert result == "English"
 
+
 def test_get_english_from_list_prefers_variant_if_no_en():
     lits = [
         Literal("English US", lang="en-US"),
@@ -216,6 +301,7 @@ def test_get_english_from_list_prefers_variant_if_no_en():
     result = get_english_from_list(lits)
     assert result == "English US"
 
+
 def test_get_english_from_list_prefers_no_lang_if_no_en():
     lits = [
         Literal("No Lang"),
@@ -223,6 +309,7 @@ def test_get_english_from_list_prefers_no_lang_if_no_en():
     ]
     result = get_english_from_list(lits)
     assert result == "No Lang"
+
 
 def test_get_english_from_list_other_if_no_en_or_no_lang():
     lits = [
@@ -232,12 +319,15 @@ def test_get_english_from_list_other_if_no_en_or_no_lang():
     result = get_english_from_list(lits)
     assert result == "Deutsch" or result == "日本語"
 
+
 def test_get_english_from_list_empty():
     assert get_english_from_list([]) is None
+
 
 def test_get_english_from_list_non_literals():
     lits = ["just a string", 42, None]
     assert get_english_from_list(lits) is None
+
 
 def test_get_english_from_list_multiple_en():
     lits = [
@@ -247,6 +337,7 @@ def test_get_english_from_list_multiple_en():
     result = get_english_from_list(lits)
     assert result == "First"
 
+
 def test_get_english_from_list_multiple_variants():
     lits = [
         Literal("US", lang="en-US"),
@@ -255,12 +346,15 @@ def test_get_english_from_list_multiple_variants():
     result = get_english_from_list(lits)
     assert result in ("US", "UK")
 
+
 def test_get_english_from_list_none_if_none():
     assert get_english_from_list([]) is None
+
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: RDF List/Collection Utilities =============================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def test_empty_graph_returns_false(ex):
     g = Graph()
@@ -268,9 +362,11 @@ def test_empty_graph_returns_false(ex):
     assert not is_rdf_list(n, g)
     assert not is_rdf_list(URIRef("http://example.org/not_a_list"), g)
 
+
 def test_rdf_nil_returns_true(ex):
     g = Graph()
     assert is_rdf_list(RDF.nil, g)
+
 
 def test_first_and_rest_true(ex):
     g = Graph()
@@ -280,6 +376,7 @@ def test_first_and_rest_true(ex):
     g.add((head, RDF.rest, RDF.nil))
     assert is_rdf_list(head, g)
 
+
 def test_first_only_true(ex):
     g = Graph()
     head = BNode()
@@ -287,17 +384,20 @@ def test_first_only_true(ex):
     # No rdf:rest triple
     assert is_rdf_list(head, g)
 
+
 def test_rest_only_false(ex):
     g = Graph()
     head = BNode()
     g.add((head, RDF.rest, RDF.nil))
     assert not is_rdf_list(head, g)
 
+
 def test_type_rdf_list_true(ex):
     g = Graph()
     node = BNode()
     g.add((node, RDF.type, RDF.List))
     assert is_rdf_list(node, g)
+
 
 def test_first_and_type_true(ex):
     g = Graph()
@@ -306,6 +406,7 @@ def test_first_and_type_true(ex):
     g.add((node, RDF.type, RDF.List))
     assert is_rdf_list(node, g)
 
+
 def test_explicit_type_but_no_first_still_true(ex):
     g = Graph()
     node = BNode()
@@ -313,12 +414,14 @@ def test_explicit_type_but_no_first_still_true(ex):
     # No rdf:first or rdf:rest
     assert is_rdf_list(node, g)
 
+
 def test_random_node_false(ex):
     g = Graph()
     node = ex["foo"]
     g.add((node, RDF.type, ex["SomeClass"]))
     g.add((node, ex["something"], Literal("whatever")))
     assert not is_rdf_list(node, g)
+
 
 def test_chain_of_lists(ex):
     g = Graph()
@@ -334,6 +437,7 @@ def test_chain_of_lists(ex):
     # The tail node b1 is also a list head
     assert is_rdf_list(b1, g)
 
+
 def test_uri_node_as_list_head(ex):
     g = Graph()
     node = ex["head"]
@@ -341,10 +445,12 @@ def test_uri_node_as_list_head(ex):
     g.add((node, RDF.rest, RDF.nil))
     assert is_rdf_list(node, g)
 
+
 def test_explicit_type_rdf_nil_true(ex):
     g = Graph()
     g.add((RDF.nil, RDF.type, RDF.List))
     assert is_rdf_list(RDF.nil, g)
+
 
 def test_head_with_all_predicates_true(ex):
     g = Graph()
@@ -353,6 +459,7 @@ def test_head_with_all_predicates_true(ex):
     g.add((node, RDF.rest, RDF.nil))
     g.add((node, RDF.type, RDF.List))
     assert is_rdf_list(node, g)
+
 
 def test_node_is_not_list_head_but_in_list(ex):
     g = Graph()
@@ -365,11 +472,13 @@ def test_node_is_not_list_head_but_in_list(ex):
     assert not is_rdf_list(Literal("first"), g)
     assert not is_rdf_list(Literal("second"), g)
 
+
 def test_graph_with_other_lists(ex):
     g = Graph()
     node = ex["not_a_list"]
     g.add((node, ex["customList"], Literal("foo")))
     assert not is_rdf_list(node, g)
+
 
 def test_parse_rdf_list_self_cycle():
     g = Graph()
@@ -379,9 +488,11 @@ def test_parse_rdf_list_self_cycle():
     with pytest.raises(ValueError, match="Cycle detected"):
         parse_rdf_list(b, g)
 
+
 def test_empty_list_returns_empty(ex):
     g = Graph()
     assert parse_rdf_list(RDF.nil, g) == []
+
 
 def test_singleton_list_literal(ex):
     g = Graph()
@@ -390,12 +501,14 @@ def test_singleton_list_literal(ex):
     g.add((b0, RDF.rest, RDF.nil))
     assert parse_rdf_list(b0, g) == [Literal("one")]
 
+
 def test_singleton_list_uri(ex):
     g = Graph()
     b0 = BNode()
     g.add((b0, RDF.first, ex.uri))
     g.add((b0, RDF.rest, RDF.nil))
     assert parse_rdf_list(b0, g) == [ex.uri]
+
 
 def test_two_element_list(ex):
     g = Graph()
@@ -406,6 +519,7 @@ def test_two_element_list(ex):
     g.add((b1, RDF.first, Literal("second")))
     g.add((b1, RDF.rest, RDF.nil))
     assert parse_rdf_list(b0, g) == [Literal("first"), Literal("second")]
+
 
 def test_three_element_list_mixed_types(ex):
     g = Graph()
@@ -422,6 +536,7 @@ def test_three_element_list_mixed_types(ex):
     assert isinstance(out[2], BNode)
     assert len(out) == 3
 
+
 def test_list_with_only_first_aborts(ex):
     g = Graph()
     b0 = BNode()
@@ -429,12 +544,14 @@ def test_list_with_only_first_aborts(ex):
     # No rdf:rest
     assert parse_rdf_list(b0, g) == [Literal("one")]
 
+
 def test_list_with_only_rest_aborts(ex):
     g = Graph()
     b0 = BNode()
     g.add((b0, RDF.rest, RDF.nil))
     # No rdf:first
     assert parse_rdf_list(b0, g) == []
+
 
 def test_list_with_missing_first_middle_aborts(ex):
     g = Graph()
@@ -445,6 +562,7 @@ def test_list_with_missing_first_middle_aborts(ex):
     g.add((b1, RDF.rest, RDF.nil))
     assert parse_rdf_list(b0, g) == [Literal("start")]
 
+
 def test_list_with_missing_rest_middle_aborts(ex):
     g = Graph()
     b0, b1 = BNode(), BNode()
@@ -453,6 +571,7 @@ def test_list_with_missing_rest_middle_aborts(ex):
     g.add((b1, RDF.first, Literal("middle")))
     # b1: missing rdf:rest
     assert parse_rdf_list(b0, g) == [Literal("start"), Literal("middle")]
+
 
 def test_cycle_in_list_raises(ex):
     g = Graph()
@@ -464,6 +583,7 @@ def test_cycle_in_list_raises(ex):
     with pytest.raises(ValueError, match="Cycle detected"):
         parse_rdf_list(b0, g)
 
+
 def test_self_cycle_raises(ex):
     g = Graph()
     b0 = BNode()
@@ -471,6 +591,7 @@ def test_self_cycle_raises(ex):
     g.add((b0, RDF.rest, b0))
     with pytest.raises(ValueError, match="Cycle detected"):
         parse_rdf_list(b0, g)
+
 
 def test_list_too_long_raises(ex):
     g = Graph()
@@ -487,12 +608,14 @@ def test_list_too_long_raises(ex):
     with pytest.raises(ValueError, match="max length 5 exceeded"):
         parse_rdf_list(head, g, _max_len=max_len)
 
+
 def test_uri_node_head(ex):
     g = Graph()
     node = ex["head"]
     g.add((node, RDF.first, Literal("foo")))
     g.add((node, RDF.rest, RDF.nil))
     assert parse_rdf_list(node, g) == [Literal("foo")]
+
 
 def test_list_head_with_explicit_type_ignored(ex):
     g = Graph()
@@ -501,6 +624,7 @@ def test_list_head_with_explicit_type_ignored(ex):
     g.add((b0, RDF.rest, RDF.nil))
     g.add((b0, RDF.type, RDF.List))
     assert parse_rdf_list(b0, g) == [Literal("x")]
+
 
 def test_tail_with_explicit_type_ignored(ex):
     g = Graph()
@@ -511,6 +635,7 @@ def test_tail_with_explicit_type_ignored(ex):
     g.add((b1, RDF.rest, RDF.nil))
     g.add((b1, RDF.type, RDF.List))
     assert parse_rdf_list(b0, g) == [Literal("start"), Literal("end")]
+
 
 def test_nested_list_as_element(ex):
     g = Graph()
@@ -527,9 +652,11 @@ def test_nested_list_as_element(ex):
     # Optionally, parse the nested list too
     assert parse_rdf_list(sublist, g) == [Literal("sub")]
 
+
 def test_input_is_nil_returns_empty(ex):
     g = Graph()
     assert parse_rdf_list(RDF.nil, g) == []
+
 
 def test_rest_points_to_nil_midway(ex):
     g = Graph()
@@ -540,10 +667,12 @@ def test_rest_points_to_nil_midway(ex):
     g.add((b1, RDF.rest, RDF.nil))
     assert parse_rdf_list(b0, g) == [Literal("a"), Literal("b")]
 
+
 def test_missing_first_and_rest_returns_empty(ex):
     g = Graph()
     b0 = BNode()
     assert parse_rdf_list(b0, g) == []
+
 
 def test_head_as_bnode_and_uri(ex):
     g = Graph()
@@ -556,9 +685,11 @@ def test_head_as_bnode_and_uri(ex):
     assert parse_rdf_list(b0, g) == [Literal("y")]
     assert parse_rdf_list(uri, g) == [Literal("x")]
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Class and Datatype Expression Parsing =====================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def test_named_class_basic(ctx):
     g = Graph()
@@ -566,15 +697,18 @@ def test_named_class_basic(ctx):
     res = parse_class_expression(iri, g, ctx)
     assert res == {"type": "NamedClass", "iri": str(iri)}
 
+
 def test_named_class_datatype_skipped(ctx):
     g = Graph()
     assert parse_class_expression(XSD.string, g, ctx) is None
     assert parse_class_expression(RDFS.Literal, g, ctx) is None
 
+
 def test_wrong_type_node(ctx):
     g = Graph()
     assert parse_class_expression(123, g, ctx) is None
     assert parse_class_expression("not_a_node", g, ctx) is None
+
 
 def test_restriction_superclass(ctx, monkeypatch):
     g = Graph()
@@ -582,15 +716,20 @@ def test_restriction_superclass(ctx, monkeypatch):
     g.add((b, RDF.type, OWL.Restriction))
     expected = {"foo": "bar", "type": "Restriction"}
     # Patch parse_restriction_dict to return dummy dict
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_restriction_dict", lambda n, gr, c: {"foo": "bar"})
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_restriction_dict",
+        lambda n, gr, c: {"foo": "bar"},
+    )
     res = parse_class_expression(b, g, ctx, context="superclass")
     assert res == expected
+
 
 def test_restriction_wrong_context(ctx):
     g = Graph()
     b = BNode()
     g.add((b, RDF.type, OWL.Restriction))
     assert parse_class_expression(b, g, ctx, context="domain") is None
+
 
 def test_intersection_superclass(ctx, monkeypatch):
     g = Graph()
@@ -604,11 +743,15 @@ def test_intersection_superclass(ctx, monkeypatch):
     g.add((BNode("tail"), RDF.first, member2))
     g.add((BNode("tail"), RDF.rest, RDF.nil))
     # Patch parse_rdf_list to return both members
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_rdf_list", lambda n, gr: [member1, member2])
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_rdf_list",
+        lambda n, gr: [member1, member2],
+    )
     res = parse_class_expression(b, g, ctx, context="superclass")
     assert res["type"] == "Intersection"
     assert set(res["classes"]) == {str(member1), str(member2)}
     assert res["restrictions"] == []
+
 
 def test_intersection_with_restriction(ctx, monkeypatch):
     g = Graph()
@@ -619,11 +762,17 @@ def test_intersection_with_restriction(ctx, monkeypatch):
     g.add((l, RDF.first, restr))
     g.add((l, RDF.rest, RDF.nil))
     g.add((restr, RDF.type, OWL.Restriction))
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_rdf_list", lambda n, gr: [restr])
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_restriction_dict", lambda n, gr, c: {"type": "Restriction", "on_property": "foo"})
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_rdf_list", lambda n, gr: [restr]
+    )
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_restriction_dict",
+        lambda n, gr, c: {"type": "Restriction", "on_property": "foo"},
+    )
     res = parse_class_expression(b, g, ctx, context="superclass")
     assert res["type"] == "Intersection"
     assert res["restrictions"][0]["on_property"] == "foo"
+
 
 # def test_intersection_wrong_context(ctx, monkeypatch):
 #     g = Graph()
@@ -634,6 +783,7 @@ def test_intersection_with_restriction(ctx, monkeypatch):
 #         assert res is None
 #         assert any("intersectionOf" in str(x.message) for x in w)
 
+
 def test_union_domain(ctx, monkeypatch):
     g = Graph()
     b = BNode()
@@ -642,11 +792,18 @@ def test_union_domain(ctx, monkeypatch):
     member2 = EX.B
     g.add((b, OWL.unionOf, l))
     # parse_rdf_list yields member1/member2; parse_class_expression yields NamedClass for each
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_rdf_list", lambda n, gr: [member1, member2])
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_class_expression", lambda n, gr, c, ctx: {"type": "NamedClass", "iri": str(n)})
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_rdf_list",
+        lambda n, gr: [member1, member2],
+    )
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_class_expression",
+        lambda n, gr, c, ctx: {"type": "NamedClass", "iri": str(n)},
+    )
     res = parse_class_expression(b, g, ctx, context="domain")
     assert res["type"] == "Union"
     assert set(res["members"]) == {str(member1), str(member2)}
+
 
 # def test_union_wrong_context(ctx):
 #     g = Graph()
@@ -657,6 +814,7 @@ def test_union_domain(ctx, monkeypatch):
 #         assert res is None
 #         assert any("unionOf" in str(x.message) for x in w)
 
+
 def test_enumeration_equivalent(ctx, monkeypatch):
     g = Graph()
     b = BNode()
@@ -664,10 +822,13 @@ def test_enumeration_equivalent(ctx, monkeypatch):
     ind1 = EX.ind1
     ind2 = EX.ind2
     g.add((b, OWL.oneOf, l))
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_rdf_list", lambda n, gr: [ind1, ind2])
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_rdf_list", lambda n, gr: [ind1, ind2]
+    )
     res = parse_class_expression(b, g, ctx, context="equivalent")
     assert res["type"] == "Enumeration"
     assert set(res["members"]) == {str(ind1), str(ind2)}
+
 
 # def test_enumeration_wrong_context(ctx):
 #     g = Graph()
@@ -687,11 +848,13 @@ def test_enumeration_equivalent(ctx, monkeypatch):
 #         assert res is None
 #         assert any("complementOf" in str(x.message) for x in w)
 
+
 def test_blank_bnode_with_no_pattern(ctx):
     g = Graph()
     b = BNode()
     g = Graph()
     assert parse_class_expression(b, g, ctx) is None
+
 
 def test_named_class_with_cls_map(ctx):
     g = Graph()
@@ -715,6 +878,7 @@ def test_restriction_some_values_from_named_class(ex):
     assert out["on_property"] == "hasRel"
     assert out["some_values_from"] == "TargetClass"
 
+
 def test_restriction_all_values_from_xsd_integer(ex):
     g = Graph()
     node = BNode()
@@ -727,6 +891,7 @@ def test_restriction_all_values_from_xsd_integer(ex):
     assert out["on_property"] == "hasAge"
     assert out["all_values_from"] == "int"
 
+
 def test_restriction_has_value_literal(ex):
     g = Graph()
     node = BNode()
@@ -738,6 +903,7 @@ def test_restriction_has_value_literal(ex):
     out = parse_restriction_dict(node, g, ctx)
     assert out["on_property"] == "hasCode"
     assert out["has_value"] == "X42"
+
 
 def test_restriction_has_value_individual(ex):
     g = Graph()
@@ -752,14 +918,18 @@ def test_restriction_has_value_individual(ex):
     assert out["on_property"] == "hasStatus"
     assert out["has_value"] == "ActiveStatus"
 
-@pytest.mark.parametrize("owl_prop, kw, value", [
-    (OWL.minCardinality, "min_cardinality", 2),
-    (OWL.maxCardinality, "max_cardinality", 7),
-    (OWL.cardinality, "exact_cardinality", 3),
-    (OWL.minQualifiedCardinality, "min_qualified_cardinality", 1),
-    (OWL.maxQualifiedCardinality, "max_qualified_cardinality", 4),
-    (OWL.qualifiedCardinality, "exact_qualified_cardinality", 5),
-])
+
+@pytest.mark.parametrize(
+    "owl_prop, kw, value",
+    [
+        (OWL.minCardinality, "min_cardinality", 2),
+        (OWL.maxCardinality, "max_cardinality", 7),
+        (OWL.cardinality, "exact_cardinality", 3),
+        (OWL.minQualifiedCardinality, "min_qualified_cardinality", 1),
+        (OWL.maxQualifiedCardinality, "max_qualified_cardinality", 4),
+        (OWL.qualifiedCardinality, "exact_qualified_cardinality", 5),
+    ],
+)
 def test_cardinality_restrictions(ex, owl_prop, kw, value):
     g = Graph()
     node = BNode()
@@ -770,6 +940,7 @@ def test_cardinality_restrictions(ex, owl_prop, kw, value):
     ctx = make_ctx({str(prop): "p"})
     out = parse_restriction_dict(node, g, ctx)
     assert out[kw] == value
+
 
 def test_restriction_on_class(ex):
     g = Graph()
@@ -784,6 +955,7 @@ def test_restriction_on_class(ex):
     out = parse_restriction_dict(node, g, ctx)
     assert out["exact_qualified_cardinality"] == 2
     assert out["qualified_cardinality_on_class"] == "SomeClass"
+
 
 def test_restriction_on_datarange_integer(ex):
     g = Graph()
@@ -800,6 +972,7 @@ def test_restriction_on_datarange_integer(ex):
     assert out["qualified_cardinality_on_class"] == "int"
     assert "datatype_restriction" in out
     assert out["datatype_restriction"]["base"] == "int"
+
 
 def test_restriction_some_values_from_union_of_classes(ex):
     g = Graph()
@@ -818,6 +991,7 @@ def test_restriction_some_values_from_union_of_classes(ex):
     assert out["on_property"] == "hasPet"
     # Should return an empty list for 'some_values_from'
     assert out["some_values_from"] == []
+
 
 def test_restriction_some_values_from_union_real_members(ex):
     g = Graph()
@@ -840,6 +1014,7 @@ def test_restriction_some_values_from_union_real_members(ex):
     out = parse_restriction_dict(node, g, ctx)
     assert out["some_values_from"] == ["Dog", "Cat"]
 
+
 def test_restriction_with_datatype_restriction(ex):
     g = Graph()
     node = BNode()
@@ -861,6 +1036,7 @@ def test_restriction_with_datatype_restriction(ex):
     assert dr["facets"][0]["facet"] == "minInclusive"
     assert dr["facets"][0]["value"] == 1
 
+
 def test_returns_none_if_not_a_restriction(ex):
     g = Graph()
     node = BNode()
@@ -869,6 +1045,7 @@ def test_returns_none_if_not_a_restriction(ex):
     ctx = make_ctx()
     assert parse_restriction_dict(node, g, ctx) is None
 
+
 def test_handles_missing_on_property_gracefully(ex):
     g = Graph()
     node = BNode()
@@ -876,6 +1053,7 @@ def test_handles_missing_on_property_gracefully(ex):
     # No onProperty triple
     ctx = make_ctx()
     assert parse_restriction_dict(node, g, ctx) is None
+
 
 def test_handles_multiple_possible_fields(ex):
     # AllValuesFrom and someValuesFrom on same node (should prioritize both)
@@ -891,6 +1069,7 @@ def test_handles_multiple_possible_fields(ex):
     assert out["some_values_from"] == "A"
     assert out["all_values_from"] == "B"
 
+
 def test_handles_bad_cardinality_value(ex):
     # Non-integer cardinality is gracefully skipped
     g = Graph()
@@ -902,6 +1081,7 @@ def test_handles_bad_cardinality_value(ex):
     ctx = make_ctx({str(prop): "hasRel"})
     out = parse_restriction_dict(node, g, ctx)
     assert "exact_cardinality" not in out
+
 
 def test_bnode_class_in_qualified_cardinality(ex):
     # onClass as a blank node class expression
@@ -917,6 +1097,7 @@ def test_bnode_class_in_qualified_cardinality(ex):
     ctx = make_ctx({str(prop): "hasRel"})
     out = parse_restriction_dict(node, g, ctx)
     assert "qualified_cardinality_on_class" not in out
+
 
 def test_restriction_union_of_datatypes(ex):
     g = Graph()
@@ -936,6 +1117,7 @@ def test_restriction_union_of_datatypes(ex):
     ctx = make_ctx({str(prop): "hasVal"})
     out = parse_restriction_dict(node, g, ctx)
     assert out["some_values_from"] == ["str", "int"]
+
 
 def test_union_class_equivalent_mapping(ex):
     g = Graph()
@@ -957,9 +1139,13 @@ def test_union_class_equivalent_mapping(ex):
     g.add((node, RDF.type, OWL.Restriction))
     g.add((node, OWL.onProperty, prop))
     g.add((node, OWL.someValuesFrom, pet))
-    ctx = make_ctx({str(prop): "hasPet"}, {str(dog): "Dog", str(cat): "Cat", str(pet): "Pet"})
+    ctx = make_ctx(
+        {str(prop): "hasPet"},
+        {str(dog): "Dog", str(cat): "Cat", str(pet): "Pet"},
+    )
     out = parse_restriction_dict(node, g, ctx)
     assert out["some_values_from"] == ["Dog", "Cat"]
+
 
 def test_iri2name_prop_fallback(ex):
     g = Graph()
@@ -973,6 +1159,7 @@ def test_iri2name_prop_fallback(ex):
     # Will fallback to local part of the property IRI
     assert out["on_property"] == "custom"
 
+
 def test_iri2name_cls_fallback(ex):
     g = Graph()
     node = BNode()
@@ -985,15 +1172,18 @@ def test_iri2name_cls_fallback(ex):
     out = parse_restriction_dict(node, g, ctx)
     assert out["some_values_from"] == "CustomClass"
 
+
 def test_non_bnode_returns_none():
     g = Graph()
     dt = URIRef(XSD.integer)
     assert parse_datatype_restriction(dt, g) is None
 
+
 def test_bnode_missing_onDatatype_returns_none():
     g = Graph()
     b = BNode()
     assert parse_datatype_restriction(b, g) is None
+
 
 def test_bnode_with_onDatatype_but_no_facets_or_enum():
     g = Graph()
@@ -1003,6 +1193,7 @@ def test_bnode_with_onDatatype_but_no_facets_or_enum():
     assert out["base"] == "int"
     assert out["facets"] == []
     assert "literal_enumeration" not in out
+
 
 def test_restriction_with_single_facet_node():
     g = Graph()
@@ -1015,6 +1206,7 @@ def test_restriction_with_single_facet_node():
     assert len(out["facets"]) == 1
     assert out["facets"][0]["facet"] == "minInclusive"
     assert out["facets"][0]["value"] == 5
+
 
 def test_restriction_with_list_of_facets():
     g = Graph()
@@ -1036,6 +1228,7 @@ def test_restriction_with_list_of_facets():
     vals = [f["value"] for f in out["facets"]]
     assert r"^\d+$" in vals and r"^abc$" in vals
 
+
 def test_restriction_with_enum_oneof():
     g = Graph()
     b = BNode()
@@ -1046,6 +1239,7 @@ def test_restriction_with_enum_oneof():
     assert out["base"] == "str"
     assert out["facets"] == []
     assert sorted(out["literal_enumeration"]) == ["bar", "baz", "foo"]
+
 
 def test_restriction_with_facet_and_enum():
     g = Graph()
@@ -1063,6 +1257,7 @@ def test_restriction_with_facet_and_enum():
     assert out["facets"][0]["facet"] == "pattern"
     assert sorted(out["literal_enumeration"]) == ["abc", "def"]
 
+
 def test_restriction_with_non_list_withRestrictions():
     g = Graph()
     b = BNode()
@@ -1074,6 +1269,7 @@ def test_restriction_with_non_list_withRestrictions():
     assert len(out["facets"]) == 1
     assert out["facets"][0]["facet"] == "pattern"
 
+
 def test_withRestrictions_not_bnode_ignored():
     g = Graph()
     b = BNode()
@@ -1083,6 +1279,7 @@ def test_withRestrictions_not_bnode_ignored():
     assert out["base"] == "str"
     assert out["facets"] == []
 
+
 def test_enum_oneof_not_rdf_list():
     g = Graph()
     b = BNode()
@@ -1091,6 +1288,7 @@ def test_enum_oneof_not_rdf_list():
     g.add((b, OWL.oneOf, Literal("zzz")))
     out = parse_datatype_restriction(b, g)
     assert out["literal_enumeration"] == ["zzz"]
+
 
 def test_unionOf_intersectionOf_complementOf_predicates_yield_none():
     g = Graph()
@@ -1109,6 +1307,7 @@ def test_unionOf_intersectionOf_complementOf_predicates_yield_none():
     g3.add((b3, OWL.complementOf, RDF.nil))
     assert parse_datatype_restriction(b3, g3) is None
 
+
 def test_withRestrictions_none_oneOf_none():
     g = Graph()
     b = BNode()
@@ -1119,6 +1318,7 @@ def test_withRestrictions_none_oneOf_none():
     assert out["facets"] == []
     assert "literal_enumeration" not in out
 
+
 def test_withRestrictions_with_nonliteral_facets_ignored():
     g = Graph()
     b = BNode()
@@ -1128,6 +1328,7 @@ def test_withRestrictions_with_nonliteral_facets_ignored():
     out = parse_datatype_restriction(b, g)
     assert out["base"] == "int"
     assert out["facets"] == []
+
 
 def test_bnode_onDatatype_with_multiple_fields():
     g = Graph()
@@ -1142,29 +1343,64 @@ def test_bnode_onDatatype_with_multiple_fields():
     assert len(out["facets"]) == 1
     assert sorted(out["literal_enumeration"]) == ["1", "2"]
 
+
 def test_weird_node_type_returns_none():
     g = Graph()
     weird_node = Literal("not_a_bnode")
     assert parse_datatype_restriction(weird_node, g) is None
+
 
 def test_bnode_missing_everything_returns_none():
     g = Graph()
     b = BNode()
     assert parse_datatype_restriction(b, g) is None
 
-@pytest.mark.parametrize("facet_pred, facet_name, value, value_python", [
-    (XSD.minInclusive, "minInclusive", Literal("5", datatype=XSD.integer), 5),
-    (XSD.maxInclusive, "maxInclusive", Literal("10", datatype=XSD.integer), 10),
-    (XSD.minExclusive, "minExclusive", Literal("1.5", datatype=XSD.decimal), 1.5),
-    (XSD.maxExclusive, "maxExclusive", Literal("42", datatype=XSD.integer), 42),
-    (XSD.pattern, "pattern", Literal("[A-Z]+"), "[A-Z]+"),
-    (XSD.length, "length", Literal("4", datatype=XSD.integer), 4),
-    (XSD.minLength, "minLength", Literal("2", datatype=XSD.integer), 2),
-    (XSD.maxLength, "maxLength", Literal("8", datatype=XSD.integer), 8),
-    (XSD.totalDigits, "totalDigits", Literal("3", datatype=XSD.integer), 3),
-    (XSD.fractionDigits, "fractionDigits", Literal("2", datatype=XSD.integer), 2),
-])
 
+@pytest.mark.parametrize(
+    "facet_pred, facet_name, value, value_python",
+    [
+        (
+            XSD.minInclusive,
+            "minInclusive",
+            Literal("5", datatype=XSD.integer),
+            5,
+        ),
+        (
+            XSD.maxInclusive,
+            "maxInclusive",
+            Literal("10", datatype=XSD.integer),
+            10,
+        ),
+        (
+            XSD.minExclusive,
+            "minExclusive",
+            Literal("1.5", datatype=XSD.decimal),
+            1.5,
+        ),
+        (
+            XSD.maxExclusive,
+            "maxExclusive",
+            Literal("42", datatype=XSD.integer),
+            42,
+        ),
+        (XSD.pattern, "pattern", Literal("[A-Z]+"), "[A-Z]+"),
+        (XSD.length, "length", Literal("4", datatype=XSD.integer), 4),
+        (XSD.minLength, "minLength", Literal("2", datatype=XSD.integer), 2),
+        (XSD.maxLength, "maxLength", Literal("8", datatype=XSD.integer), 8),
+        (
+            XSD.totalDigits,
+            "totalDigits",
+            Literal("3", datatype=XSD.integer),
+            3,
+        ),
+        (
+            XSD.fractionDigits,
+            "fractionDigits",
+            Literal("2", datatype=XSD.integer),
+            2,
+        ),
+    ],
+)
 def test_supported_xsd_facet(facet_pred, facet_name, value, value_python):
     g = Graph()
     b = BNode()
@@ -1172,7 +1408,12 @@ def test_supported_xsd_facet(facet_pred, facet_name, value, value_python):
     out = parse_facet_node(b, g)
     assert out["facet"] == facet_name
     assert out["value"] == value_python
-    assert out.get("value_datatype") == str(value.datatype) if value.datatype else not out.get("value_datatype")
+    assert (
+        out.get("value_datatype") == str(value.datatype)
+        if value.datatype
+        else not out.get("value_datatype")
+    )
+
 
 def test_non_literal_object():
     g = Graph()
@@ -1184,6 +1425,7 @@ def test_non_literal_object():
     assert out["value"] == str(obj)
     assert "value_datatype" not in out
 
+
 def test_value_datatype_absent_if_no_datatype():
     g = Graph()
     b = BNode()
@@ -1193,16 +1435,19 @@ def test_value_datatype_absent_if_no_datatype():
     assert out["value"] == "foo"
     assert "value_datatype" not in out
 
+
 def test_returns_none_for_non_blank_node():
     g = Graph()
     not_bnode = URIRef("http://example.org/facet")
     out = parse_facet_node(not_bnode, g)
     assert out is None
 
+
 def test_returns_none_for_none_node():
     g = Graph()
     out = parse_facet_node(None, g)
     assert out is None
+
 
 def test_returns_none_for_unrecognized_predicate():
     g = Graph()
@@ -1210,6 +1455,7 @@ def test_returns_none_for_unrecognized_predicate():
     g.add((b, URIRef("http://example.org/unknownFacet"), Literal("val")))
     out = parse_facet_node(b, g)
     assert out is None
+
 
 def test_returns_only_first_facet_if_multiple():
     g = Graph()
@@ -1221,6 +1467,7 @@ def test_returns_only_first_facet_if_multiple():
     assert out["facet"] in {"minInclusive", "maxInclusive"}
     assert out["value"] in {1, 9}
     # Only one facet dict should be returned, not both
+
 
 def test_multiple_facets_in_node_different_types():
     g = Graph()
@@ -1235,6 +1482,7 @@ def test_multiple_facets_in_node_different_types():
         assert out["value"] == "abc"
     elif out["facet"] == "length":
         assert out["value"] == 3
+
 
 def test_all_facet_types():
     # For completeness, build a node with all supported facets.
@@ -1259,11 +1507,13 @@ def test_all_facet_types():
     assert out["facet"] in {facet for _, facet, _ in facets}
     # Value matches type
 
+
 def test_blank_node_with_no_predicates():
     g = Graph()
     b = BNode()
     out = parse_facet_node(b, g)
     assert out is None
+
 
 def test_named_class():
     g = Graph()
@@ -1271,6 +1521,7 @@ def test_named_class():
     ctx = make_ctx_two({str(EX.Foo): "Foo"})
     out = parse_type_info(node, g, ctx)
     assert out == {"name": "Foo", "iri": str(EX.Foo), "is_datatype": False}
+
 
 def test_builtin_xsd_type():
     g = Graph()
@@ -1281,6 +1532,7 @@ def test_builtin_xsd_type():
     assert out["is_datatype"] is True
     assert out["iri"] == str(XSD.string)
 
+
 def test_rdfs_literal_type():
     g = Graph()
     node = RDFS.Literal
@@ -1290,6 +1542,7 @@ def test_rdfs_literal_type():
     assert out["is_datatype"] is True
     assert out["iri"] == str(RDFS.Literal)
 
+
 def test_langstring_type():
     g = Graph()
     node = URIRef(str(RDF) + "langString")
@@ -1297,12 +1550,14 @@ def test_langstring_type():
     out = parse_type_info(node, g, ctx)
     assert out["is_datatype"] is True
 
+
 def test_named_class_no_mapping():
     g = Graph()
     node = EX.Bar
     ctx = make_ctx_two()
     out = parse_type_info(node, g, ctx)
     assert out["name"] == "Bar"
+
 
 def test_enumeration_on_uri():
     g = Graph()
@@ -1318,6 +1573,7 @@ def test_enumeration_on_uri():
     assert out["is_datatype"] is True
     assert out["datatype_restriction"]["literal_enumeration"] == ["a"]
     assert out["datatype_restriction"]["facets"][0]["facet"] == "oneOf"
+
 
 def test_union_on_uri():
     g = Graph()
@@ -1336,6 +1592,7 @@ def test_union_on_uri():
     vals = out["datatype_restriction"]["facets"][0]["value"]
     assert "int" in vals and "str" in vals
 
+
 def test_blank_node_datatype_restriction():
     g = Graph()
     b = BNode()
@@ -1349,6 +1606,7 @@ def test_blank_node_datatype_restriction():
     assert out["is_datatype"] is True
     assert out["datatype_restriction"]["base"] == "int"
 
+
 def test_blank_node_datatype_restriction_not_range():
     g = Graph()
     b = BNode()
@@ -1357,6 +1615,7 @@ def test_blank_node_datatype_restriction_not_range():
     out = parse_type_info(b, g, ctx, is_range=False)
     assert out is None
 
+
 def test_none_for_weird_blank_node():
     g = Graph()
     b = BNode()
@@ -1364,12 +1623,14 @@ def test_none_for_weird_blank_node():
     out = parse_type_info(b, g, ctx, is_range=True)
     assert out is None
 
+
 def test_none_for_invalid_type():
     g = Graph()
     node = Literal("not a type node")
     ctx = make_ctx_two()
     out = parse_type_info(node, g, ctx)
     assert out is None
+
 
 def test_union_with_custom_class_names():
     g = Graph()
@@ -1388,6 +1649,7 @@ def test_union_with_custom_class_names():
     vals = out["datatype_restriction"]["facets"][0]["value"]
     assert "Foo" in vals and "Bar" in vals
 
+
 def test_enumeration_with_nonlist():
     g = Graph()
     node = EX.MyEnum
@@ -1397,12 +1659,14 @@ def test_enumeration_with_nonlist():
     out = parse_type_info(node, g, ctx)
     assert out["datatype_restriction"]["literal_enumeration"] == ["x"]
 
+
 def test_blank_node_type_with_missing_ondatatype():
     g = Graph()
     b = BNode()
     ctx = make_ctx_two()
     out = parse_type_info(b, g, ctx, is_range=True)
     assert out is None
+
 
 def test_passthrough_no_dr():
     # All fields direct, no datatype_restriction
@@ -1421,23 +1685,37 @@ def test_passthrough_no_dr():
     assert out["max_cardinality"] == 7
     assert "datatype_restriction" not in out
 
+
 def test_dr_with_all_dict_facets():
     d = {
         "on_property": "foo",
         "datatype_restriction": {
             "base": "int",
             "facets": [
-                {"facet": "minInclusive", "value": 1, "value_datatype": "xsd:int"},
-                {"facet": "maxInclusive", "value": 9, "value_datatype": "xsd:int"},
+                {
+                    "facet": "minInclusive",
+                    "value": 1,
+                    "value_datatype": "xsd:int",
+                },
+                {
+                    "facet": "maxInclusive",
+                    "value": 9,
+                    "value_datatype": "xsd:int",
+                },
             ],
-            "literal_enumeration": [1, 2, 3]
-        }
+            "literal_enumeration": [1, 2, 3],
+        },
     }
     out = restriction_dict_to_kwargs(d)
     dr = out["datatype_restriction"]
     assert dr["base"] == "int"
-    assert dr["facets"][0] == {"facet": "minInclusive", "value": 1, "value_datatype": "xsd:int"}
+    assert dr["facets"][0] == {
+        "facet": "minInclusive",
+        "value": 1,
+        "value_datatype": "xsd:int",
+    }
     assert dr["literal_enumeration"] == [1, 2, 3]
+
 
 def test_dr_with_model_facets():
     # Simulate a pydantic-style object
@@ -1445,12 +1723,13 @@ def test_dr_with_model_facets():
         facet = "pattern"
         value = r"^\d{4}$"
         value_datatype = "xsd:string"
+
     d = {
         "on_property": "bar",
         "datatype_restriction": {
             "base": "str",
             "facets": [DummyFacet()],
-        }
+        },
     }
     out = restriction_dict_to_kwargs(d)
     dr = out["datatype_restriction"]
@@ -1460,20 +1739,24 @@ def test_dr_with_model_facets():
     assert f["value_datatype"] == "xsd:string"
     assert "literal_enumeration" not in dr
 
+
 def test_dr_with_non_dict_facet_fallback():
     class WeirdFacet(list):
-        def __iter__(self): return iter([("facet", "minLength"), ("value", 5)])
+        def __iter__(self):
+            return iter([("facet", "minLength"), ("value", 5)])
+
     d = {
         "on_property": "baz",
         "datatype_restriction": {
             "base": "str",
             "facets": [WeirdFacet()],
-        }
+        },
     }
     out = restriction_dict_to_kwargs(d)
     dr = out["datatype_restriction"]
     # Should attempt dict(WeirdFacet) -> {"facet": "minLength", "value": 5}
     assert any(f["facet"] == "minLength" and f["value"] == 5 for f in dr["facets"])
+
 
 def test_dr_literal_enumeration_omitted_if_none():
     d = {
@@ -1482,11 +1765,12 @@ def test_dr_literal_enumeration_omitted_if_none():
             "base": "str",
             "facets": [],
             "literal_enumeration": None,
-        }
+        },
     }
     out = restriction_dict_to_kwargs(d)
     dr = out["datatype_restriction"]
     assert "literal_enumeration" not in dr
+
 
 def test_empty_and_partial_inputs():
     out = restriction_dict_to_kwargs({})
@@ -1495,22 +1779,22 @@ def test_empty_and_partial_inputs():
     assert "datatype_restriction" not in out
 
     # Partial DR, missing facets/literal_enumeration
-    d = {
-        "on_property": "x",
-        "datatype_restriction": {"base": "int"}
-    }
+    d = {"on_property": "x", "datatype_restriction": {"base": "int"}}
     out = restriction_dict_to_kwargs(d)
     assert out["datatype_restriction"]["base"] == "int"
     assert out["datatype_restriction"]["facets"] == []
+
 
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Annotation and Metadata Extraction ========================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
+
 def test_list_owl_imports_none():
     g = Graph()
     out = list_owl_imports(g)
     assert out == {}
+
 
 def test_list_owl_imports_single():
     g = Graph()
@@ -1524,6 +1808,7 @@ def test_list_owl_imports_single():
     # Its value should be a list containing the import
     assert out[str(ont)] == [str(imported)]
 
+
 def test_list_owl_imports_multiple(graph_with_ontology_imports):
     out = list_owl_imports(graph_with_ontology_imports)
     # Check all imports are present in values
@@ -1533,11 +1818,13 @@ def test_list_owl_imports_multiple(graph_with_ontology_imports):
     # Should be strings (URIs)
     assert all(isinstance(uri, str) for uri in imports_flat)
 
+
 def test_list_owl_imports_duplicate(graph_with_ontology_imports):
     out = list_owl_imports(graph_with_ontology_imports)
     imports_flat = [uri for v in out.values() for uri in v]
     # No requirement to deduplicate, but all imports should be present
     assert imports_flat.count("http://imported.org/other1") >= 1
+
 
 def test_list_owl_imports_no_imports_but_ontology():
     g = Graph()
@@ -1545,6 +1832,7 @@ def test_list_owl_imports_no_imports_but_ontology():
     g.add((ont, RDF.type, OWL.Ontology))
     out = list_owl_imports(g)
     assert out == {str(ont): []}
+
 
 def test_all_standard_annotations_present(full_anno_graph):
     g, node = full_anno_graph
@@ -1554,8 +1842,14 @@ def test_all_standard_annotations_present(full_anno_graph):
     assert any(str(v) == "Label EN" for v in anno["labels"])
     assert any(str(v) == "Label FR" for v in anno["labels"])
     assert "comments" in anno and any(str(v) == "A comment." for v in anno["comments"])
-    assert "is_defined_by" in anno and URIRef("http://is.defined.by/ontology") in anno["is_defined_by"]
-    assert "owl_version_info" in anno and any(str(v) == "1.0.2" for v in anno["owl_version_info"])
+    assert (
+        "is_defined_by" in anno
+        and URIRef("http://is.defined.by/ontology") in anno["is_defined_by"]
+    )
+    assert "owl_version_info" in anno and any(
+        str(v) == "1.0.2" for v in anno["owl_version_info"]
+    )
+
 
 def test_empty_if_none_present(sample_ns):
     g = Graph()
@@ -1564,6 +1858,7 @@ def test_empty_if_none_present(sample_ns):
     # All keys present, all values empty lists
     for k, v in out.items():
         assert isinstance(v, list) and len(v) == 0
+
 
 def test_partial_annotations(sample_ns):
     g = Graph()
@@ -1578,6 +1873,7 @@ def test_partial_annotations(sample_ns):
         if k not in ("labels", "dc:creator"):
             assert out[k] == []
 
+
 def test_unicode_and_lang_tags(sample_ns):
     g = Graph()
     node = sample_ns["Uni"]
@@ -1585,6 +1881,7 @@ def test_unicode_and_lang_tags(sample_ns):
     g.add((node, SKOS.prefLabel, Literal("Naïve")))
     out = extract_standard_annotations(g, node)
     assert any(str(v) == "Résumé" for v in out["labels"])
+
 
 def test_multiple_nodes_dont_interfere(sample_ns):
     g = Graph()
@@ -1597,12 +1894,14 @@ def test_multiple_nodes_dont_interfere(sample_ns):
     assert any(str(v) == "A label" for v in out1["labels"])
     assert any(str(v) == "B label" for v in out2["labels"])
 
+
 def test_handles_bnode(sample_ns):
     g = Graph()
     b = BNode()
     g.add((b, RDFS.label, Literal("BN label")))
     out = extract_standard_annotations(g, b)
     assert any(str(v) == "BN label" for v in out["labels"])
+
 
 def test_boolean_and_numeric_literals(sample_ns):
     g = Graph()
@@ -1614,6 +1913,7 @@ def test_boolean_and_numeric_literals(sample_ns):
     assert any(v.value == 123 for v in out["dc:creator"])
     assert any(abs(float(v)) == 5.7 for v in out["comments"])
 
+
 def test_no_annotations_for_other_predicates(sample_ns):
     g = Graph()
     node = sample_ns["Other"]
@@ -1624,6 +1924,7 @@ def test_no_annotations_for_other_predicates(sample_ns):
     for v in out.values():
         assert "not std" not in v
 
+
 def test_mixed_datatypes_and_langs(sample_ns):
     g = Graph()
     node = sample_ns["Mix"]
@@ -1633,9 +1934,18 @@ def test_mixed_datatypes_and_langs(sample_ns):
     g.add((node, RDFS.label, Literal(True)))
     out = extract_standard_annotations(g, node)
     assert any(str(v) == "plain" for v in out["labels"])
-    assert any(str(v) == "en" and getattr(v, "language", None) == "en" for v in out["labels"] if isinstance(v, Literal))
+    assert any(
+        str(v) == "en" and getattr(v, "language", None) == "en"
+        for v in out["labels"]
+        if isinstance(v, Literal)
+    )
     assert any(v.value == 2 for v in out["labels"] if isinstance(v, Literal))
-    assert any(bool(v) is True or v.value is True for v in out["labels"] if isinstance(v, Literal))
+    assert any(
+        bool(v) is True or v.value is True
+        for v in out["labels"]
+        if isinstance(v, Literal)
+    )
+
 
 def test_handles_empty_graph():
     g = Graph()
@@ -1643,6 +1953,7 @@ def test_handles_empty_graph():
     out = extract_standard_annotations(g, b)
     for v in out.values():
         assert v == []
+
 
 def test_labels_with_special_chars(sample_ns):
     g = Graph()
@@ -1655,17 +1966,29 @@ def test_labels_with_special_chars(sample_ns):
     assert any(str(v) == "tab\tlabel" for v in out["labels"])
     assert any(str(v) == "space label " for v in out["labels"])
 
+
 def test_skips_standard_predicates(sample_ns):
     g = Graph()
     node = sample_ns["Std"]
     # Add all standard annotation properties (these should be skipped)
     for pred in [
-        RDFS.label, RDFS.comment, RDFS.seeAlso, RDFS.isDefinedBy,
-        OWL.versionInfo, OWL.priorVersion, OWL.backwardCompatibleWith,
-        OWL.incompatibleWith, OWL.deprecated,
-        SKOS.prefLabel, SKOS.altLabel, SKOS.definition,
-        DCTERMS.title, DCTERMS.description, DCTERMS.creator, DCTERMS.contributor,
-        RDF.type
+        RDFS.label,
+        RDFS.comment,
+        RDFS.seeAlso,
+        RDFS.isDefinedBy,
+        OWL.versionInfo,
+        OWL.priorVersion,
+        OWL.backwardCompatibleWith,
+        OWL.incompatibleWith,
+        OWL.deprecated,
+        SKOS.prefLabel,
+        SKOS.altLabel,
+        SKOS.definition,
+        DCTERMS.title,
+        DCTERMS.description,
+        DCTERMS.creator,
+        DCTERMS.contributor,
+        RDF.type,
     ]:
         g.add((node, pred, Literal("should be skipped")))
     # Add one custom annotation property
@@ -1720,6 +2043,7 @@ def test_custom_predicate_is_blank_node(sample_ns):
     assert str(pred) in out
     assert any(str(v) == "bnode" for v in out[str(pred)])
 
+
 def test_custom_object_is_uri(sample_ns):
     g = Graph()
     node = sample_ns["ObjIsURI"]
@@ -1756,7 +2080,12 @@ def test_handles_mixed_types(sample_ns):
     assert any(str(v) == "abc" for v in vals)
     assert any(isinstance(v, URIRef) for v in vals)
     assert any(isinstance(v, BNode) for v in vals)
-    assert any(isinstance(v, Literal) and isinstance(v.value, float) and abs(v.value - 3.14) < 1e-8 for v in vals)
+    assert any(
+        isinstance(v, Literal)
+        and isinstance(v.value, float)
+        and abs(v.value - 3.14) < 1e-8
+        for v in vals
+    )
 
 
 def test_empty_graph_returns_empty(sample_ns):
@@ -1790,6 +2119,7 @@ def test_handles_duplicate_and_mixed_predicates(sample_ns):
     got2 = [v.value for v in out[str(p2)]]
     assert got2 == [1, 2]
 
+
 def test_handles_weird_datatypes(sample_ns):
     g = Graph()
     node = sample_ns["Weird"]
@@ -1822,6 +2152,7 @@ def test_handles_custom_with_lang_tags(sample_ns):
     assert "hi" in got
     assert "bonjour" in got
 
+
 def test_extract_all_annotations_merges(sample_ns):
     g = Graph()
     node = sample_ns["Ann"]
@@ -1837,6 +2168,7 @@ def test_extract_all_annotations_merges(sample_ns):
     assert "http://custom/pred" in anno["other_annotations"]
     assert any(str(v) == "foo" for v in anno["other_annotations"]["http://custom/pred"])
 
+
 def test_extract_all_annotations_empty_if_none(sample_ns):
     g = Graph()
     node = sample_ns["Nothing"]
@@ -1844,17 +2176,25 @@ def test_extract_all_annotations_empty_if_none(sample_ns):
     assert isinstance(anno, dict)
     assert all(isinstance(v, list) or k == "other_annotations" for k, v in anno.items())
 
+
 def test_describe_annotation_property_label_comment_desc():
     g = Graph()
     ap = URIRef("http://custom/pred")
     g.add((ap, RDF.type, OWL.AnnotationProperty))
     g.add((ap, RDFS.label, Literal("Label EN", lang="en")))
     g.add((ap, RDFS.comment, Literal("A comment.")))
-    g.add((ap, Namespace("http://purl.org/dc/terms/")["description"], Literal("The description.")))
+    g.add(
+        (
+            ap,
+            Namespace("http://purl.org/dc/terms/")["description"],
+            Literal("The description."),
+        )
+    )
     out = describe_annotation_property(g, ap)
     assert out["label"] == "Label EN"
     assert out["comment"] == "A comment."
     assert out["description"] == "The description."
+
 
 def test_extract_ontology_metadata_multiple_and_missing_annotations():
     g = Graph()
@@ -1864,7 +2204,13 @@ def test_extract_ontology_metadata_multiple_and_missing_annotations():
     g.add((ont2, RDF.type, OWL.Ontology))
     # Ont1: Some metadata
     g.add((ont1, RDFS.label, Literal("Ont1")))
-    g.add((ont1, Namespace("http://purl.org/dc/terms/")["title"], Literal("Title1")))
+    g.add(
+        (
+            ont1,
+            Namespace("http://purl.org/dc/terms/")["title"],
+            Literal("Title1"),
+        )
+    )
     # Ont2: Only one metadata field
     g.add((ont2, RDFS.comment, Literal("C2")))
     out = extract_ontology_metadata(g)
@@ -1875,6 +2221,7 @@ def test_extract_ontology_metadata_multiple_and_missing_annotations():
             assert "labels" in d and any(str(v) == "Ont1" for v in d["labels"])
         if d["namespace_iri"] == str(ont2):
             assert "comments" in d and any(str(v) == "C2" for v in d["comments"])
+
 
 def test_list_owl_imports_mixed_blank_and_iri():
     g = Graph()
@@ -1891,6 +2238,7 @@ def test_list_owl_imports_mixed_blank_and_iri():
     assert str(import1) in out[str(ont1)]
     assert str(import2) in out[str(ont2)]
 
+
 def test_extract_standard_annotations_unicode_and_escaped(sample_ns):
     g = Graph()
     node = sample_ns["Esc"]
@@ -1900,6 +2248,7 @@ def test_extract_standard_annotations_unicode_and_escaped(sample_ns):
     assert any("😀" in str(v) for v in out["labels"])
     assert any("\n" in str(v) or "\t" in str(v) for v in out["comments"])
 
+
 def test_extract_custom_annotations_skips_non_annotation_properties():
     g = Graph()
     node = URIRef("http://example.org/node")
@@ -1908,6 +2257,7 @@ def test_extract_custom_annotations_skips_non_annotation_properties():
     g.add((node, pred, Literal("val")))
     out = extract_custom_annotations(g, node)
     assert out == {}
+
 
 def test_extract_custom_annotations_returns_multiple_for_same_property():
     g = Graph()
@@ -1921,6 +2271,7 @@ def test_extract_custom_annotations_returns_multiple_for_same_property():
     vals = [str(v) for v in out[str(pred)]]
     assert "v1" in vals and "v2" in vals
 
+
 def test_extract_standard_annotations_multiple_per_key(sample_ns):
     g = Graph()
     node = sample_ns["Mult"]
@@ -1932,6 +2283,7 @@ def test_extract_standard_annotations_multiple_per_key(sample_ns):
     assert set(str(v) for v in out["labels"]) == {"L1", "L2"}
     assert set(str(v) for v in out["comments"]) == {"C1", "C2"}
 
+
 def test_extract_all_annotations_with_only_custom(sample_ns):
     g = Graph()
     node = sample_ns["OnlyCustom"]
@@ -1941,10 +2293,24 @@ def test_extract_all_annotations_with_only_custom(sample_ns):
     anno = extract_all_annotations(g, node)
     assert "other_annotations" in anno
     assert "http://custom/only" in anno["other_annotations"]
-    assert any(str(v) == "valX" for v in anno["other_annotations"]["http://custom/only"])
+    assert any(
+        str(v) == "valX" for v in anno["other_annotations"]["http://custom/only"]
+    )
     # There should be NO standard keys (like 'labels', 'comments', etc.) since none are present
-    std_keys = {"labels", "comments", "is_defined_by", "owl_version_info", "dc:title", "dc:description", "dc:creator", "dc:contributor", "dc:date", "dc:identifier"}
+    std_keys = {
+        "labels",
+        "comments",
+        "is_defined_by",
+        "owl_version_info",
+        "dc:title",
+        "dc:description",
+        "dc:creator",
+        "dc:contributor",
+        "dc:date",
+        "dc:identifier",
+    }
     assert all(k not in anno or anno[k] == [] for k in std_keys)
+
 
 def test_list_owl_imports_handles_cycles():
     g = Graph()
@@ -1958,6 +2324,7 @@ def test_list_owl_imports_handles_cycles():
     assert str(ont2) in out[str(ont1)]
     assert str(ont1) in out[str(ont2)]
 
+
 def test_list_owl_imports_with_non_ontology_subject():
     g = Graph()
     s = URIRef("http://example.org/notontology")
@@ -1968,71 +2335,87 @@ def test_list_owl_imports_with_non_ontology_subject():
     assert str(s) in out
     assert out[str(s)] == [str(t)]
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Sanitization and Naming ===================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
-@pytest.mark.parametrize("s,expected", [
-    ("validName", "validName"),
-    ("my field", "my_field"),
-    ("foo-bar.baz", "foo_bar_baz"),
-    ("123name", "_123name"),
-    ("class", "_class"),
-    ("", "unnamed"),
-    ("!!", "unnamed"),
-    ("_hidden_", "hidden"),
-    ("try", "_try"),
-    ("var!", "var"),
-    ("中文类", "中文类"),  # Non-ASCII, but valid alphanum in Unicode
-    ("42", "_42"),
-    ("with space and!punctuation?", "with_space_and_punctuation"),
-    ("def", "_def"),
-    ("_def_", "_def"),
-])
+
+@pytest.mark.parametrize(
+    "s,expected",
+    [
+        ("validName", "validName"),
+        ("my field", "my_field"),
+        ("foo-bar.baz", "foo_bar_baz"),
+        ("123name", "_123name"),
+        ("class", "_class"),
+        ("", "unnamed"),
+        ("!!", "unnamed"),
+        ("_hidden_", "hidden"),
+        ("try", "_try"),
+        ("var!", "var"),
+        ("中文类", "中文类"),  # Non-ASCII, but valid alphanum in Unicode
+        ("42", "_42"),
+        ("with space and!punctuation?", "with_space_and_punctuation"),
+        ("def", "_def"),
+        ("_def_", "_def"),
+    ],
+)
 def test_sanitize_identifier_various_cases(s, expected):
     assert sanitize_identifier(s) == expected
+
 
 def test_sanitize_identifier_keyword_suffix():
     assert sanitize_identifier("class") == "_class"
     assert sanitize_identifier("for") == "_for"
 
+
 def test_sanitize_identifier_startswith_digit():
     assert sanitize_identifier("9cat") == "_9cat"
+
 
 def test_sanitize_identifier_empty_and_only_punct():
     assert sanitize_identifier("") == "unnamed"
     assert sanitize_identifier("!!!") == "unnamed"
+
 
 def test_sanitize_identifier_unicode_alnum():
     # Should preserve unicode letters/digits that are alphanumeric
     assert "名" in sanitize_identifier("abc名123")
     assert "ü" in sanitize_identifier("München")
 
+
 def test_qname_namespace(graph_with_ns):
     iri = URIRef("http://example.org/Person")
     assert iri_to_python_name(iri) == "Person"
+
 
 def test_qname_namespace_hash(graph_with_ns):
     iri = URIRef("http://foo.org/ns#MyClass")
     assert iri_to_python_name(iri) == "MyClass"
 
+
 def test_no_namespace(graph_with_ns):
     iri = URIRef("http://unbound.org/no_prefix")
     assert iri_to_python_name(iri) == "no_prefix"
 
+
 def test_no_namespace_hash(graph_with_ns):
     iri = URIRef("http://unbound.org/ns#NoPrefix")
     assert iri_to_python_name(iri) == "NoPrefix"
+
 
 def test_only_domain(graph_with_ns):
     iri = URIRef("http://example.com/")
     result = iri_to_python_name(iri)
     assert result == "example_com"
 
+
 def test_digit_start(graph_with_ns):
     iri = URIRef("http://example.org/123Name")
     result = iri_to_python_name(iri)
     assert result.startswith("Cls_") or result.startswith("_")
+
 
 def test_blank_node(graph_with_ns):
     bnode = BNode("abc123")
@@ -2040,15 +2423,18 @@ def test_blank_node(graph_with_ns):
     assert result.startswith("BNode_")
     assert "abc123" in result
 
+
 def test_non_alnum_chars(graph_with_ns):
     iri = URIRef("http://example.org/My-Complex.Class+Name$1")
     result = iri_to_python_name(iri)
     assert result == "My_Complex_Class_Name_1"
 
+
 def test_trailing_leading_non_alnum(graph_with_ns):
     iri = URIRef("http://example.org/!!Name!!")
     result = iri_to_python_name(iri)
     assert result == "Name"
+
 
 def test_unicode(graph_with_ns):
     iri = URIRef("http://example.org/naïve–class_名")
@@ -2056,32 +2442,40 @@ def test_unicode(graph_with_ns):
     # Accept any output that preserves alphanum unicode parts
     assert any(c in result for c in ("naïve", "class", "名"))
 
+
 def test_starts_with_non_ascii_digit(graph_with_ns):
     iri = URIRef("http://example.org/４Cats")
     result = iri_to_python_name(iri)
     # Python isalnum is Unicode-aware, so should prepend Cls_
     assert result.startswith("Cls_") or result.startswith("_")
 
+
 def test_empty_local(graph_with_ns):
     iri = URIRef("http://example.org/")
     result = iri_to_python_name(iri)
     assert result != ""
 
+
 def test_invalid_type(graph_with_ns):
     class Dummy:
-        def __str__(self): return "dummy"
+        def __str__(self):
+            return "dummy"
+
     result = iri_to_python_name(Dummy())
     assert result == "dummy"
+
 
 def test_all_non_alnum(graph_with_ns):
     iri = URIRef("http://example.org/----")
     result = iri_to_python_name(iri)
     assert result == "unnamed"
 
+
 def test_long_uri_with_query(graph_with_ns):
     iri = URIRef("http://example.org/path/to/item?x=1#fragment")
     result = iri_to_python_name(iri)
     assert result == "fragment"
+
 
 def test_duplicate_names(graph_with_ns):
     iri1 = URIRef("http://example.org/Person")
@@ -2090,60 +2484,75 @@ def test_duplicate_names(graph_with_ns):
     name2 = iri_to_python_name(iri2)
     assert name1 == name2 == "Person"
 
+
 def test_strip_underscores(graph_with_ns):
     iri = URIRef("http://example.org/__Name__")
     result = iri_to_python_name(iri)
     assert result == "Name"
 
-@pytest.mark.parametrize("s,expected", [
-    ("field__with__double__", "field__with__double"),
-    ("a b c d e", "a_b_c_d_e"),
-    ("", "unnamed"),
-    ("___", "unnamed"),
-    ("123", "_123"),
-    ("λambda", "λambda"),         # Greek letter, alphanum unicode
-    ("परीक्षा", "परीक्षा"),     # Hindi for "test"
-    ("Résumé2021", "Résumé2021"),
-    ("🎉party", "party"),         # Emoji should be stripped
-])
+
+@pytest.mark.parametrize(
+    "s,expected",
+    [
+        ("field__with__double__", "field__with__double"),
+        ("a b c d e", "a_b_c_d_e"),
+        ("", "unnamed"),
+        ("___", "unnamed"),
+        ("123", "_123"),
+        ("λambda", "λambda"),  # Greek letter, alphanum unicode
+        ("परीक्षा", "परीक्षा"),  # Hindi for "test"
+        ("Résumé2021", "Résumé2021"),
+        ("🎉party", "party"),  # Emoji should be stripped
+    ],
+)
 def test_sanitize_identifier_unicode_misc(s, expected):
     assert sanitize_identifier(s) == expected
+
 
 def test_iri_to_python_name_mixed_unicode():
     iri = "http://example.org/café-名"
     assert "café" in iri_to_python_name(iri)
     assert "名" in iri_to_python_name(iri)
 
+
 def test_iri_to_python_name_bnode_prefix():
     b = BNode("xyz123")
     out = iri_to_python_name(b)
     assert out.startswith("BNode_") and "xyz123" in out
+
 
 def test_iri_to_python_name_blank_node_random():
     b = BNode()
     out = iri_to_python_name(b)
     assert out.startswith("BNode_")
 
+
 def test_iri_to_python_name_all_punct_local():
     iri = URIRef("http://example.org/---#!!!")
     assert iri_to_python_name(iri) == "unnamed"
 
+
 def test_iri_to_python_name_empty_str():
     assert iri_to_python_name("") == "unnamed"
 
-@pytest.mark.parametrize("node_iri,expected", [
-    ("http://foo.org/ontology#Person", "http://foo.org/ontology"),
-    ("http://foo.org/ontology/", "http://foo.org/ontology"),
-    ("http://foo.org/ontology", "http://foo.org"),
-    ("foo#bar", "foo"),
-    ("foo/bar/baz", "foo/bar"),
-    ("http://", "http:"),
-    ("#", ""),
-    ("", ""),
-    ("/", ""),           # root
-])
+
+@pytest.mark.parametrize(
+    "node_iri,expected",
+    [
+        ("http://foo.org/ontology#Person", "http://foo.org/ontology"),
+        ("http://foo.org/ontology/", "http://foo.org/ontology"),
+        ("http://foo.org/ontology", "http://foo.org"),
+        ("foo#bar", "foo"),
+        ("foo/bar/baz", "foo/bar"),
+        ("http://", "http:"),
+        ("#", ""),
+        ("", ""),
+        ("/", ""),  # root
+    ],
+)
 def test_get_base_namespace_iri_cases(node_iri, expected):
     assert get_base_namespace_iri(node_iri) == expected
+
 
 def test_make_unique_pyname_collision_logic():
     ctx = DummyCtx()
@@ -2160,11 +2569,13 @@ def test_make_unique_pyname_collision_logic():
     assert n3.startswith("ex_First_")
     assert n3 != n2
 
+
 def test_make_unique_pyname_handles_keywords():
     ctx = DummyCtx()
     iri = "http://x.org/class"
     n = make_unique_pyname(iri, "x", ctx)
     assert n == "_class"
+
 
 def test_make_unique_pyname_handles_digits():
     ctx = DummyCtx()
@@ -2172,11 +2583,15 @@ def test_make_unique_pyname_handles_digits():
     n = make_unique_pyname(iri, "x", ctx)
     assert n.startswith("_") or n.startswith("x_")
 
+
 def test_iri_to_python_name_unusual_types():
     # Should not throw
     class Strange:
-        def __str__(self): return "!!!"
+        def __str__(self):
+            return "!!!"
+
     assert iri_to_python_name(Strange()) == "unnamed"
+
 
 def test_make_unique_pyname_ctx_side_effect():
     ctx = DummyCtx()
@@ -2184,11 +2599,13 @@ def test_make_unique_pyname_ctx_side_effect():
     make_unique_pyname("http://x.org/First", "x", ctx)
     assert "First" in ctx.used_names
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Class/Property Hierarchy Extraction =======================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
 # ---------------------- Superclasses ----------------------
+
 
 def test_get_all_superclasses_chain():
     g = make_simple_graph()
@@ -2197,6 +2614,7 @@ def test_get_all_superclasses_chain():
     assert EX_two("B") in sups
     assert EX_two("C") in sups
 
+
 def test_get_all_superclasses_exclude_self():
     g = make_simple_graph()
     sups = get_all_superclasses(g, EX_two("A"), include_self=False)
@@ -2204,21 +2622,25 @@ def test_get_all_superclasses_exclude_self():
     assert EX_two("B") in sups
     assert EX_two("C") in sups
 
+
 def test_get_all_superclasses_cycle():
     g = make_cycle_graph()
     sups = get_all_superclasses(g, EX_two("X"))
     # Should terminate, not infinite loop
     assert EX_two("Y") in sups and EX_two("Z") in sups and EX_two("X") in sups
 
+
 def test_get_all_superclasses_branching():
     g = make_branching_graph()
     sups = get_all_superclasses(g, EX_two("A"))
     assert {EX_two("A"), EX_two("B"), EX_two("C"), EX_two("D")} <= sups
 
+
 def test_get_direct_superclasses_normal():
     g = make_simple_graph()
     sups = get_direct_superclasses(g, EX_two("A"))
     assert EX_two("B") in sups
+
 
 def test_get_direct_superclasses_blanknode():
     g = make_blanknode_graph()
@@ -2226,12 +2648,15 @@ def test_get_direct_superclasses_blanknode():
     # Should follow one level of blank node to B
     assert EX_two("B") in sups
 
+
 def test_get_all_superclasses_empty():
     g = Graph()
     sups = get_all_superclasses(g, EX_two("Solo"))
     assert sups == {EX_two("Solo")}
 
+
 # ---------------------- Subclasses ----------------------
+
 
 def test_get_all_subclasses_chain():
     g = make_simple_graph()
@@ -2240,6 +2665,7 @@ def test_get_all_subclasses_chain():
     assert EX_two("B") in subs
     assert EX_two("A") in subs
 
+
 def test_get_all_subclasses_exclude_self():
     g = make_simple_graph()
     subs = get_all_subclasses(g, EX_two("C"), include_self=False)
@@ -2247,27 +2673,33 @@ def test_get_all_subclasses_exclude_self():
     assert EX_two("B") in subs
     assert EX_two("A") in subs
 
+
 def test_get_all_subclasses_cycle():
     g = make_cycle_graph()
     subs = get_all_subclasses(g, EX_two("X"))
     assert EX_two("Y") in subs and EX_two("Z") in subs and EX_two("X") in subs
+
 
 def test_get_all_subclasses_branching():
     g = make_branching_graph()
     subs = get_all_subclasses(g, EX_two("D"))
     assert {EX_two("D"), EX_two("B"), EX_two("C"), EX_two("A")} <= subs
 
+
 def test_get_all_subclasses_empty():
     g = Graph()
     subs = get_all_subclasses(g, EX_two("Solo"))
     assert subs == {EX_two("Solo")}
 
+
 # ---------------------- Superproperties ----------------------
+
 
 def test_get_superproperties_chain():
     g = make_property_graph()
     sups = get_superproperties(g, EX_two("p"))
     assert {EX_two("p"), EX_two("q"), EX_two("r")} <= sups
+
 
 def test_get_superproperties_exclude_self():
     g = make_property_graph()
@@ -2275,27 +2707,33 @@ def test_get_superproperties_exclude_self():
     assert EX_two("p") not in sups
     assert {EX_two("q"), EX_two("r")} <= sups
 
+
 def test_get_superproperties_cycle():
     g = make_property_cycle_graph()
     sups = get_superproperties(g, EX_two("p"))
     assert EX_two("q") in sups and EX_two("p") in sups
+
 
 def test_get_superproperties_branching():
     g = make_property_branching_graph()
     sups = get_superproperties(g, EX_two("p1"))
     assert {EX_two("p1"), EX_two("p3"), EX_two("p4")} <= sups
 
+
 def test_get_superproperties_empty():
     g = Graph()
     sups = get_superproperties(g, EX_two("alone"))
     assert sups == {EX_two("alone")}
 
+
 # ---------------------- Subproperties ----------------------
+
 
 def test_get_subproperties_chain():
     g = make_property_graph()
     subs = get_subproperties(g, EX_two("r"))
     assert {EX_two("r"), EX_two("q"), EX_two("p")} <= subs
+
 
 def test_get_subproperties_exclude_self():
     g = make_property_graph()
@@ -2303,22 +2741,27 @@ def test_get_subproperties_exclude_self():
     assert EX_two("r") not in subs
     assert {EX_two("q"), EX_two("p")} <= subs
 
+
 def test_get_subproperties_cycle():
     g = make_property_cycle_graph()
     subs = get_subproperties(g, EX_two("p"))
     assert EX_two("q") in subs and EX_two("p") in subs
+
 
 def test_get_subproperties_branching():
     g = make_property_branching_graph()
     subs = get_subproperties(g, EX_two("p4"))
     assert {EX_two("p1"), EX_two("p2"), EX_two("p3"), EX_two("p4")} <= subs
 
+
 def test_get_subproperties_empty():
     g = Graph()
     subs = get_subproperties(g, EX_two("alone"))
     assert subs == {EX_two("alone")}
 
+
 # ---------------------- Weird and Edge Cases ----------------------
+
 
 def test_super_and_sub_class_of_self_only():
     g = Graph()
@@ -2329,6 +2772,7 @@ def test_super_and_sub_class_of_self_only():
     assert sups == {node}
     assert subs == {node}
 
+
 def test_superproperty_and_subproperty_of_self_only():
     g = Graph()
     prop = EX_two("p")
@@ -2336,6 +2780,7 @@ def test_superproperty_and_subproperty_of_self_only():
     subs = get_subproperties(g, prop)
     assert sups == {prop}
     assert subs == {prop}
+
 
 def test_blanknode_superclass_not_uri():
     g = Graph()
@@ -2347,6 +2792,7 @@ def test_blanknode_superclass_not_uri():
     # Should at least contain itself
     assert a in sups
     # There shouldn't be random URIs unless you add them as bnode's superclass
+
 
 def test_multi_blanknode_superclass():
     g = Graph()
@@ -2360,6 +2806,7 @@ def test_multi_blanknode_superclass():
     # Only EX("Z") should appear as URI
     assert EX_two("Z") not in sups
 
+
 def test_blanknode_superproperty():
     g = Graph()
     p = EX_two("p")
@@ -2370,14 +2817,17 @@ def test_blanknode_superproperty():
     assert p in sups
     assert bn in sups
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Property Characteristic Checkers and Utilities ============================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def test_is_functional_property_direct(ex):
     g = Graph()
     g.add((ex.p, RDF.type, OWL.FunctionalProperty))
     assert is_functional_property(g, ex.p)
+
 
 def test_is_functional_property_inherited(ex):
     g = Graph()
@@ -2385,21 +2835,26 @@ def test_is_functional_property_inherited(ex):
     g.add((ex.child, RDFS.subPropertyOf, ex.parent))
     assert is_functional_property(g, ex.child)
 
+
 def test_is_functional_property_negative(ex):
     g = Graph()
     g.add((ex.p, RDF.type, OWL.ObjectProperty))
     assert not is_functional_property(g, ex.p)
 
-@pytest.mark.parametrize("checker,owltype", [
-    (is_inverse_functional_property, OWL.InverseFunctionalProperty),
-    (is_transitive_property, OWL.TransitiveProperty),
-    (is_symmetric_property, OWL.SymmetricProperty),
-    (is_asymmetric_property, OWL.AsymmetricProperty),
-    (is_reflexive_property, OWL.ReflexiveProperty),
-    (is_irreflexive_property, OWL.IrreflexiveProperty),
-    (is_object_property, OWL.ObjectProperty),
-    (is_datatype_property, OWL.DatatypeProperty),
-])
+
+@pytest.mark.parametrize(
+    "checker,owltype",
+    [
+        (is_inverse_functional_property, OWL.InverseFunctionalProperty),
+        (is_transitive_property, OWL.TransitiveProperty),
+        (is_symmetric_property, OWL.SymmetricProperty),
+        (is_asymmetric_property, OWL.AsymmetricProperty),
+        (is_reflexive_property, OWL.ReflexiveProperty),
+        (is_irreflexive_property, OWL.IrreflexiveProperty),
+        (is_object_property, OWL.ObjectProperty),
+        (is_datatype_property, OWL.DatatypeProperty),
+    ],
+)
 def test_property_type_checkers_positive_and_negative(checker, owltype, ex):
     g = Graph()
     # Direct
@@ -2413,6 +2868,7 @@ def test_property_type_checkers_positive_and_negative(checker, owltype, ex):
     g2.add((ex.direct, RDF.type, OWL.AnnotationProperty))  # Not the type being checked
     assert not checker(g2, ex.direct)
 
+
 def test_property_type_checker_cycle(ex):
     # Cycle in property hierarchy shouldn't hang or stack overflow
     g = Graph()
@@ -2421,6 +2877,7 @@ def test_property_type_checker_cycle(ex):
     g.add((ex.a, RDF.type, OWL.FunctionalProperty))
     assert is_functional_property(g, ex.b)
     assert is_functional_property(g, ex.a)
+
 
 def test_property_checker_direct_and_indirect_all_types(ex):
     types_and_funcs = [
@@ -2445,6 +2902,7 @@ def test_property_checker_direct_and_indirect_all_types(ex):
         # Negative: unrelated property
         assert not checker(g, ex.untyped)
 
+
 def test_property_checker_branching_and_diamond(ex):
     g = Graph()
     # p <- q1, p <- q2, q1 <- r, q2 <- r (diamond)
@@ -2459,6 +2917,7 @@ def test_property_checker_branching_and_diamond(ex):
     for prop in (ex.p, ex.q1, ex.q2, ex.r):
         assert is_functional_property(g, prop)
 
+
 def test_property_checker_cycle_detected(ex):
     g = Graph()
     # Cycle: p -> q -> r -> p
@@ -2470,6 +2929,7 @@ def test_property_checker_cycle_detected(ex):
     assert is_functional_property(g, ex.r)
     assert is_functional_property(g, ex.p)
 
+
 def test_property_checker_multiple_types_on_chain(ex):
     g = Graph()
     g.add((ex.p, RDF.type, OWL.FunctionalProperty))
@@ -2479,6 +2939,7 @@ def test_property_checker_multiple_types_on_chain(ex):
     assert is_transitive_property(g, ex.q)
     # Negative for types not present
     assert not is_irreflexive_property(g, ex.q)
+
 
 def test_object_and_datatype_properties_exclusive(ex):
     g = Graph()
@@ -2493,6 +2954,7 @@ def test_object_and_datatype_properties_exclusive(ex):
     assert is_datatype_property(g, ex.child2)
     assert not is_object_property(g, ex.child2)
 
+
 def test_checker_ignores_annotation_properties(ex):
     g = Graph()
     g.add((ex.annot, RDF.type, OWL.AnnotationProperty))
@@ -2501,11 +2963,13 @@ def test_checker_ignores_annotation_properties(ex):
     assert not is_functional_property(g, ex.annot)
     # ...and all others...
 
+
 def test_checker_handles_missing_property(ex):
     g = Graph()
     assert not is_functional_property(g, ex.missing)
     assert not is_datatype_property(g, ex.missing)
     assert not is_object_property(g, ex.missing)
+
 
 def test_checker_with_long_chain_many_levels(ex):
     g = Graph()
@@ -2518,6 +2982,7 @@ def test_checker_with_long_chain_many_levels(ex):
     # Should reach all the way up the chain
     assert is_functional_property(g, last)
 
+
 def test_checker_type_on_intermediate_superproperty(ex):
     g = Graph()
     g.add((ex.a, RDFS.subPropertyOf, ex.b))
@@ -2528,6 +2993,7 @@ def test_checker_type_on_intermediate_superproperty(ex):
     g.add((ex.b, RDFS.subPropertyOf, ex.c))
     g.add((ex.c, RDF.type, OWL.FunctionalProperty))
     assert is_functional_property(g, ex.a)
+
 
 def test_checker_multiple_inheritance_one_branch_type(ex):
     g = Graph()
@@ -2541,6 +3007,7 @@ def test_checker_multiple_inheritance_one_branch_type(ex):
     g.add((ex.z, RDF.type, OWL.FunctionalProperty))
     assert is_functional_property(g, ex.x)
 
+
 def test_checker_superproperty_chain_with_unrelated_types(ex):
     g = Graph()
     g.add((ex.x, RDFS.subPropertyOf, ex.y))
@@ -2551,9 +3018,11 @@ def test_checker_superproperty_chain_with_unrelated_types(ex):
     assert is_transitive_property(g, ex.x)
     assert not is_functional_property(g, ex.x)
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Type and Range Conversion =================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def test_xsd_to_python_type_known_types():
     assert xsd_to_python_type(str(XSD.string)) is str
@@ -2565,19 +3034,23 @@ def test_xsd_to_python_type_known_types():
     assert xsd_to_python_type(str(XSD.time)) is time
     assert xsd_to_python_type(str(XSD.dateTime)) is datetime
 
+
 def test_xsd_to_python_type_base64_binary_is_function():
     f = xsd_to_python_type(str(XSD.base64Binary))
     # Should be a callable that decodes base64
     assert callable(f)
     import base64
+
     # The string "aGVsbG8=" is base64 for "hello"
     assert f("aGVsbG8=") == base64.b64decode("aGVsbG8=")
+
 
 def test_xsd_to_python_type_partial_types_are_str():
     # These types have no direct Python analogs, should return str
     assert xsd_to_python_type(str(XSD.gYear)) is str
     assert xsd_to_python_type(str(XSD.gMonthDay)) is str
     assert xsd_to_python_type(str(XSD.duration)) is str
+
 
 def test_xsd_to_python_type_name_standard():
     assert xsd_to_python_type_name(str(XSD.string)) == "str"
@@ -2589,12 +3062,15 @@ def test_xsd_to_python_type_name_standard():
     assert xsd_to_python_type_name(str(XSD.date)) == "date"
     assert xsd_to_python_type_name(str(XSD.time)) == "time"
 
+
 def test_xsd_to_python_type_name_rdfs_literal():
     assert xsd_to_python_type_name(str(RDFS.Literal)) == "str"
+
 
 def test_xsd_to_python_type_name_unknown_non_xsd():
     # Not XSD, not mapped: returns "Any"
     assert xsd_to_python_type_name("http://unknown.org/sometype") == "Any"
+
 
 def test_python_type_to_xsd_known():
     assert python_type_to_xsd(str) == str(XSD.string)
@@ -2607,21 +3083,28 @@ def test_python_type_to_xsd_known():
     assert python_type_to_xsd(datetime) == str(XSD.dateTime)
     assert python_type_to_xsd(bytes) == str(XSD.base64Binary)
 
+
 def test_python_type_to_xsd_unknown():
-    class Dummy: pass
+    class Dummy:
+        pass
+
     assert python_type_to_xsd(Dummy) is None
     assert python_type_to_xsd("notatype") is None
 
+
 def test_xsd_to_python_type_none_for_nonexistent():
     assert xsd_to_python_type("http://fake.org/NeverEver") is None
+
 
 def test_xsd_to_python_type_name_returns_type_name_for_custom_str():
     # If the mapping is a string (rare), it should just return that string
     # Simulate such a mapping:
     XSD_TO_PYTHON_TYPE_FAKE = {"http://foo.org/custom": "fancytype"}
+
     # Patch function locally
     def local_xsd_to_python_type(uri):
         return XSD_TO_PYTHON_TYPE_FAKE.get(uri)
+
     def local_xsd_to_python_type_name(xsd_iri):
         python_type = local_xsd_to_python_type(xsd_iri)
         if python_type is None:
@@ -2629,7 +3112,9 @@ def test_xsd_to_python_type_name_returns_type_name_for_custom_str():
         if isinstance(python_type, str):
             return python_type
         return str(python_type.__name__)
+
     assert local_xsd_to_python_type_name("http://foo.org/custom") == "fancytype"
+
 
 def test_xsd_to_python_type_name_for_function_returns_name():
     # For things like base64Binary, the mapping is a function, not a type
@@ -2637,13 +3122,16 @@ def test_xsd_to_python_type_name_for_function_returns_name():
     tname = xsd_to_python_type_name(str(XSD.base64Binary))
     assert "decode" in tname or "function" in tname or tname == "<lambda>"
 
+
 def test_python_type_to_xsd_none_on_bad_type():
     assert python_type_to_xsd(object) is None
     assert python_type_to_xsd(list) is None
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Instance Extraction Utilities =============================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def test_get_types_single_type():
     g = Graph()
@@ -2651,6 +3139,7 @@ def test_get_types_single_type():
     g.add((node, RDF.type, EX.Type1))
     types = get_types(g, node)
     assert types == [EX.Type1]
+
 
 def test_get_types_multiple_types():
     g = Graph()
@@ -2660,10 +3149,12 @@ def test_get_types_multiple_types():
     types = set(get_types(g, node))
     assert types == {EX.Type1, EX.Type2}
 
+
 def test_get_types_no_types():
     g = Graph()
     node = EX.s
     assert get_types(g, node) == []
+
 
 def test_get_property_values_mixed():
     g = Graph()
@@ -2676,6 +3167,7 @@ def test_get_property_values_mixed():
     assert any(isinstance(v, URIRef) for v in vals)
     assert any(isinstance(v, BNode) for v in vals)
 
+
 def test_get_property_values_object_only():
     g = Graph()
     node = EX.x
@@ -2686,6 +3178,7 @@ def test_get_property_values_object_only():
     assert EX.y in vals
     assert any(isinstance(v, BNode) for v in vals)
     assert not any(isinstance(v, Literal) for v in vals)
+
 
 def test_get_property_values_literal_only():
     g = Graph()
@@ -2698,10 +3191,12 @@ def test_get_property_values_literal_only():
     assert 3 in [v.value for v in vals]
     assert not any(isinstance(v, URIRef) for v in vals)
 
+
 def test_get_property_values_empty():
     g = Graph()
     node = EX.z
     assert get_property_values(g, node, EX.any) == []
+
 
 def test_get_property_values_both_flags():
     g = Graph()
@@ -2710,6 +3205,7 @@ def test_get_property_values_both_flags():
     g.add((node, EX.p, EX.q))
     vals = get_property_values(g, node, EX.p, object_only=True, literal_only=True)
     assert vals == []
+
 
 def test_get_all_instance_properties_typical(context):
     g = Graph()
@@ -2736,6 +3232,7 @@ def test_get_all_instance_properties_typical(context):
     assert "unknown" in data["properties"]
     assert data["properties"]["unknown"] == [Literal("zzz")]
 
+
 def test_get_all_instance_properties_owl_metadata_predicate_excluded(context):
     g = Graph()
     node = EX.ind2
@@ -2750,7 +3247,10 @@ def test_get_all_instance_properties_owl_metadata_predicate_excluded(context):
     for key in data["properties"]:
         assert key != "sameAs" and key != "onProperty" and key != "deprecated"
 
-def test_get_all_instance_properties_annotation_and_property_name_collision(context):
+
+def test_get_all_instance_properties_annotation_and_property_name_collision(
+    context,
+):
     g = Graph()
     node = EX.q
     g.add((node, RDFS.label, Literal("ann")))
@@ -2760,6 +3260,7 @@ def test_get_all_instance_properties_annotation_and_property_name_collision(cont
     assert "labels" in data["annotations"]
     # Should NOT be present in properties (standard annotation always wins)
     assert data["properties"] == {"foo": [Literal("foo")]}
+
 
 def test_get_all_instance_properties_bnode_predicate(context):
     g = Graph()
@@ -2771,6 +3272,7 @@ def test_get_all_instance_properties_bnode_predicate(context):
     assert key in data["properties"]
     assert data["properties"][key] == [Literal("bval")]
 
+
 def test_find_instances_of_class_direct():
     g = Graph()
     g.add((EX.a, RDF.type, EX.MyClass))
@@ -2780,6 +3282,7 @@ def test_find_instances_of_class_direct():
     assert EX.a in res
     assert EX.b in res
     assert all(isinstance(x, URIRef) for x in res)
+
 
 def test_find_instances_of_class_with_subclasses():
     g = Graph()
@@ -2796,15 +3299,18 @@ def test_find_instances_of_class_with_subclasses():
     res2 = find_instances_of_class(g, EX.MyClass, include_subclasses=False)
     assert set(res2) == {EX.a, EX.b}
 
+
 def test_find_instances_of_class_none():
     g = Graph()
     res = find_instances_of_class(g, EX.MyClass)
     assert res == []
 
+
 def test_find_instances_of_class_no_blank_nodes():
     g = Graph()
     g.add((BNode(), RDF.type, EX.Cls))
     assert find_instances_of_class(g, EX.Cls) == []
+
 
 def test_get_all_instance_properties_empty(context):
     g = Graph()
@@ -2815,33 +3321,50 @@ def test_get_all_instance_properties_empty(context):
     assert out["annotations"] == {}
     assert out["properties"] == {}
 
+
 def test_get_property_values_no_match():
     g = Graph()
     node = EX.x
     assert get_property_values(g, node, EX.p) == []
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Ontology Extraction =======================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
 
+
 def test_generate_namespace_regular_case(known_ontologies):
     ns = generate_namespace("http://foo.org/ontology#Person", known_ontologies)
     assert ns == "ontology"
+
 
 def test_generate_namespace_path_keyword_collision(known_ontologies):
     # Should avoid Python keywords
     ns = generate_namespace("http://foo.org/class#Something", known_ontologies)
     assert ns == "ont_class" or ns.endswith("_class")  # implementation dependent
 
+
 def test_generate_namespace_domain_fallback(known_ontologies):
     ns = generate_namespace("http://invalid.com/#", known_ontologies)
     assert "invalid_com" in ns or ns == "ontology"
 
+
 def test_generate_namespace_duplicate(known_ontologies):
     # Add one with "ontology" first
-    info = OntologyInfo(namespace="ontology", python_name="ontology", namespace_iri="http://foo.org/ontology",
-        owl_version_info=None, title=None, description=None, date=None,
-        labels=[], comments=[], creators=[], imports=[], identifiers=[])
+    info = OntologyInfo(
+        namespace="ontology",
+        python_name="ontology",
+        namespace_iri="http://foo.org/ontology",
+        owl_version_info=None,
+        title=None,
+        description=None,
+        date=None,
+        labels=[],
+        comments=[],
+        creators=[],
+        imports=[],
+        identifiers=[],
+    )
     known_ontologies["http://foo.org/ontology"] = info
     ns = generate_namespace("http://foo.org/ontology2", known_ontologies)
     assert ns != "ontology"
@@ -2849,14 +3372,17 @@ def test_generate_namespace_duplicate(known_ontologies):
     ns2 = generate_namespace("http://foo.org/ontology", known_ontologies)
     assert ns2 != "ontology"
 
+
 def test_generate_namespace_path_numeric(known_ontologies):
     ns = generate_namespace("http://foo.org/12345", known_ontologies)
     assert ns == "ontology" or ns.startswith("foo_org")
+
 
 def test_generate_namespace_builtins(known_ontologies):
     # Should not use "list" as is
     ns = generate_namespace("http://foo.org/list", known_ontologies)
     assert ns == "ont_list" or ns.endswith("_list")
+
 
 def test_ensure_ontology_registered_new(ontology_graph, known_ontologies):
     ctx = DummyCtx()
@@ -2869,18 +3395,34 @@ def test_ensure_ontology_registered_new(ontology_graph, known_ontologies):
     assert "Foo Ontology" in info.title or info.title == "Foo Ontology"
     assert "Alice" in info.creators and "Bob" in info.creators
     assert "ID1234" in info.identifiers
-    assert any("Description" in c for c in info.comments + info.labels + [info.description or ""])
+    assert any(
+        "Description" in c
+        for c in info.comments + info.labels + [info.description or ""]
+    )
+
 
 def test_ensure_ontology_registered_existing(ontology_graph, known_ontologies):
     ctx = DummyCtx()
     base_iri = EX_BASE
-    info = OntologyInfo(namespace="existing", python_name="existing", namespace_iri=base_iri,
-        owl_version_info=None, title=None, description=None, date=None,
-        labels=[], comments=[], creators=[], imports=[], identifiers=[])
+    info = OntologyInfo(
+        namespace="existing",
+        python_name="existing",
+        namespace_iri=base_iri,
+        owl_version_info=None,
+        title=None,
+        description=None,
+        date=None,
+        labels=[],
+        comments=[],
+        creators=[],
+        imports=[],
+        identifiers=[],
+    )
     known_ontologies[base_iri] = info
     ensure_ontology_registered(base_iri, known_ontologies, ontology_graph, ctx)
     # Should not overwrite
     assert known_ontologies[base_iri].namespace == "existing"
+
 
 def test_collect_explicit_ontologies_single(ontology_graph):
     ctx = DummyCtx()
@@ -2893,20 +3435,32 @@ def test_collect_explicit_ontologies_single(ontology_graph):
     assert "Bob" in info.creators
     assert "ID1234" in info.identifiers
 
+
 def test_collect_explicit_ontologies_none(minimal_graph):
     ctx = DummyCtx()
     result = collect_explicit_ontologies(minimal_graph, ctx)
     assert result == {}
+
 
 def test_collect_explicit_ontologies_duplicate_namespaces():
     ctx = DummyCtx()
     g = Graph()
     ont1 = URIRef("http://foo.org/ontology")
     ont2 = URIRef("http://foo.org/ontology2")
-    g.add((ont1, URIRef("http://www.w3.org/1999/02/22-rdf-syntax-ns#type"),
-           URIRef("http://www.w3.org/2002/07/owl#Ontology")))
-    g.add((ont2, URIRef("http://www.w3.org/1999/02/22-rdf-syntax-ns#type"),
-           URIRef("http://www.w3.org/2002/07/owl#Ontology")))
+    g.add(
+        (
+            ont1,
+            URIRef("http://www.w3.org/1999/02/22-rdf-syntax-ns#type"),
+            URIRef("http://www.w3.org/2002/07/owl#Ontology"),
+        )
+    )
+    g.add(
+        (
+            ont2,
+            URIRef("http://www.w3.org/1999/02/22-rdf-syntax-ns#type"),
+            URIRef("http://www.w3.org/2002/07/owl#Ontology"),
+        )
+    )
     g.add((ont1, URIRef("http://purl.org/dc/terms/title"), Literal("Ont1")))
     g.add((ont2, URIRef("http://purl.org/dc/terms/title"), Literal("Ont2")))
     result = collect_explicit_ontologies(g, ctx)
@@ -2914,25 +3468,52 @@ def test_collect_explicit_ontologies_duplicate_namespaces():
     namespaces = [ont.namespace for ont in result.values()]
     assert len(set(namespaces)) == len(namespaces)
 
+
 def test_infer_ontology_iri_exact(ontology_graph):
     ctx = DummyCtx()
-    known = {EX_BASE: OntologyInfo(namespace="foo", python_name="foo", namespace_iri=EX_BASE,
-                                   owl_version_info=None, title=None, description=None,
-                                   date=None, labels=[], comments=[], creators=[], imports=[], identifiers=[])}
+    known = {
+        EX_BASE: OntologyInfo(
+            namespace="foo",
+            python_name="foo",
+            namespace_iri=EX_BASE,
+            owl_version_info=None,
+            title=None,
+            description=None,
+            date=None,
+            labels=[],
+            comments=[],
+            creators=[],
+            imports=[],
+            identifiers=[],
+        )
+    }
     iri = infer_ontology_iri(EX_BASE, known, ontology_graph, ctx)
     assert iri == EX_BASE
+
 
 def test_infer_ontology_iri_prefix_match(ontology_graph):
     ctx = DummyCtx()
     ont_iri = "http://foo.org/ontology"
     known = {
-        ont_iri: OntologyInfo(namespace="foo", namespace_iri=ont_iri, python_name="foo",
-                              owl_version_info=None, title=None, description=None,
-                              date=None, labels=[], comments=[], creators=[], imports=[], identifiers=[])
+        ont_iri: OntologyInfo(
+            namespace="foo",
+            namespace_iri=ont_iri,
+            python_name="foo",
+            owl_version_info=None,
+            title=None,
+            description=None,
+            date=None,
+            labels=[],
+            comments=[],
+            creators=[],
+            imports=[],
+            identifiers=[],
+        )
     }
     node_iri = "http://foo.org/ontology#Something"
     iri = infer_ontology_iri(node_iri, known, ontology_graph, ctx)
     assert iri == ont_iri
+
 
 def test_infer_ontology_iri_stub_creation(minimal_graph):
     ctx = DummyCtx()
@@ -2944,6 +3525,7 @@ def test_infer_ontology_iri_stub_creation(minimal_graph):
     info = known["http://foo.org/bar"]
     assert isinstance(info, OntologyInfo)
 
+
 def test_infer_ontology_iri_no_stub(minimal_graph):
     ctx = DummyCtx()
     known = {}
@@ -2953,28 +3535,44 @@ def test_infer_ontology_iri_no_stub(minimal_graph):
     assert "http://foo.org/bar" not in known
     assert result == "http://foo.org/bar"
 
+
 def test_generate_namespace_all_punct(known_ontologies):
     ns = generate_namespace("http://foo.org/!!!", known_ontologies)
     assert ns == "ontology" or ns.startswith("foo_org")
+
 
 def test_generate_namespace_keyword_and_builtin(known_ontologies):
     ns = generate_namespace("http://foo.org/class", known_ontologies)
     assert not keyword.iskeyword(ns)
     assert ns not in dir(builtins)
 
+
 def test_generate_namespace_hash_collision(known_ontologies):
     # Simulate a collision by manually adding entries
-    info = OntologyInfo(namespace="ontology", python_name="ontology", namespace_iri="http://foo.org/ontology",
-                        owl_version_info=None, title=None, description=None, date=None,
-                        labels=[], comments=[], creators=[], imports=[], identifiers=[])
+    info = OntologyInfo(
+        namespace="ontology",
+        python_name="ontology",
+        namespace_iri="http://foo.org/ontology",
+        owl_version_info=None,
+        title=None,
+        description=None,
+        date=None,
+        labels=[],
+        comments=[],
+        creators=[],
+        imports=[],
+        identifiers=[],
+    )
     known_ontologies["http://foo.org/ontology"] = info
     # Should fall back to something else, not "ontology"
     ns = generate_namespace("http://foo.org/ontology", known_ontologies)
     assert ns != "ontology"
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Class Extraction ==========================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def test_extract_classes_basic_labels_and_comments(context_and_ont):
     ctx, known_ontologies = context_and_ont
@@ -2991,7 +3589,10 @@ def test_extract_classes_basic_labels_and_comments(context_and_ont):
     assert cinfo.name == "MyClass"
     assert cinfo.iri == str(C)
 
-def test_extract_classes_is_defined_by_triggers_ontology_registration(context_and_ont):
+
+def test_extract_classes_is_defined_by_triggers_ontology_registration(
+    context_and_ont,
+):
     ctx, known_ontologies = context_and_ont
     g = Graph()
     C = EX["DefinedClass"]
@@ -3004,6 +3605,7 @@ def test_extract_classes_is_defined_by_triggers_ontology_registration(context_an
     assert str(ONT) in known_ontologies
     assert out["DefinedClass"].is_defined_by == str(ONT)
 
+
 def test_extract_classes_infer_ontology_iri_when_missing(context_and_ont):
     ctx, known_ontologies = context_and_ont
     g = Graph()
@@ -3014,6 +3616,7 @@ def test_extract_classes_infer_ontology_iri_when_missing(context_and_ont):
     # Should infer ontology IRI using get_base_namespace_iri
     base_ns = str(EXV)[:-1]  # Remove trailing '#' or '/'
     assert out["AnotherClass"].is_defined_by.startswith(base_ns)
+
 
 def test_extract_classes_superclasses_and_no_self_loops(context_and_ont):
     ctx, known_ontologies = context_and_ont
@@ -3028,6 +3631,7 @@ def test_extract_classes_superclasses_and_no_self_loops(context_and_ont):
     out = extract_classes(g, known_ontologies, ctx)
     assert out["A"].superclasses == ["B"]
     assert "A" not in out["A"].superclasses
+
 
 def test_extract_classes_blanknode_restriction_property(context_and_ont):
     ctx, known_ontologies = context_and_ont
@@ -3044,6 +3648,7 @@ def test_extract_classes_blanknode_restriction_property(context_and_ont):
     out = extract_classes(g, known_ontologies, ctx)
     assert "p" in out["C"].properties
 
+
 def test_extract_classes_blanknode_namedclass(context_and_ont, monkeypatch):
     ctx, known_ontologies = context_and_ont
     g = Graph()
@@ -3055,9 +3660,13 @@ def test_extract_classes_blanknode_namedclass(context_and_ont, monkeypatch):
     g.add((D, RDF.type, OWL.Class))
     g.add((D, RDFS.subClassOf, bnode))
     # Patch parse_class_expression to return a named class
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_class_expression", lambda *a, **kw: {"type": "NamedClass", "iri": str(E)})
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_class_expression",
+        lambda *a, **kw: {"type": "NamedClass", "iri": str(E)},
+    )
     out = extract_classes(g, known_ontologies, ctx)
     assert "E" in out["D"].superclasses
+
 
 def test_extract_classes_blanknode_restriction_realfields(monkeypatch, context_and_ont):
     ctx, known_ontologies = context_and_ont
@@ -3068,13 +3677,26 @@ def test_extract_classes_blanknode_restriction_realfields(monkeypatch, context_a
     g.add((F, RDF.type, OWL.Class))
     g.add((F, RDFS.subClassOf, bnode))
     # Patch parse_class_expression and restriction_dict_to_kwargs for a restriction
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_class_expression", lambda *a, **kw: {"type": "Restriction", "on_property": "foo", "bnode_id": None, "some_values_from": "bar"})
-    monkeypatch.setattr("akg.parser.parsing_helpers.restriction_dict_to_kwargs", lambda d: d)
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_class_expression",
+        lambda *a, **kw: {
+            "type": "Restriction",
+            "on_property": "foo",
+            "bnode_id": None,
+            "some_values_from": "bar",
+        },
+    )
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.restriction_dict_to_kwargs", lambda d: d
+    )
     out = extract_classes(g, known_ontologies, ctx)
     rnodes = out["F"].restrictions
     assert rnodes and rnodes[0].on_property == "foo"
 
-def test_extract_classes_intersection_and_multiple_restrictions(monkeypatch, context_and_ont):
+
+def test_extract_classes_intersection_and_multiple_restrictions(
+    monkeypatch, context_and_ont
+):
     ctx, known_ontologies = context_and_ont
     g = Graph()
     G = EX["G"]
@@ -3083,14 +3705,33 @@ def test_extract_classes_intersection_and_multiple_restrictions(monkeypatch, con
     g.add((G, RDF.type, OWL.Class))
     g.add((G, RDFS.subClassOf, bnode))
     # Patch intersection result with classes and restrictions
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_class_expression", lambda *a, **kw: {"type": "Intersection", "classes": [EX["A"]], "restrictions": [{"type": "Restriction", "on_property": "r", "bnode_id": None, "some_values_from": "baz"}]})
-    monkeypatch.setattr("akg.parser.parsing_helpers.restriction_dict_to_kwargs", lambda d: d)
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_class_expression",
+        lambda *a, **kw: {
+            "type": "Intersection",
+            "classes": [EX["A"]],
+            "restrictions": [
+                {
+                    "type": "Restriction",
+                    "on_property": "r",
+                    "bnode_id": None,
+                    "some_values_from": "baz",
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.restriction_dict_to_kwargs", lambda d: d
+    )
     add_class(ctx, EX["A"], "A")
     out = extract_classes(g, known_ontologies, ctx)
     assert "A" in out["G"].superclasses
     assert any(r.on_property == "r" for r in out["G"].restrictions)
 
-def test_extract_classes_enumeration_and_equivalentclass_enum(monkeypatch, context_and_ont):
+
+def test_extract_classes_enumeration_and_equivalentclass_enum(
+    monkeypatch, context_and_ont
+):
     ctx, known_ontologies = context_and_ont
     g = Graph()
     Enum = EX["EnumClass"]
@@ -3111,12 +3752,18 @@ def test_extract_classes_enumeration_and_equivalentclass_enum(monkeypatch, conte
     # Also as equivalentClass
     bnode = BNode()
     g.add((Enum, OWL.equivalentClass, bnode))
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_class_expression", lambda *a, **kw: {"type": "Enumeration", "members": ["m1", "m2"]})
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_class_expression",
+        lambda *a, **kw: {"type": "Enumeration", "members": ["m1", "m2"]},
+    )
     out = extract_classes(g, known_ontologies, ctx)
     assert "m1" in out["EnumClass"].enumeration_members
     assert "m2" in out["EnumClass"].enumeration_members
 
-def test_extract_classes_equivalentclass_restriction_and_intersection(monkeypatch, context_and_ont):
+
+def test_extract_classes_equivalentclass_restriction_and_intersection(
+    monkeypatch, context_and_ont
+):
     ctx, known_ontologies = context_and_ont
     g = Graph()
     Q = EX["Q"]
@@ -3125,16 +3772,41 @@ def test_extract_classes_equivalentclass_restriction_and_intersection(monkeypatc
     # Restriction
     bnode1 = BNode()
     g.add((Q, OWL.equivalentClass, bnode1))
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_class_expression", lambda *a, **kw: {"type": "Restriction", "on_property": "alpha", "bnode_id": None, "min_cardinality": 1})
-    monkeypatch.setattr("akg.parser.parsing_helpers.restriction_dict_to_kwargs", lambda d: d)
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_class_expression",
+        lambda *a, **kw: {
+            "type": "Restriction",
+            "on_property": "alpha",
+            "bnode_id": None,
+            "min_cardinality": 1,
+        },
+    )
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.restriction_dict_to_kwargs", lambda d: d
+    )
     out = extract_classes(g, known_ontologies, ctx)
     assert any(r.on_property == "alpha" for r in out["Q"].restrictions)
     # Intersection
     bnode2 = BNode()
     g.add((Q, OWL.equivalentClass, bnode2))
-    monkeypatch.setattr("akg.parser.parsing_helpers.parse_class_expression", lambda *a, **kw: {"type": "Intersection", "classes": [], "restrictions": [{"type": "Restriction", "on_property": "beta", "bnode_id": None, "min_cardinality": 2}]})
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.parse_class_expression",
+        lambda *a, **kw: {
+            "type": "Intersection",
+            "classes": [],
+            "restrictions": [
+                {
+                    "type": "Restriction",
+                    "on_property": "beta",
+                    "bnode_id": None,
+                    "min_cardinality": 2,
+                }
+            ],
+        },
+    )
     out = extract_classes(g, known_ontologies, ctx)
     assert any(r.on_property == "beta" for r in out["Q"].restrictions)
+
 
 def test_extract_classes_metadata_attached(context_and_ont, monkeypatch):
     ctx, known_ontologies = context_and_ont
@@ -3143,9 +3815,13 @@ def test_extract_classes_metadata_attached(context_and_ont, monkeypatch):
     add_class(ctx, C, "Meta")
     g.add((C, RDF.type, OWL.Class))
     # Patch extract_owl_metadata to add custom owl_metadata
-    monkeypatch.setattr("akg.parser.parsing_helpers.extract_owl_metadata", lambda *a, **kw: {"meta": "val"})
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.extract_owl_metadata",
+        lambda *a, **kw: {"meta": "val"},
+    )
     out = extract_classes(g, known_ontologies, ctx)
     assert out["Meta"].owl_metadata == {"meta": "val"}
+
 
 def test_extract_classes_handles_multiple_languages(monkeypatch, context_and_ont):
     ctx, known_ontologies = context_and_ont
@@ -3156,10 +3832,14 @@ def test_extract_classes_handles_multiple_languages(monkeypatch, context_and_ont
     g.add((C, RDFS.label, Literal("English label", lang="en")))
     g.add((C, RDFS.label, Literal("French label", lang="fr")))
     # Patch prioritize_literals_by_language to just group by language
-    monkeypatch.setattr("akg.parser.parsing_helpers.prioritize_literals_by_language", lambda l: [[v] for v in l])
+    monkeypatch.setattr(
+        "akg.parser.parsing_helpers.prioritize_literals_by_language",
+        lambda l: [[v] for v in l],
+    )
     out = extract_classes(g, known_ontologies, ctx)
     assert "English label" in out["LangClass"].labels
     assert "French label" in out["LangClass"].labels
+
 
 def test_extract_classes_no_duplicate_superclass(context_and_ont):
     ctx, known_ontologies = context_and_ont
@@ -3175,13 +3855,16 @@ def test_extract_classes_no_duplicate_superclass(context_and_ont):
     out = extract_classes(g, known_ontologies, ctx)
     assert out["X"].superclasses.count("Y") == 1
 
+
 # ---- Negative/robustness checks ----
+
 
 def test_extract_classes_empty_graph(context_and_ont):
     ctx, known_ontologies = context_and_ont
     g = Graph()
     out = extract_classes(g, known_ontologies, ctx)
     assert out == {}
+
 
 def test_extract_classes_handles_weird_class_names(context_and_ont):
     ctx, known_ontologies = context_and_ont
@@ -3191,6 +3874,7 @@ def test_extract_classes_handles_weird_class_names(context_and_ont):
     g.add((weird_iri, RDF.type, OWL.Class))
     out = extract_classes(g, known_ontologies, ctx)
     assert "ClassSpecial" in out
+
 
 def test_extract_classes_handles_blank_node_class(context_and_ont):
     ctx, known_ontologies = context_and_ont
@@ -3233,18 +3917,22 @@ def test_external_superclass_handling():
         assert len(w) == 1
         assert "ExternalClass" in str(w[0].message)
         assert "not defined" in str(w[0].message)
-        assert ("in the file or endpoint being parsed. This superclass will be ignored. "
-        "Consider including the external ontology or defining the class locally."
-        "In this current version, owl:imports statements are parsed and documented in ontology class docstrings but not fetched or dereferenced.") in str(w[0].message)
+        assert (
+            "in the file or endpoint being parsed. This superclass will be ignored. "
+            "Consider including the external ontology or defining the class locally."
+            "In this current version, owl:imports statements are parsed and documented in ontology class docstrings but not fetched or dereferenced."
+        ) in str(w[0].message)
 
         # Check that MyClass has no superclasses
         my_class = metamodel.classes.get("MyClass")
         assert my_class is not None
         assert len(my_class.superclasses) == 0
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Property Extraction =======================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def test_explicit_object_property(minimal_ctx, known_ontologies):
     g = Graph()
@@ -3255,6 +3943,7 @@ def test_explicit_object_property(minimal_ctx, known_ontologies):
     assert out["has_friend"].is_object_property
     assert not out["has_friend"].is_datatype_property
 
+
 def test_explicit_datatype_property(minimal_ctx, known_ontologies):
     g = Graph()
     prop = EX.age
@@ -3263,6 +3952,7 @@ def test_explicit_datatype_property(minimal_ctx, known_ontologies):
     out = extract_properties(g, known_ontologies, minimal_ctx)
     assert not out["age"].is_object_property
     assert out["age"].is_datatype_property
+
 
 def test_infer_from_range_xsd(minimal_ctx, known_ontologies):
     g = Graph()
@@ -3273,6 +3963,7 @@ def test_infer_from_range_xsd(minimal_ctx, known_ontologies):
     assert not out["score"].is_object_property
     assert out["score"].is_datatype_property
 
+
 def test_infer_from_range_class(minimal_ctx, known_ontologies):
     g = Graph()
     prop = EX.parent
@@ -3281,6 +3972,7 @@ def test_infer_from_range_class(minimal_ctx, known_ontologies):
     out = extract_properties(g, known_ontologies, minimal_ctx)
     assert out["parent"].is_object_property
     assert not out["parent"].is_datatype_property
+
 
 def test_infer_from_usage_literals(minimal_ctx, known_ontologies):
     g = Graph()
@@ -3292,6 +3984,7 @@ def test_infer_from_usage_literals(minimal_ctx, known_ontologies):
     assert not out["weight"].is_object_property
     assert out["weight"].is_datatype_property
 
+
 def test_infer_from_usage_uris(minimal_ctx, known_ontologies):
     g = Graph()
     prop = EX.manager
@@ -3300,6 +3993,7 @@ def test_infer_from_usage_uris(minimal_ctx, known_ontologies):
     out = extract_properties(g, known_ontologies, minimal_ctx)
     assert out["manager"].is_object_property
     assert not out["manager"].is_datatype_property
+
 
 def test_domain_extraction_single(minimal_ctx, known_ontologies):
     g = Graph()
@@ -3310,6 +4004,7 @@ def test_domain_extraction_single(minimal_ctx, known_ontologies):
     g.add((prop, RDFS.domain, domain))
     out = extract_properties(g, known_ontologies, minimal_ctx)
     assert "Person" in out["has_pet"].domains
+
 
 def test_domain_extraction_union(minimal_ctx, known_ontologies):
     g = Graph()
@@ -3337,13 +4032,17 @@ def test_domain_extraction_union(minimal_ctx, known_ontologies):
     assert "Dog" in out["can_own"].domains
     assert "Cat" in out["can_own"].domains
 
+
 def test_range_xsd_and_class(minimal_ctx, known_ontologies):
     g = Graph()
     prop = EX.value
     add_property_to_ctx(minimal_ctx, prop, "value")
     g.add((prop, RDFS.range, XSD.integer))
     out = extract_properties(g, known_ontologies, minimal_ctx)
-    assert any(t.name == "int" or t.iri == str(XSD.integer) for t in out["value"].ranges)
+    assert any(
+        t.name == "int" or t.iri == str(XSD.integer) for t in out["value"].ranges
+    )
+
 
 def test_subproperty_chain(minimal_ctx, known_ontologies):
     g = Graph()
@@ -3355,6 +4054,7 @@ def test_subproperty_chain(minimal_ctx, known_ontologies):
     out = extract_properties(g, known_ontologies, minimal_ctx)
     assert "p1" in out["p2"].sub_property_of
 
+
 def test_inverse_property(minimal_ctx, known_ontologies):
     g = Graph()
     prop = EX.teaches
@@ -3365,15 +4065,19 @@ def test_inverse_property(minimal_ctx, known_ontologies):
     out = extract_properties(g, known_ontologies, minimal_ctx)
     assert out["teaches"].inverse_of == "is_taught_by"
 
-@pytest.mark.parametrize("charac,func", [
-    (OWL.FunctionalProperty, "is_functional"),
-    (OWL.InverseFunctionalProperty, "is_inverse_functional"),
-    (OWL.TransitiveProperty, "is_transitive"),
-    (OWL.SymmetricProperty, "is_symmetric"),
-    (OWL.AsymmetricProperty, "is_asymmetric"),
-    (OWL.ReflexiveProperty, "is_reflexive"),
-    (OWL.IrreflexiveProperty, "is_irreflexive"),
-])
+
+@pytest.mark.parametrize(
+    "charac,func",
+    [
+        (OWL.FunctionalProperty, "is_functional"),
+        (OWL.InverseFunctionalProperty, "is_inverse_functional"),
+        (OWL.TransitiveProperty, "is_transitive"),
+        (OWL.SymmetricProperty, "is_symmetric"),
+        (OWL.AsymmetricProperty, "is_asymmetric"),
+        (OWL.ReflexiveProperty, "is_reflexive"),
+        (OWL.IrreflexiveProperty, "is_irreflexive"),
+    ],
+)
 def test_all_property_characteristics(minimal_ctx, known_ontologies, charac, func):
     g = Graph()
     prop = EX.f
@@ -3381,6 +4085,7 @@ def test_all_property_characteristics(minimal_ctx, known_ontologies, charac, fun
     g.add((prop, RDF.type, charac))
     out = extract_properties(g, known_ontologies, minimal_ctx)
     assert getattr(out["f"], func)
+
 
 def test_annotations_and_comments(minimal_ctx, known_ontologies):
     g = Graph()
@@ -3392,6 +4097,7 @@ def test_annotations_and_comments(minimal_ctx, known_ontologies):
     assert "Prop Label" in out["p"].labels
     assert "A comment." in out["p"].comments
 
+
 def test_metadata_extraction(minimal_ctx, known_ontologies):
     g = Graph()
     prop = EX.p
@@ -3401,6 +4107,7 @@ def test_metadata_extraction(minimal_ctx, known_ontologies):
     out = extract_properties(g, known_ontologies, minimal_ctx)
     # You'd want to add more specifics depending on your custom OWL metadata logic.
     # e.g., assert hasattr(out["p"], "owl_metadata")
+
 
 def test_range_union_with_xsd_types(minimal_ctx, known_ontologies):
     g = Graph()
@@ -3419,7 +4126,10 @@ def test_range_union_with_xsd_types(minimal_ctx, known_ontologies):
     out = extract_properties(g, known_ontologies, minimal_ctx)
     # Should include both xsd:int and xsd:float as ranges (as TypeInfo)
     all_names = [t.name for t in out["data"].ranges]  # Changed from t.type to t.name
-    assert "int" in all_names and "float" in all_names  # Changed from "xsd:int" to "int"
+    assert (
+        "int" in all_names and "float" in all_names
+    )  # Changed from "xsd:int" to "int"
+
 
 def test_multiple_domains_and_ranges(minimal_ctx, known_ontologies):
     g = Graph()
@@ -3438,6 +4148,7 @@ def test_multiple_domains_and_ranges(minimal_ctx, known_ontologies):
     assert "str" in types or any(t.iri == str(XSD.string) for t in out["flex"].ranges)
     assert "date" in types or any(t.iri == str(XSD.date) for t in out["flex"].ranges)
 
+
 def test_property_with_blank_node_range_and_domain(minimal_ctx, known_ontologies):
     g = Graph()
     prop = EX.complex
@@ -3451,6 +4162,7 @@ def test_property_with_blank_node_range_and_domain(minimal_ctx, known_ontologies
     out = extract_properties(g, known_ontologies, minimal_ctx)
     assert "complex" in out
 
+
 def test_property_with_no_explicit_type_infers_object(minimal_ctx, known_ontologies):
     g = Graph()
     prop = EX.untyped
@@ -3459,7 +4171,9 @@ def test_property_with_no_explicit_type_infers_object(minimal_ctx, known_ontolog
     # Default is_object_property True (by fallback)
     assert out["untyped"].is_object_property
 
+
 # --- associate_properties_with_classes ---
+
 
 def test_associate_properties_adds_domains(minimal_ctx, known_ontologies):
     # Dummy ClassInfo-like object with properties
@@ -3480,6 +4194,7 @@ def test_associate_properties_adds_domains(minimal_ctx, known_ontologies):
     # Run function
     associate_properties_with_classes(classmap, propmap)
     assert "name" in classmap["Person"].properties
+
 
 def test_associate_properties_respects_restrictions():
     # Dummy Restriction with on_property
@@ -3505,14 +4220,17 @@ def test_associate_properties_respects_restrictions():
     associate_properties_with_classes(classmap, propmap)
     assert "foo" in classmap["C"].properties
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Instance Extraction =======================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def test_empty_graph(minimal_ctx, known_classes, known_ontologies):
     g = Graph()
     out = extract_instances(g, known_classes, known_ontologies, minimal_ctx)
     assert out == {}
+
 
 def test_basic_instance_extraction(minimal_ctx, known_classes, known_ontologies):
     g = Graph()
@@ -3524,6 +4242,7 @@ def test_basic_instance_extraction(minimal_ctx, known_classes, known_ontologies)
     out = extract_instances(g, known_classes, known_ontologies, minimal_ctx)
     assert "alice" in out
     assert out["alice"].types == ["Person"]
+
 
 def test_instance_multiple_types(minimal_ctx, known_classes, known_ontologies):
     g = Graph()
@@ -3538,7 +4257,10 @@ def test_instance_multiple_types(minimal_ctx, known_classes, known_ontologies):
     out = extract_instances(g, known_classes, known_ontologies, minimal_ctx)
     assert set(out["fido"].types) == {"Dog", "Pet"}
 
-def test_instance_filters_namedindividual_and_thing(minimal_ctx, known_classes, known_ontologies):
+
+def test_instance_filters_namedindividual_and_thing(
+    minimal_ctx, known_classes, known_ontologies
+):
     g = Graph()
     c = EX.Entity
     inst = EX.x
@@ -3551,6 +4273,7 @@ def test_instance_filters_namedindividual_and_thing(minimal_ctx, known_classes, 
     out = extract_instances(g, known_classes, known_ontologies, minimal_ctx)
     assert out["x"].types == ["Entity"]
 
+
 def test_labels_and_comments_extraction(minimal_ctx, known_classes, known_ontologies):
     g = Graph()
     inst = EX.y
@@ -3560,6 +4283,7 @@ def test_labels_and_comments_extraction(minimal_ctx, known_classes, known_ontolo
     out = extract_instances(g, known_classes, known_ontologies, minimal_ctx)
     assert "Y Instance" in out["y"].labels
     assert "A test individual." in out["y"].comments
+
 
 def test_instance_data_property(minimal_ctx, known_classes, known_ontologies):
     g = Graph()
@@ -3573,6 +4297,7 @@ def test_instance_data_property(minimal_ctx, known_classes, known_ontologies):
     g.add((inst, prop, Literal(30)))
     out = extract_instances(g, known_classes, known_ontologies, minimal_ctx)
     assert out["bob"].property_values["age"] == [30]
+
 
 def test_instance_object_property_uri(minimal_ctx, known_classes, known_ontologies):
     g = Graph()
@@ -3590,7 +4315,10 @@ def test_instance_object_property_uri(minimal_ctx, known_classes, known_ontologi
     out = extract_instances(g, known_classes, known_ontologies, minimal_ctx)
     assert out["anna"].property_values["knows"] == ["beth"]
 
-def test_instance_property_points_to_bnode(minimal_ctx, known_classes, known_ontologies):
+
+def test_instance_property_points_to_bnode(
+    minimal_ctx, known_classes, known_ontologies
+):
     g = Graph()
     inst = EX.i
     prop = EX.complex
@@ -3602,7 +4330,10 @@ def test_instance_property_points_to_bnode(minimal_ctx, known_classes, known_ont
     # Should just string-ify bnode
     assert out["i"].property_values["complex"] == [str(bnode)]
 
-def test_instance_with_annotation_and_property_collision(minimal_ctx, known_classes, known_ontologies):
+
+def test_instance_with_annotation_and_property_collision(
+    minimal_ctx, known_classes, known_ontologies
+):
     g = Graph()
     inst = EX.a
     prop = EX.label
@@ -3615,7 +4346,10 @@ def test_instance_with_annotation_and_property_collision(minimal_ctx, known_clas
     assert "label annotation" in out["a"].labels
     assert "label property" in out["a"].property_values["label"]
 
-def test_instance_property_with_multiple_values(minimal_ctx, known_classes, known_ontologies):
+
+def test_instance_property_with_multiple_values(
+    minimal_ctx, known_classes, known_ontologies
+):
     g = Graph()
     inst = EX.i
     prop = EX.score
@@ -3627,12 +4361,14 @@ def test_instance_property_with_multiple_values(minimal_ctx, known_classes, know
     out = extract_instances(g, known_classes, known_ontologies, minimal_ctx)
     assert set(out["i"].property_values["score"]) == {1, 2, 3}
 
+
 def test_instance_with_no_types(minimal_ctx, known_classes, known_ontologies):
     g = Graph()
     inst = EX.loose
     add_instance_to_ctx(minimal_ctx, inst, "loose")
     out = extract_instances(g, known_classes, known_ontologies, minimal_ctx)
     assert out["loose"].types == []
+
 
 def test_instance_owl_metadata(minimal_ctx, known_classes, known_ontologies):
     g = Graph()
@@ -3645,9 +4381,11 @@ def test_instance_owl_metadata(minimal_ctx, known_classes, known_ontologies):
     out = extract_instances(g, known_classes, known_ontologies, minimal_ctx)
     assert "owl:sameAs" in out["z"].owl_metadata or "sameAs" in out["z"].owl_metadata
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Main Assembly =============================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def test_extract_owl_metadata_ontology_version(basic_graph, minimal_ctx_two):
     ont = URIRef("http://example.org/ont#")
@@ -3656,21 +4394,33 @@ def test_extract_owl_metadata_ontology_version(basic_graph, minimal_ctx_two):
     meta = extract_owl_metadata(basic_graph, ont, minimal_ctx_two, node_type="ontology")
     assert meta["owl:versionIri"] == "http://example.org/ont#v2"
 
+
 def test_extract_owl_metadata_prior_versions(basic_graph, minimal_ctx_two):
     ont = URIRef("http://example.org/ont#")
     basic_graph.add((ont, OWL.priorVersion, URIRef("http://example.org/ont#v1")))
     basic_graph.add((ont, OWL.priorVersion, URIRef("http://example.org/ont#v1.5")))
     meta = extract_owl_metadata(basic_graph, ont, minimal_ctx_two, node_type="ontology")
     assert "owl:priorVersion" in meta
-    assert set(meta["owl:priorVersion"]) == {"http://example.org/ont#v1", "http://example.org/ont#v1.5"}
+    assert set(meta["owl:priorVersion"]) == {
+        "http://example.org/ont#v1",
+        "http://example.org/ont#v1.5",
+    }
+
 
 def test_extract_owl_metadata_backward_and_incompatible(basic_graph, minimal_ctx_two):
     ont = URIRef("http://example.org/ont#")
-    basic_graph.add((ont, OWL.backwardCompatibleWith, URIRef("http://example.org/ont#v1.5")))
+    basic_graph.add(
+        (
+            ont,
+            OWL.backwardCompatibleWith,
+            URIRef("http://example.org/ont#v1.5"),
+        )
+    )
     basic_graph.add((ont, OWL.incompatibleWith, URIRef("http://example.org/ont#v0.5")))
     meta = extract_owl_metadata(basic_graph, ont, minimal_ctx_two, node_type="ontology")
     assert meta["owl:backwardCompatibleWith"] == ["http://example.org/ont#v1.5"]
     assert meta["owl:incompatibleWith"] == ["http://example.org/ont#v0.5"]
+
 
 def test_extract_owl_metadata_class_disjoint_equivalent(basic_graph, minimal_ctx_two):
     c1 = EX.C1
@@ -3684,7 +4434,10 @@ def test_extract_owl_metadata_class_disjoint_equivalent(basic_graph, minimal_ctx
     assert "C2" in meta["owl:disjointWith"]
     assert "C3" in meta["owl:equivalentClass"]
 
-def test_extract_owl_metadata_class_complement_union_intersection(basic_graph, minimal_ctx_two):
+
+def test_extract_owl_metadata_class_complement_union_intersection(
+    basic_graph, minimal_ctx_two
+):
     A = EX.A
     B = EX.B
     C = EX.C
@@ -3704,8 +4457,9 @@ def test_extract_owl_metadata_class_complement_union_intersection(basic_graph, m
     assert meta["owl:complementOf"]["type"] == "owl:unionOf"
     assert set(meta["owl:complementOf"]["members"]) == {
         iri_to_python_name(A),
-        iri_to_python_name(B)
+        iri_to_python_name(B),
     }
+
 
 def test_extract_owl_metadata_class_disjoint_unionof(basic_graph, minimal_ctx_two):
     A = EX.A
@@ -3721,8 +4475,10 @@ def test_extract_owl_metadata_class_disjoint_unionof(basic_graph, minimal_ctx_tw
     basic_graph.add((D, OWL.disjointUnionOf, disjoint_union))
     meta = extract_owl_metadata(basic_graph, D, minimal_ctx_two, node_type="class")
     assert set(meta["owl:disjointUnionOf"]) == {
-        iri_to_python_name(A), iri_to_python_name(B)
+        iri_to_python_name(A),
+        iri_to_python_name(B),
     }
+
 
 def test_extract_owl_metadata_class_has_key(basic_graph, minimal_ctx_two):
     C = EX.C
@@ -3740,7 +4496,10 @@ def test_extract_owl_metadata_class_has_key(basic_graph, minimal_ctx_two):
     meta = extract_owl_metadata(basic_graph, C, minimal_ctx_two, node_type="class")
     assert ["p1", "p2"] in meta["owl:hasKey"]
 
-def test_extract_owl_metadata_property_chain_equivalent_disjoint(basic_graph, minimal_ctx_two):
+
+def test_extract_owl_metadata_property_chain_equivalent_disjoint(
+    basic_graph, minimal_ctx_two
+):
     p = EX.p
     q = EX.q
     r = EX.r
@@ -3760,6 +4519,7 @@ def test_extract_owl_metadata_property_chain_equivalent_disjoint(basic_graph, mi
     assert "q" in meta["owl:equivalentProperty"]
     assert "r" in meta["owl:propertyDisjointWith"]
 
+
 def test_extract_owl_metadata_property_alldisjoint(basic_graph, minimal_ctx_two):
     p = EX.p
     q = EX.q
@@ -3777,6 +4537,7 @@ def test_extract_owl_metadata_property_alldisjoint(basic_graph, minimal_ctx_two)
     assert "owl:AllDisjointProperties" in meta
     assert "q" in meta["owl:AllDisjointProperties"]
 
+
 def test_extract_owl_metadata_individual_same_different(basic_graph, minimal_ctx_two):
     i1 = EX.i1
     i2 = EX.i2
@@ -3785,9 +4546,12 @@ def test_extract_owl_metadata_individual_same_different(basic_graph, minimal_ctx
     minimal_ctx_two.iri2name_inst[str(i3)] = "i3"
     basic_graph.add((i1, OWL.sameAs, i2))
     basic_graph.add((i1, OWL.differentFrom, i3))
-    meta = extract_owl_metadata(basic_graph, i1, minimal_ctx_two, node_type="individual")
+    meta = extract_owl_metadata(
+        basic_graph, i1, minimal_ctx_two, node_type="individual"
+    )
     assert "i2" in meta["owl:sameAs"]
     assert "i3" in meta["owl:differentFrom"]
+
 
 def test_extract_owl_metadata_individual_alldifferent(basic_graph, minimal_ctx_two):
     i1 = EX.i1
@@ -3804,7 +4568,9 @@ def test_extract_owl_metadata_individual_alldifferent(basic_graph, minimal_ctx_t
     basic_graph.add((members, RDF.rest, tail))
     basic_graph.add((tail, RDF.first, i2))
     basic_graph.add((tail, RDF.rest, RDF.nil))
-    meta = extract_owl_metadata(basic_graph, i1, minimal_ctx_two, node_type="individual")
+    meta = extract_owl_metadata(
+        basic_graph, i1, minimal_ctx_two, node_type="individual"
+    )
     assert "owl:AllDifferent" in meta
     assert "i2" in meta["owl:AllDifferent"]
 
@@ -3839,7 +4605,13 @@ def test_create_all_mappings_and_extract_complete_ontology_roundtrip():
     assert "livesIn" in metamodel.properties
     assert "Alice" in metamodel.instances
     # Check ontology metadata
-    assert metamodel.ontologies["http://example.org/test"].owl_metadata.get("owl:versionIri") == "v1"
+    assert (
+        metamodel.ontologies["http://example.org/test"].owl_metadata.get(
+            "owl:versionIri"
+        )
+        == "v1"
+    )
+
 
 # More edge cases:
 def test_extract_owl_metadata_deprecated(basic_graph, minimal_ctx_two):
@@ -3848,22 +4620,27 @@ def test_extract_owl_metadata_deprecated(basic_graph, minimal_ctx_two):
     meta = extract_owl_metadata(basic_graph, x, minimal_ctx_two, node_type="class")
     assert meta["owl:deprecated"] is True
 
+
 def test_extract_owl_metadata_handles_empty(basic_graph, minimal_ctx_two):
     # Should return an empty dict when no metadata present
     x = EX.z
     meta = extract_owl_metadata(basic_graph, x, minimal_ctx_two, node_type="class")
     assert meta == {}
 
+
 # ============================================================================================================================================================================================================================================================
 # ============================== Helper Functions: Extra Edge Cases  =========================================================================================================================================================================================
 # ============================================================================================================================================================================================================================================================
+
 
 def test_infer_ontology_with_no_create_stub(minimal_graph):
     ctx = DummyCtx()
     known = {}
     iri = "http://example.org/bar#X"
     result = infer_ontology_iri(iri, known, minimal_graph, ctx, create_stub=False)
-    assert result.endswith("/bar") or result.endswith("#bar"), "Should infer base namespace"
+    assert result.endswith("/bar") or result.endswith(
+        "#bar"
+    ), "Should infer base namespace"
     assert "http://example.org/bar" not in known
 
 

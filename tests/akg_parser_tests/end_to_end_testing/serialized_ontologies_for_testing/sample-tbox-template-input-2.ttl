@@ -44,4 +44,3 @@ dc:date a owl:AnnotationProperty .
     rdfs:range <http://purl.org/ontology/bibo/Journal> .
 
 foaf:Agent a owl:Class .
-

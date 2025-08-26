@@ -1,8 +1,17 @@
 import pytest
+from conftest import (
+    JSONLD_MIN,
+    N3_MIN,
+    NTRIPLES_MIN,
+    RDFXML_MIN,
+    TRIG_MIN,
+    TURTLE_MIN,
+    temp_rdf_file,
+)
 from rdflib import Graph
 
 from akg.parser.load_ontology import load_ontology_graph
-from conftest import TURTLE_MIN, NTRIPLES_MIN, RDFXML_MIN, JSONLD_MIN, TRIG_MIN, N3_MIN, temp_rdf_file
+
 
 # Parametrize file types/extensions/contents/expected format
 @pytest.mark.parametrize(
@@ -15,7 +24,7 @@ from conftest import TURTLE_MIN, NTRIPLES_MIN, RDFXML_MIN, JSONLD_MIN, TRIG_MIN,
         (".jsonld", JSONLD_MIN, "json-ld"),
         (".trig", TRIG_MIN, "trig"),
         (".n3", N3_MIN, "n3"),
-    ]
+    ],
 )
 def test_load_success_auto(ext, content, expected_format):
     """Test that ontology files can be loaded successfully with auto-detection."""
@@ -78,6 +87,7 @@ def test_multiple_triples_loaded():
     with temp_rdf_file(data, ".ttl") as path:
         g = load_ontology_graph(path)
         assert len(g) == 2
+
 
 def test_load_ontology_graph_unsupported(tmp_path):
     f = tmp_path / "data.foo"
