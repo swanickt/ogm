@@ -1,11 +1,10 @@
 """
-Agentic Workflow for LLM-Guided Ontology Generation & Patching
-==============================================================
-This script wires up an interactive, human-in-the-loop pipeline that lets an LLM
-generate a fresh ontology schema or propose an additive patch, review it across
-iterations, and then either:
-  • dump a brand-new OGM script (fresh generation), or
-  • apply a LibCST patch to an existing OGM script (patch mode).
+LLM-Guided Ontology Generation & Patching Orchestrator
+======================================================
+This script provides an interactive, human-in-the-loop pipeline that lets an LLM either:
+1) **Generate** a brand-new ontology schema and dump it to an OGM-based Python module, or
+2) **Patch** an existing OGM script by proposing changes, validating them, and safely applying
+   LibCST edits (including version bumping and docstring updates).
 
 Key Concepts & Purpose:
 -----------------------
@@ -16,18 +15,25 @@ Key Concepts & Purpose:
 
 Main Components:
 ----------------
-- **OntologyGenerationState**: Conversation state (inputs, outputs, review files).
-- **Agents**: `ontology_generation_agent` (OntologySchema) and `ontology_patch_agent` (OntologyPatchSchema + inspection tools).
-- **Tools** (for patch agent): `get_class_details and `get_property_details` to inspect the currently loaded metamodel during patch design.
+- **OntologyGenerationState**: User-agent conversation state (inputs, outputs, review files, etc.).
+- **Agents**: `ontology_generation_agent` (outputs OntologySchema) and `ontology_patch_agent` (outputs OntologyPatchSchema and has inspection + validation tools).
+- **Tools** (for patch agent):
+    - `get_class_details` and `get_property_details` to inspect the currently loaded metamodel during patch design.
+    - `validate_patch` to validate proposed patch against baseline metamodel.
 - **Graph Nodes**:
-  • ChooseGenerationOrPatch -> Collect{Generation|Patch}Requirements → ValidateUserRequirements
-  • GenerateInitialOntology{Schema|Patch} → ReviewOntology{Schema|Patch} → {ManualRevision|AgentRevision}
+  • ChooseGenerationOrPatch -> Collect{Generation|Patch}Requirements -> ValidateUserRequirements ->
+  • GenerateInitialOntology{Schema|Patch} -> ReviewOntology{Schema|Patch} -> {ManualRevision|AgentRevision} ->
   • FinalizeAccepted{Ontology|Patch}
 
 Intended Use:
 -------------
-- Run directly (`python ontology_agent.py`) and follow the prompts.
-- Use “generate” for a brand-new ontology; use “patch” to extend an existing OGM script safely in place.
+- Run directly in terminal (`python ontology_agent.py`) and follow the prompts.
+- Use “generate” mode for a brand-new ontology; use “patch” mode to extend an existing OGM script safely in place.
+
+Environment Variables:
+----------------------
+- `OPENAI_API_KEY` (required)
+- `LOGFIRE_WRITE_TOKEN` (optional) – enable logging through Pydantic Logfire
 """
 
 from __future__ import annotations
@@ -35,40 +41,60 @@ from __future__ import annotations
 import asyncio
 import json
 import keyword
+import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
-import shutil
-import os
+from typing import List, Literal, Optional
 from uuid import uuid4
 
 import libcst as cst
-
+import logfire
+from dotenv import load_dotenv
 from pydantic_ai import Agent, ModelRetry, RunContext
-from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, \
-    ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    ToolCallPart
+)
 from pydantic_ai.models.openai import OpenAIResponsesModel
-from pydantic_ai.settings import ModelSettings
 from pydantic_graph import BaseNode, End, Graph, GraphRunContext
-from rich.prompt import Prompt
 from rich.console import Console
+from rich.prompt import Prompt
 
-from akg.automated_concept_generation.modify_ogm_script import OGMPatchApplier, finalize_version_info, get_owl_version_info, set_owl_version_info, upsert_class_docstring_bump
-from akg.automated_concept_generation.ontology_agent_utils import \
-    _path_rel_to_akg4pyscf, build_generation_messages, build_patch_messages, \
-    build_refinement_user_turn, clean_history_remove_input_files, \
-    default_agent_dir, find_ogm_ontology, list_ogm_ontologies, \
-    merge_unique_paths, output_generation_review, output_patch_review
+from akg.automated_concept_generation.modify_ogm_script import (
+    OGMPatchApplier,
+    finalize_version_info,
+    get_owl_version_info,
+    set_owl_version_info,
+    upsert_class_docstring_bump
+)
+from akg.automated_concept_generation.ontology_agent_utils import (
+    _path_rel_to_akg4pyscf,
+    build_generation_messages,
+    build_patch_messages,
+    default_agent_dir,
+    find_ogm_ontology,
+    list_ogm_ontologies,
+    merge_unique_paths,
+    output_generation_review,
+    output_patch_review
+)
 from akg.automated_concept_generation.ontology_schema import OntologyPatchSchema, OntologySchema
-from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import \
-    apply_ontology_patch_with_validation, ontology_schema_to_metamodel
-from akg.automated_concept_generation.system_prompts import ontology_generation_system_prompt, ontology_patch_system_prompt, ontology_generation_refinement_prompt, ontology_patch_refinement_prompt
+from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import (
+    apply_ontology_patch_with_validation,
+    ontology_schema_to_metamodel
+)
+from akg.automated_concept_generation.system_prompts import (
+    ontology_generation_system_prompt,
+    ontology_patch_system_prompt,
+    ontology_generation_refinement_prompt,
+    ontology_patch_refinement_prompt
+)
 from akg.parser.dump_metamodel_to_ogm_classes import dump_to_py
 from akg.parser.metamodel_post_processor import post_process_metamodel
 from akg.parser.metamodels import Metamodel
 
-from dotenv import load_dotenv
-import logfire
 
 # ==========================================================
 # ==================== Environment =========================
