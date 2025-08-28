@@ -22,22 +22,43 @@ from __future__ import annotations
 import copy
 from typing import Dict, List, Optional, Tuple
 
-from akg.automated_concept_generation.ontology_schema import  ClassDefinition, DatatypePropertyDefinition, ObjectPropertyDefinition, OntologyPatchSchema, OntologySchema
-from akg.parser.metamodels import DatatypeFacet, DatatypeRestriction, Metamodel, OntologyInfo, ClassInfo, PropertyInfo, TypeInfo, RestrictionNode
+from akg.automated_ontology_generation.ontology_schema import (
+    ClassDefinition,
+    DatatypePropertyDefinition,
+    ObjectPropertyDefinition,
+    OntologyPatchSchema,
+    OntologySchema,
+)
+from akg.parser.metamodels import (
+    DatatypeFacet,
+    DatatypeRestriction,
+    Metamodel,
+    OntologyInfo,
+    ClassInfo,
+    PropertyInfo,
+    TypeInfo,
+    RestrictionNode,
+)
 
 # ==========================================================
 # ==================== Custom Exception ====================
 # ==========================================================
 
+
 class ConversionError(Exception):
     """Raised when schema -> metamodel conversion or patching fails."""
+
     pass
+
 
 # =====================================================================
 # ==================== Conversion Helper Functions ====================
 # =====================================================================
 
-def _convert_object_property(prop: ObjectPropertyDefinition, ontology_namespace_iri: str) -> PropertyInfo:
+
+def _convert_object_property(
+    prop: ObjectPropertyDefinition, ontology_namespace_iri: str
+) -> PropertyInfo:
     """
     Convert an `ObjectPropertyDefinition` to a `PropertyInfo` instance for the metamodel.
     """
@@ -61,10 +82,13 @@ def _convert_object_property(prop: ObjectPropertyDefinition, ontology_namespace_
         labels=labels,
         comments=comments,
         is_defined_by=ontology_namespace_iri,
-        is_transitive=prop.is_transitive
+        is_transitive=prop.is_transitive,
     )
 
-def _convert_datatype_property(prop: DatatypePropertyDefinition, ontology_namespace_iri: str) -> PropertyInfo:
+
+def _convert_datatype_property(
+    prop: DatatypePropertyDefinition, ontology_namespace_iri: str
+) -> PropertyInfo:
     """
     Convert a `DatatypePropertyDefinition` to a `PropertyInfo` instance for the metamodel.
     """
@@ -75,23 +99,36 @@ def _convert_datatype_property(prop: DatatypePropertyDefinition, ontology_namesp
     facets = []
     if prop.string_facets is not None:
         facet_mappings = [
-            ('pattern', 'xsd:string'),
-            ('length', 'xsd:nonNegativeInteger'),
-            ('minLength', 'xsd:nonNegativeInteger'),
-            ('maxLength', 'xsd:nonNegativeInteger')
+            ("pattern", "xsd:string"),
+            ("length", "xsd:nonNegativeInteger"),
+            ("minLength", "xsd:nonNegativeInteger"),
+            ("maxLength", "xsd:nonNegativeInteger"),
         ]
         for facet_name, facet_datatype in facet_mappings:
             value = getattr(prop.string_facets, facet_name, None)
             if value is not None:
-                facets.append(DatatypeFacet(facet=facet_name, value=value, value_datatype=facet_datatype))
+                facets.append(
+                    DatatypeFacet(
+                        facet=facet_name, value=value, value_datatype=facet_datatype
+                    )
+                )
 
     # Numeric facets
     if prop.numeric_facets is not None:
         xsd_type = "xsd:integer" if prop.datatype_range == "int" else "xsd:float"
-        for facet_name in ['minInclusive', 'maxInclusive', 'minExclusive', 'maxExclusive']:
+        for facet_name in [
+            "minInclusive",
+            "maxInclusive",
+            "minExclusive",
+            "maxExclusive",
+        ]:
             value = getattr(prop.numeric_facets, facet_name, None)
             if value is not None:
-                facets.append(DatatypeFacet(facet=facet_name, value=value, value_datatype=xsd_type))
+                facets.append(
+                    DatatypeFacet(
+                        facet=facet_name, value=value, value_datatype=xsd_type
+                    )
+                )
 
     # Only single-type datatypes can have facets/restriction
     if facets and isinstance(prop.datatype_range, str):
@@ -101,7 +138,13 @@ def _convert_datatype_property(prop: DatatypePropertyDefinition, ontology_namesp
         for type_name in prop.datatype_range:
             range_type_infos.append(TypeInfo(name=type_name, is_datatype=True))
     else:
-        range_type_infos.append(TypeInfo(name=prop.datatype_range, is_datatype=True, datatype_restriction=restriction))
+        range_type_infos.append(
+            TypeInfo(
+                name=prop.datatype_range,
+                is_datatype=True,
+                datatype_restriction=restriction,
+            )
+        )
 
     labels = [prop.label] if prop.label else []
     comments = [prop.comment] if prop.comment else []
@@ -115,10 +158,13 @@ def _convert_datatype_property(prop: DatatypePropertyDefinition, ontology_namesp
         ranges=range_type_infos,
         labels=labels,
         comments=comments,
-        is_defined_by=ontology_namespace_iri
+        is_defined_by=ontology_namespace_iri,
     )
 
-def _process_class_property_usage_restrictions(cls_name: str, schema: OntologySchema, properties: Dict[str, PropertyInfo]) -> List[RestrictionNode]:
+
+def _process_class_property_usage_restrictions(
+    cls_name: str, schema: OntologySchema, properties: Dict[str, PropertyInfo]
+) -> List[RestrictionNode]:
     """
     Convert class-level property usage entries into `RestrictionNode`s.
     """
@@ -139,16 +185,26 @@ def _process_class_property_usage_restrictions(cls_name: str, schema: OntologySc
         # Handle range override (allValuesFrom)
         if usage.range_override is not None:
             # Create a restriction for the range override
-            range_list = usage.range_override if isinstance(usage.range_override, list) else [usage.range_override]
+            range_list = (
+                usage.range_override
+                if isinstance(usage.range_override, list)
+                else [usage.range_override]
+            )
             restrictions.append(
                 RestrictionNode(
                     on_property=prop_name,
-                    all_values_from=range_list if len(range_list) > 1 else range_list[0]
+                    all_values_from=range_list
+                    if len(range_list) > 1
+                    else range_list[0],
                 )
             )
 
         # If there's any cardinality facets, add restriction
-        has_cardinality = usage.min_cardinality is not None or usage.max_cardinality is not None or usage.exact_cardinality is not None
+        has_cardinality = (
+            usage.min_cardinality is not None
+            or usage.max_cardinality is not None
+            or usage.exact_cardinality is not None
+        )
         if has_cardinality:
             restrictions.append(
                 RestrictionNode(
@@ -168,21 +224,33 @@ def _process_class_property_usage_restrictions(cls_name: str, schema: OntologySc
 
     return restrictions
 
-def _ensure_known_props(cls_name: str, obj_props: list[str], dt_props: list[str], properties: dict[str, PropertyInfo]) -> None:
+
+def _ensure_known_props(
+    cls_name: str,
+    obj_props: list[str],
+    dt_props: list[str],
+    properties: dict[str, PropertyInfo],
+) -> None:
     """
     Ensure all properties referenced by a class exist in the global property map.
     """
     missing_obj = [p for p in obj_props if p not in properties]
-    missing_dt  = [p for p in dt_props  if p not in properties]
+    missing_dt = [p for p in dt_props if p not in properties]
     if missing_obj or missing_dt:
         problems = []
         if missing_obj:
             problems.append(f"unknown object properties: {missing_obj}")
         if missing_dt:
             problems.append(f"unknown datatype properties: {missing_dt}")
-        raise ConversionError(f"[OntologySchema -> Metamodel] Class '{cls_name}' references " + "; ".join(problems))
+        raise ConversionError(
+            f"[OntologySchema -> Metamodel] Class '{cls_name}' references "
+            + "; ".join(problems)
+        )
 
-def _sort_patch_classes_by_inheritance(classes: List[ClassDefinition], existing_metamodel: Metamodel) -> List[ClassDefinition]:
+
+def _sort_patch_classes_by_inheritance(
+    classes: List[ClassDefinition], existing_metamodel: Metamodel
+) -> List[ClassDefinition]:
     """
     Sort new classes so that parent classes come before child classes.
     Handles both inheritance within the patch and from existing classes.
@@ -207,16 +275,22 @@ def _sort_patch_classes_by_inheritance(classes: List[ClassDefinition], existing_
             parents_in_patch = [p for p in cls.superclasses if p in new_class_names]
             if all(p in [c.name for c in sorted_list] for p in parents_in_patch):
                 # Also verify external parents exist
-                external_parents = [p for p in cls.superclasses if p not in new_class_names]
+                external_parents = [
+                    p for p in cls.superclasses if p not in new_class_names
+                ]
 
                 for parent in external_parents:
                     if parent not in existing_metamodel.classes:
-                        raise ConversionError(f"Class '{class_name}' inherits from unknown class '{parent}'")
+                        raise ConversionError(
+                            f"Class '{class_name}' inherits from unknown class '{parent}'"
+                        )
                 ready.append(class_name)
 
         if not ready:
             # Circular dependency among remaining classes
-            raise ConversionError(f"Circular inheritance detected among classes: {list(remaining)}")
+            raise ConversionError(
+                f"Circular inheritance detected among classes: {list(remaining)}"
+            )
 
         # Add ready classes to sorted list
         for class_name in ready:
@@ -225,9 +299,11 @@ def _sort_patch_classes_by_inheritance(classes: List[ClassDefinition], existing_
 
     return sorted_list
 
+
 # ==========================================================
 # ==================== Main Conversion =====================
 # ==========================================================
+
 
 def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
     """
@@ -240,9 +316,9 @@ def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
         python_name=schema.name,
         namespace=schema.name,
         namespace_iri=f"https://akg/{schema.name}",
-        base_url='https://akg/',
+        base_url="https://akg/",
         owl_version_info="0.0.1",
-        comments=comments
+        comments=comments,
     )
 
     ontologies = {ontology.namespace_iri: ontology}
@@ -261,8 +337,12 @@ def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
     # Class Metadata
     classes = {}
     for cls in schema.classes:
-        _ensure_known_props(cls.name, cls.object_properties, cls.datatype_properties, properties)
-        restrictions = _process_class_property_usage_restrictions(cls.name, schema, properties)
+        _ensure_known_props(
+            cls.name, cls.object_properties, cls.datatype_properties, properties
+        )
+        restrictions = _process_class_property_usage_restrictions(
+            cls.name, schema, properties
+        )
 
         labels = [cls.label] if cls.label else []
         comments = [cls.comment] if cls.comment else []
@@ -276,18 +356,17 @@ def ontology_schema_to_metamodel(schema: OntologySchema) -> Metamodel:
             comments=comments,
             is_defined_by=ontology.namespace_iri,
             properties=cls.object_properties + cls.datatype_properties,
-            restrictions=restrictions
+            restrictions=restrictions,
         )
         classes[cls.name] = class_info
 
     # final metamodel
-    return Metamodel(
-        ontologies=ontologies,
-        classes=classes,
-        properties=properties
-    )
+    return Metamodel(ontologies=ontologies, classes=classes, properties=properties)
 
-def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, ontology_namespace_iri: str) -> Metamodel:
+
+def apply_ontology_patch(
+    base_metamodel: Metamodel, patch: OntologyPatchSchema, ontology_namespace_iri: str
+) -> Metamodel:
     """
     Apply an `OntologyPatchSchema` to an existing `Metamodel`.
     """
@@ -300,7 +379,9 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
 
     # Get primary ontology for namespace
     if ontology_namespace_iri not in ontologies:
-        raise ConversionError(f"Base metamodel does not contain the relevant ontology: {ontology_namespace_iri}")
+        raise ConversionError(
+            f"Base metamodel does not contain the relevant ontology: {ontology_namespace_iri}"
+        )
 
     new_class_names = set()
 
@@ -324,7 +405,9 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
     sorted_classes = _sort_patch_classes_by_inheritance(patch.add_classes, metamodel)
 
     for cls in sorted_classes:
-        _ensure_known_props(cls.name, cls.object_properties, cls.datatype_properties, properties)
+        _ensure_known_props(
+            cls.name, cls.object_properties, cls.datatype_properties, properties
+        )
 
         if cls.name in classes:
             raise ConversionError(f"Class '{cls.name}' already exists in metamodel")
@@ -332,16 +415,22 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
         # Validate superclasses exist
         for parent in cls.superclasses:
             if parent not in classes and parent not in new_class_names:
-                raise ConversionError(f"Class '{cls.name}' inherits from unknown class '{parent}'")
+                raise ConversionError(
+                    f"Class '{cls.name}' inherits from unknown class '{parent}'"
+                )
 
         # Validate properties exist
         for prop_name in cls.object_properties:
             if prop_name not in properties:
-                raise ConversionError(f"Class '{cls.name}' uses unknown object property '{prop_name}'")
+                raise ConversionError(
+                    f"Class '{cls.name}' uses unknown object property '{prop_name}'"
+                )
 
         for prop_name in cls.datatype_properties:
             if prop_name not in properties:
-                raise ConversionError(f"Class '{cls.name}' uses unknown datatype property '{prop_name}'")
+                raise ConversionError(
+                    f"Class '{cls.name}' uses unknown datatype property '{prop_name}'"
+                )
 
         restrictions = []
         used_property_names = set(cls.object_properties + cls.datatype_properties)
@@ -351,7 +440,9 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
 
             # Validate property is declared
             if prop_name not in used_property_names:
-                raise ConversionError(f"Class '{cls.name}' has restriction for '{prop_name}' but doesn't declare using it")
+                raise ConversionError(
+                    f"Class '{cls.name}' has restriction for '{prop_name}' but doesn't declare using it"
+                )
 
             # Add class as domain for property
             if prop_name in properties:
@@ -360,10 +451,25 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
 
             # Create restriction nodes
             if usage.range_override is not None:
-                range_list = usage.range_override if isinstance(usage.range_override, list) else [usage.range_override]
-                restrictions.append(RestrictionNode(on_property=prop_name, all_values_from=range_list if len(range_list) > 1 else range_list[0]))
+                range_list = (
+                    usage.range_override
+                    if isinstance(usage.range_override, list)
+                    else [usage.range_override]
+                )
+                restrictions.append(
+                    RestrictionNode(
+                        on_property=prop_name,
+                        all_values_from=range_list
+                        if len(range_list) > 1
+                        else range_list[0],
+                    )
+                )
 
-            has_cardinality = usage.min_cardinality is not None or usage.max_cardinality is not None or usage.exact_cardinality is not None
+            has_cardinality = (
+                usage.min_cardinality is not None
+                or usage.max_cardinality is not None
+                or usage.exact_cardinality is not None
+            )
             if has_cardinality:
                 restrictions.append(
                     RestrictionNode(
@@ -395,7 +501,7 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
             comments=comments,
             is_defined_by=ontology_namespace_iri,
             properties=cls.object_properties + cls.datatype_properties,
-            restrictions=restrictions
+            restrictions=restrictions,
         )
         classes[cls.name] = class_info
         new_class_names.add(cls.name)
@@ -403,7 +509,9 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
     # 4. Extend existing classes
     for ext in patch.extend_classes:
         if ext.class_name not in classes:
-            raise ConversionError(f"Cannot extend non-existent class '{ext.class_name}'")
+            raise ConversionError(
+                f"Cannot extend non-existent class '{ext.class_name}'"
+            )
 
         cls = classes[ext.class_name]
 
@@ -416,11 +524,15 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
         # Validate and add properties
         for prop_name in ext.add_object_properties:
             if prop_name not in properties:
-                raise ConversionError(f"Cannot add unknown object property '{prop_name}' to class '{ext.class_name}'")
+                raise ConversionError(
+                    f"Cannot add unknown object property '{prop_name}' to class '{ext.class_name}'"
+                )
 
             prop = properties[prop_name]
             if not prop.is_object_property:
-                raise ConversionError(f"Property '{prop_name}' is not an object property")
+                raise ConversionError(
+                    f"Property '{prop_name}' is not an object property"
+                )
 
             # Add to class if not already present
             if prop_name in cls.properties:
@@ -435,11 +547,15 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
 
         for prop_name in ext.add_datatype_properties:
             if prop_name not in properties:
-                raise ConversionError(f"Cannot add unknown datatype property '{prop_name}' to class '{ext.class_name}'")
+                raise ConversionError(
+                    f"Cannot add unknown datatype property '{prop_name}' to class '{ext.class_name}'"
+                )
 
             prop = properties[prop_name]
             if not prop.is_datatype_property:
-                raise ConversionError(f"Property '{prop_name}' is not a datatype property")
+                raise ConversionError(
+                    f"Property '{prop_name}' is not a datatype property"
+                )
 
             # Add to class if not already present
             if prop_name in cls.properties:
@@ -456,25 +572,37 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
         for usage in ext.property_usage_restrictions:
             # Validate property is being added
             if usage.property_name not in properties:
-                raise ConversionError(f"Restriction for unknown property '{usage.property_name}' on class '{ext.class_name}'")
+                raise ConversionError(
+                    f"Restriction for unknown property '{usage.property_name}' on class '{ext.class_name}'"
+                )
 
-            if usage.property_name not in (ext.add_object_properties + ext.add_datatype_properties):
+            if usage.property_name not in (
+                ext.add_object_properties + ext.add_datatype_properties
+            ):
                 raise ConversionError(
                     f"Restriction for '{usage.property_name}' on '{ext.class_name}' is not allowed "
                     f"(only properties added in this extend block may be restricted)."
                 )
 
             if usage.range_override is not None:
-                range_list = usage.range_override if isinstance(usage.range_override, list) else [usage.range_override]
+                range_list = (
+                    usage.range_override
+                    if isinstance(usage.range_override, list)
+                    else [usage.range_override]
+                )
 
                 cls.restrictions.append(
                     RestrictionNode(
                         on_property=usage.property_name,
-                        all_values_from=range_list if len(range_list) > 1 else range_list[0]
+                        all_values_from=range_list
+                        if len(range_list) > 1
+                        else range_list[0],
                     )
                 )
 
-            if any([usage.min_cardinality, usage.max_cardinality, usage.exact_cardinality]):
+            if any(
+                [usage.min_cardinality, usage.max_cardinality, usage.exact_cardinality]
+            ):
                 cls.restrictions.append(
                     RestrictionNode(
                         on_property=usage.property_name,
@@ -484,13 +612,16 @@ def apply_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, 
                     )
                 )
 
-    return Metamodel(ontologies=ontologies, classes=classes, properties=properties, instances=metamodel.instances)
+    return Metamodel(
+        ontologies=ontologies,
+        classes=classes,
+        properties=properties,
+        instances=metamodel.instances,
+    )
 
 
 def apply_ontology_patch_with_validation(
-        base_metamodel: Metamodel,
-        patch: OntologyPatchSchema,
-        ontology_namespace_iri: str
+    base_metamodel: Metamodel, patch: OntologyPatchSchema, ontology_namespace_iri: str
 ) -> tuple[Optional[Metamodel], List[str], List[str]]:
     """
     Apply patch and collect all errors/warnings instead of raising.
@@ -510,7 +641,8 @@ def apply_ontology_patch_with_validation(
     # Check primary ontology
     if ontology_namespace_iri not in ontologies:
         errors.append(
-            f"Base metamodel does not contain the relevant ontology: {ontology_namespace_iri}")
+            f"Base metamodel does not contain the relevant ontology: {ontology_namespace_iri}"
+        )
         return None, errors, warnings
 
     new_class_names = set()
@@ -524,8 +656,7 @@ def apply_ontology_patch_with_validation(
             prop_info = _convert_object_property(prop, ontology_namespace_iri)
             properties[prop.name] = prop_info
         except Exception as e:
-            errors.append(
-                f"Failed to convert object property '{prop.name}': {e}")
+            errors.append(f"Failed to convert object property '{prop.name}': {e}")
 
     # 2. Add new datatype properties
     for prop in patch.add_datatype_properties:
@@ -536,13 +667,13 @@ def apply_ontology_patch_with_validation(
             prop_info = _convert_datatype_property(prop, ontology_namespace_iri)
             properties[prop.name] = prop_info
         except Exception as e:
-            errors.append(
-                f"Failed to convert datatype property '{prop.name}': {e}")
+            errors.append(f"Failed to convert datatype property '{prop.name}': {e}")
 
     # 3. Add new classes (sorted)
     try:
-        sorted_classes = _sort_patch_classes_by_inheritance(patch.add_classes,
-                                                            metamodel)
+        sorted_classes = _sort_patch_classes_by_inheritance(
+            patch.add_classes, metamodel
+        )
     except Exception as e:
         errors.append(f"Failed to sort classes by inheritance: {e}")
         sorted_classes = patch.add_classes  # Fall back to unsorted
@@ -556,29 +687,32 @@ def apply_ontology_patch_with_validation(
         for parent in cls.superclasses:
             if parent not in classes and parent not in new_class_names:
                 warnings.append(
-                    f"Class '{cls.name}' inherits from unknown class '{parent}'")
+                    f"Class '{cls.name}' inherits from unknown class '{parent}'"
+                )
 
         # Validate properties
         for prop_name in cls.object_properties:
             if prop_name not in properties:
                 errors.append(
-                    f"Class '{cls.name}' uses unknown object property '{prop_name}'")
+                    f"Class '{cls.name}' uses unknown object property '{prop_name}'"
+                )
 
         for prop_name in cls.datatype_properties:
             if prop_name not in properties:
                 errors.append(
-                    f"Class '{cls.name}' uses unknown datatype property '{prop_name}'")
+                    f"Class '{cls.name}' uses unknown datatype property '{prop_name}'"
+                )
 
         # Process restrictions
         restrictions = []
-        used_property_names = set(
-            cls.object_properties + cls.datatype_properties)
+        used_property_names = set(cls.object_properties + cls.datatype_properties)
 
         for usage in cls.property_usage_restrictions:
             prop_name = usage.property_name
             if prop_name not in used_property_names:
                 warnings.append(
-                    f"Class '{cls.name}' has restriction for '{prop_name}' but doesn't declare using it")
+                    f"Class '{cls.name}' has restriction for '{prop_name}' but doesn't declare using it"
+                )
 
             # Continue building even with warnings
             if prop_name in properties:
@@ -587,22 +721,31 @@ def apply_ontology_patch_with_validation(
 
             # Create restriction nodes
             if usage.range_override is not None:
-                range_list = usage.range_override if isinstance(
-                    usage.range_override, list) else [usage.range_override]
-                restrictions.append(RestrictionNode(
-                    on_property=prop_name,
-                    all_values_from=range_list if len(range_list) > 1 else
-                    range_list[0]
-                ))
+                range_list = (
+                    usage.range_override
+                    if isinstance(usage.range_override, list)
+                    else [usage.range_override]
+                )
+                restrictions.append(
+                    RestrictionNode(
+                        on_property=prop_name,
+                        all_values_from=range_list
+                        if len(range_list) > 1
+                        else range_list[0],
+                    )
+                )
 
-            if any([usage.min_cardinality, usage.max_cardinality,
-                    usage.exact_cardinality]):
-                restrictions.append(RestrictionNode(
-                    on_property=prop_name,
-                    min_cardinality=usage.min_cardinality,
-                    max_cardinality=usage.max_cardinality,
-                    exact_cardinality=usage.exact_cardinality,
-                ))
+            if any(
+                [usage.min_cardinality, usage.max_cardinality, usage.exact_cardinality]
+            ):
+                restrictions.append(
+                    RestrictionNode(
+                        on_property=prop_name,
+                        min_cardinality=usage.min_cardinality,
+                        max_cardinality=usage.max_cardinality,
+                        exact_cardinality=usage.exact_cardinality,
+                    )
+                )
 
             used_property_names.discard(prop_name)
 
@@ -624,7 +767,7 @@ def apply_ontology_patch_with_validation(
             comments=comments,
             is_defined_by=ontology_namespace_iri,
             properties=cls.object_properties + cls.datatype_properties,
-            restrictions=restrictions
+            restrictions=restrictions,
         )
         classes[cls.name] = class_info
         new_class_names.add(cls.name)
@@ -632,8 +775,7 @@ def apply_ontology_patch_with_validation(
     # 4. Extend existing classes
     for ext in patch.extend_classes:
         if ext.class_name not in classes:
-            errors.append(
-                f"Cannot extend non-existent class '{ext.class_name}'")
+            errors.append(f"Cannot extend non-existent class '{ext.class_name}'")
             continue
 
         cls = classes[ext.class_name]
@@ -648,18 +790,19 @@ def apply_ontology_patch_with_validation(
         for prop_name in ext.add_object_properties:
             if prop_name not in properties:
                 errors.append(
-                    f"Cannot add unknown object property '{prop_name}' to class '{ext.class_name}'")
+                    f"Cannot add unknown object property '{prop_name}' to class '{ext.class_name}'"
+                )
                 continue
 
             prop = properties[prop_name]
             if not prop.is_object_property:
-                errors.append(
-                    f"Property '{prop_name}' is not an object property")
+                errors.append(f"Property '{prop_name}' is not an object property")
                 continue
 
             if prop_name in cls.properties:
                 warnings.append(
-                    f"Class '{ext.class_name}' already has property '{prop_name}'")
+                    f"Class '{ext.class_name}' already has property '{prop_name}'"
+                )
                 continue
 
             cls.properties.append(prop_name)
@@ -670,18 +813,19 @@ def apply_ontology_patch_with_validation(
         for prop_name in ext.add_datatype_properties:
             if prop_name not in properties:
                 errors.append(
-                    f"Cannot add unknown datatype property '{prop_name}' to class '{ext.class_name}'")
+                    f"Cannot add unknown datatype property '{prop_name}' to class '{ext.class_name}'"
+                )
                 continue
 
             prop = properties[prop_name]
             if not prop.is_datatype_property:
-                errors.append(
-                    f"Property '{prop_name}' is not a datatype property")
+                errors.append(f"Property '{prop_name}' is not a datatype property")
                 continue
 
             if prop_name in cls.properties:
                 warnings.append(
-                    f"Class '{ext.class_name}' already has property '{prop_name}'")
+                    f"Class '{ext.class_name}' already has property '{prop_name}'"
+                )
                 continue
 
             cls.properties.append(prop_name)
@@ -692,54 +836,75 @@ def apply_ontology_patch_with_validation(
         for usage in ext.property_usage_restrictions:
             if usage.property_name not in properties:
                 errors.append(
-                    f"Restriction for unknown property '{usage.property_name}' on class '{ext.class_name}'")
+                    f"Restriction for unknown property '{usage.property_name}' on class '{ext.class_name}'"
+                )
                 continue
 
             if usage.property_name not in (
-                    ext.add_object_properties + ext.add_datatype_properties):
+                ext.add_object_properties + ext.add_datatype_properties
+            ):
                 warnings.append(
-                    f"Restriction for '{usage.property_name}' on '{ext.class_name}' - property not being added in this extension")
+                    f"Restriction for '{usage.property_name}' on '{ext.class_name}' - property not being added in this extension"
+                )
 
             # Add restrictions anyway
             if usage.range_override is not None:
-                range_list = usage.range_override if isinstance(
-                    usage.range_override, list) else [usage.range_override]
-                cls.restrictions.append(RestrictionNode(
-                    on_property=usage.property_name,
-                    all_values_from=range_list if len(range_list) > 1 else
-                    range_list[0]
-                ))
+                range_list = (
+                    usage.range_override
+                    if isinstance(usage.range_override, list)
+                    else [usage.range_override]
+                )
+                cls.restrictions.append(
+                    RestrictionNode(
+                        on_property=usage.property_name,
+                        all_values_from=range_list
+                        if len(range_list) > 1
+                        else range_list[0],
+                    )
+                )
 
-            if any([usage.min_cardinality, usage.max_cardinality,
-                    usage.exact_cardinality]):
-                cls.restrictions.append(RestrictionNode(
-                    on_property=usage.property_name,
-                    min_cardinality=usage.min_cardinality,
-                    max_cardinality=usage.max_cardinality,
-                    exact_cardinality=usage.exact_cardinality,
-                ))
+            if any(
+                [usage.min_cardinality, usage.max_cardinality, usage.exact_cardinality]
+            ):
+                cls.restrictions.append(
+                    RestrictionNode(
+                        on_property=usage.property_name,
+                        min_cardinality=usage.min_cardinality,
+                        max_cardinality=usage.max_cardinality,
+                        exact_cardinality=usage.exact_cardinality,
+                    )
+                )
 
     if errors:
         return None, errors, warnings
 
-    return Metamodel(
-        ontologies=ontologies,
-        classes=classes,
-        properties=properties,
-        instances=metamodel.instances
-    ), errors, warnings
+    return (
+        Metamodel(
+            ontologies=ontologies,
+            classes=classes,
+            properties=properties,
+            instances=metamodel.instances,
+        ),
+        errors,
+        warnings,
+    )
+
 
 # ==========================================================
 # ==================== Patch Validation ====================
 # ==========================================================
 
 
-def validate_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchema, ontology_namespace_iri: str) -> None:
+def validate_ontology_patch(
+    base_metamodel: Metamodel, patch: OntologyPatchSchema, ontology_namespace_iri: str
+) -> None:
     """
     Build a tentative patched metamodel and run the post-processor to catch issues
     (e.g., ordering problems) before persisting changes.
     """
-    patched_metamodel = apply_ontology_patch(base_metamodel, patch, ontology_namespace_iri)
+    patched_metamodel = apply_ontology_patch(
+        base_metamodel, patch, ontology_namespace_iri
+    )
     try:
         from akg.parser.metamodel_post_processor import post_process_metamodel
 
@@ -748,4 +913,3 @@ def validate_ontology_patch(base_metamodel: Metamodel, patch: OntologyPatchSchem
 
     except Exception as e:
         raise ConversionError(f"Patch validation failed: {str(e)}") from e
-

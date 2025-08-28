@@ -13,17 +13,20 @@ import libcst as cst
 
 # ---------- canonical signatures ----------
 
+
 @dataclass(frozen=True)
 class AliasSig:
-    name: str                  # "a" or "pkg.mod"
-    asname: Optional[str]      # alias or None
+    name: str  # "a" or "pkg.mod"
+    asname: Optional[str]  # alias or None
+
 
 @dataclass(frozen=True)
 class ImportSig:
-    kind: str # "import" | "from"
+    kind: str  # "import" | "from"
     level: int  # 0 = absolute; N = number of dots for relative
-    module: Optional[str] # for "from", dotted module or None (for 'from .. import X')
+    module: Optional[str]  # for "from", dotted module or None (for 'from .. import X')
     aliases: Tuple[AliasSig, ...]  # sorted list of aliases (or ('*', None) for star)
+
 
 def _dotted_name(n: Union[cst.Name, cst.Attribute]) -> str:
     parts: List[str] = []
@@ -36,19 +39,27 @@ def _dotted_name(n: Union[cst.Name, cst.Attribute]) -> str:
         parts.append(cur.value)
     return ".".join(reversed(parts))
 
+
 def _alias_sig(alias: cst.ImportAlias) -> AliasSig:
     # name
     nm_node = alias.name
-    name = _dotted_name(nm_node) if isinstance(nm_node, (cst.Name, cst.Attribute)) else ""
+    name = (
+        _dotted_name(nm_node) if isinstance(nm_node, (cst.Name, cst.Attribute)) else ""
+    )
     # asname
     asname = None
     if alias.asname and isinstance(alias.asname.name, cst.Name):
         asname = alias.asname.name.value
     return AliasSig(name, asname)
 
+
 def import_signature_from_small(s: cst.BaseSmallStatement) -> Optional[ImportSig]:
     if isinstance(s, cst.Import):
-        aliases = tuple(sorted((_alias_sig(a) for a in s.names), key=lambda x: (x.name, x.asname or "")))
+        aliases = tuple(
+            sorted(
+                (_alias_sig(a) for a in s.names), key=lambda x: (x.name, x.asname or "")
+            )
+        )
         return ImportSig(kind="import", level=0, module=None, aliases=aliases)
 
     if isinstance(s, cst.ImportFrom):
@@ -60,17 +71,25 @@ def import_signature_from_small(s: cst.BaseSmallStatement) -> Optional[ImportSig
         if isinstance(s.names, cst.ImportStar):
             aliases = (AliasSig("*", None),)
         else:
-            aliases = tuple(sorted((_alias_sig(a) for a in s.names), key=lambda x: (x.name, x.asname or "")))
+            aliases = tuple(
+                sorted(
+                    (_alias_sig(a) for a in s.names),
+                    key=lambda x: (x.name, x.asname or ""),
+                )
+            )
         return ImportSig(kind="from", level=level, module=module, aliases=aliases)
 
     return None
+
 
 def import_signature(stmt: cst.SimpleStatementLine) -> Optional[ImportSig]:
     if len(stmt.body) != 1:
         return None
     return import_signature_from_small(stmt.body[0])
 
+
 # ---------- merging for "from" imports ----------
+
 
 def _build_name_expr(dotted: str) -> cst.BaseExpression:
     parts = dotted.split(".")
@@ -79,7 +98,10 @@ def _build_name_expr(dotted: str) -> cst.BaseExpression:
         expr = cst.Attribute(value=expr, attr=cst.Name(p))
     return expr
 
-def merge_importfrom_nodes(a: cst.ImportFrom, b: cst.ImportFrom) -> Optional[cst.ImportFrom]:
+
+def merge_importfrom_nodes(
+    a: cst.ImportFrom, b: cst.ImportFrom
+) -> Optional[cst.ImportFrom]:
     """
     Return a merged ImportFrom when both nodes share the same (level, module).
     - Star import dominates (kept as star).
@@ -93,10 +115,15 @@ def merge_importfrom_nodes(a: cst.ImportFrom, b: cst.ImportFrom) -> Optional[cst
         return None
 
     # star import dominates
-    if any(x.name == "*" for x in sig_a.aliases) or any(x.name == "*" for x in sig_b.aliases):
+    if any(x.name == "*" for x in sig_a.aliases) or any(
+        x.name == "*" for x in sig_b.aliases
+    ):
         new_names = cst.ImportStar()
     else:
-        union = sorted(set(sig_a.aliases) | set(sig_b.aliases), key=lambda x: (x.name, x.asname or ""))
+        union = sorted(
+            set(sig_a.aliases) | set(sig_b.aliases),
+            key=lambda x: (x.name, x.asname or ""),
+        )
         alias_nodes: list[cst.ImportAlias] = []
         for ali in union:
             name_expr = _build_name_expr(ali.name)

@@ -1,8 +1,7 @@
 """
 System prompts for the ontology generator and patch agent
 =========================================================
-
-These prompts are deliberately aligned with the structures and validations in `akg/automated_concept_generation/ontology_schema.py`.
+These prompts are deliberately aligned with the structures and validations in `akg/automated_ontology_generation/ontology_schema.py`.
 """
 
 # ==========================================================
