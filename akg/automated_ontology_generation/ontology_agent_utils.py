@@ -35,15 +35,15 @@ import pandas as pd
 import libcst as cst
 from pydantic_ai.messages import BinaryContent
 
-from akg.automated_concept_generation.metamodel_summarizer import metamodel_to_summary
-from akg.automated_concept_generation.modify_ogm_script import (
+from akg.automated_ontology_generation.metamodel_summarizer import metamodel_to_summary
+from akg.automated_ontology_generation.modify_ogm_script import (
     OGMPatchApplier,
     bump_for_preview,
     get_owl_version_info,
     set_owl_version_info,
     upsert_class_docstring_bump,
 )
-from akg.automated_concept_generation.ontology_schema import (
+from akg.automated_ontology_generation.ontology_schema import (
     ClassDefinition,
     DatatypePropertyDefinition,
     ObjectPropertyDefinition,
@@ -51,7 +51,7 @@ from akg.automated_concept_generation.ontology_schema import (
     OntologySchema,
     ClassExtension,
 )
-from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import (
+from akg.automated_ontology_generation.LLM_schema_to_parser_metamodels import (
     ontology_schema_to_metamodel,
 )
 from akg.ogm import BaseOntology, KnowledgeGraph

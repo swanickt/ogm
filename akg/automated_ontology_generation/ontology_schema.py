@@ -791,7 +791,7 @@ class OntologySchema(BaseModel):
         and post-processing pipeline without errors.
         """
         try:
-            from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import (
+            from akg.automated_ontology_generation.LLM_schema_to_parser_metamodels import (
                 ontology_schema_to_metamodel,
             )
             from akg.parser.metamodel_post_processor import post_process_metamodel
