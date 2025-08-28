@@ -70,8 +70,8 @@ Your task: propose an additive OntologyPatchSchema that extends the base ontolog
 ## OUTPUT RULES
 - Return only one JSON object that validates against the OntologyPatchSchema model and follows all field descriptions.
 - When extending a class, list only the additions. Never repeat or modify existing fields.
-- When referencing existing properties or classes, use their exact names from the metamodel.
-- Names must be globally unique across original metamodel and this patch; valid identifiers; not Python keywords:
+- When referencing existing properties or classes, use their exact names from the metamodel (TBox).
+- Names must be globally unique across original metamodel (TBox) and this patch; valid identifiers; not Python keywords:
   • Ontology + Classes: UpperCamelCase
   • Properties: lowerCamelCase
 
@@ -89,7 +89,7 @@ ontology_patch_refinement_prompt = """Modify your most recently returned Ontolog
 ## RULES
 - Keep and include all unchanged content from previous output; if removing something, remove it everywhere it appears
 - Only modify what feedback specifically requests
-- Ensure closure: every referenced class or property exists (either in original metamodel or added in this patch)
+- Ensure closure: every referenced class or property exists (either in original metamodel (TBox) or added in this patch)
 - After revising, call validate_patch() to confirm. If VALID, return the same JSON as your final output.
 
 ## FEEDBACK:

@@ -70,7 +70,7 @@ from akg.parser.parsing_helpers import extract_complete_ontology
 def _path_rel_to_akg4pyscf(path: str | Path) -> str:
     """
     Return the path relative to the 'akg4pyscf' directory if present.
-    Otherwise return the absolute path string.
+    Otherwise, return the absolute path string.
     """
     path = Path(path).resolve()
     parts = list(path.parts)
@@ -94,14 +94,14 @@ def merge_unique_paths(existing: List[str], new_paths: List[str]) -> List[str]:
 
 
 def default_agent_dir() -> Path:
-    """Create (or reuse) a run-scoped agent review directory in the current working dir."""
+    """Create a run‑scoped directory for agent review artifacts."""
     p = Path.cwd() / f"ontology_agent_files_{uuid4().hex[:6]}"
     p.mkdir(exist_ok=True)
     return p
 
 
 # ==========================================================
-# ==================== Patch Specific Helpers ==============
+# ================ Patch Specific Helpers =================
 # ==========================================================
 
 
@@ -172,7 +172,7 @@ def list_ogm_ontologies(script_path: str | Path) -> list[str]:
                 and issubclass(obj, BaseOntology)
                 and obj is not BaseOntology
             ):
-                # Heuristic: only include classes actually defined in this module
+                # only include classes actually defined in this module
                 if getattr(obj, "__module__", None) == module.__name__:
                     found.append(name)
 
@@ -306,7 +306,6 @@ def find_ogm_ontology(
             os.chdir(old_cwd)
         except Exception:
             pass
-
         # Drop the temporary TTL
         if out_ttl.exists() and not keep_ttl:
             try:
@@ -316,9 +315,8 @@ def find_ogm_ontology(
 
 
 # ==========================================================
-# ==================== User Input File Helpers =============
+# ================== User Input File Helpers ===============
 # ==========================================================
-
 
 _SUPPORTED_FILE_TYPES = {"application/pdf"}
 
@@ -361,18 +359,12 @@ _EXT_TO_FENCE = {
 }
 
 
-def _inline_text_block(name: str, fence: str, text: str, truncated: bool) -> str:
-    header = f"[INLINE FILE] This is file {name}\n\n"
-    if truncated:
-        header += " [truncated]"
-    body = f"```{fence}\n{text}\n```" if fence else text
-    return header + body
-
-
 def _read_structured_text(
-    p: Path, suffix: str, max_rows: int = 300, max_cols: int = 40
+    p: Path, suffix: str, max_rows: int = 500, max_cols: int = 30
 ) -> str:
-    """Best-effort reader for common structured files to improve inline context quality."""
+    """
+    Best-effort reader for common structured files to improve inline context quality.
+    """
     if suffix == ".csv":
         try:
             df = pd.read_csv(p)
@@ -419,10 +411,9 @@ def _read_structured_text(
     return p.read_text(encoding="utf-8", errors="replace")
 
 
-def _inline_block_for_file(path: Path, max_chars: int = 200_000) -> str:
+def _inline_block_for_file(path: Path, max_chars: int = 250000) -> str:
     """
-    Build a single inlined file block with an explicit marker so the history
-    cleaner can remove it deterministically later.
+    Build a single inlined file block.
     """
     suffix = path.suffix.lower()
     fence = _EXT_TO_FENCE.get(suffix, "")
@@ -450,10 +441,9 @@ def _inline_block_for_file(path: Path, max_chars: int = 200_000) -> str:
 
 def build_mixed_user_parts(input_paths: List[str]) -> List[Union[str, BinaryContent]]:
     """
-    Return a single-turn list of message parts:
-      • UserPromptPart(prompt_text)
-      • For each non-PDF: "This is inline file <filename>\n\n```...```")
-      • For each PDF: BinaryContent(...)
+    Turn `input_paths` into a list of message parts for a single user turn.
+        - Non‑PDF files are inlined as text blocks (with language fences when known)
+        - PDFs are attached as binary parts so the model can retrieve them
     """
     parts = []
     for p in sorted(map(Path, input_paths), key=lambda x: x.name.lower()):
@@ -480,7 +470,9 @@ def build_generation_messages(
     ontology_name: Optional[str],
     ontology_domain: Optional[str],
 ) -> List[Union[str, BinaryContent]]:
-    """Compose the generation user message and attach files."""
+    """
+    Compose the generation user message and attach files.
+    """
     preface = "The requirements for my ontology are as follows:\n\n"
     if ontology_name:
         preface += f"Ontology name (required): {ontology_name}\n\n"
@@ -503,7 +495,7 @@ def build_patch_messages(
     metamodel: Metamodel,
 ) -> List[Union[str, BinaryContent]]:
     """Compose the patch user message with a TBox summary and attach files."""
-    max_summary_chars = 120000
+    max_summary_chars = 125000
     summary_obj = metamodel_to_summary(metamodel).model_dump()
     summary_text = json.dumps(
         summary_obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -543,7 +535,7 @@ def output_generation_review(
     review_path: Path,
     pretty_path: Path,
     script_path: Path,
-):
+) -> tuple[str, str, str]:
     """
     Write the JSON schema, pretty text, and a preview OGM script for review.
     """
@@ -595,20 +587,10 @@ def output_patch_review(
     pretty_path: Path,
     script_path: Path,
     source_code: str,
-):
+) -> tuple[str, str, Optional[str], Optional[str]]:
     """
     Write the JSON patch, pretty text, and a preview patched OGM script (when possible).
     """
-
-    prev_py = Path(f"{script_path}_{iteration - 1}.py")
-    prev_version = None
-    if iteration > 1 and prev_py.exists():
-        try:
-            prev_mod = cst.parse_module(prev_py.read_text(encoding="utf-8"))
-            prev_version = get_owl_version_info(prev_mod, ontology_name)
-        except Exception:
-            pass
-
     # Delete previous iteration
     Path(f"{review_path}_{iteration - 1}.json").unlink(missing_ok=True)
     Path(f"{pretty_path}_{iteration - 1}.txt").unlink(missing_ok=True)
@@ -619,6 +601,15 @@ def output_patch_review(
     pretty_print_ontology_patch_schema(
         patch_schema, ontology_name, str(f"{pretty_path}_{iteration}.txt")
     )
+
+    prev_py = Path(f"{script_path}_{iteration - 1}.py")
+    prev_version = None
+    if iteration > 1 and prev_py.exists():
+        try:
+            prev_mod = cst.parse_module(prev_py.read_text(encoding="utf-8"))
+            prev_version = get_owl_version_info(prev_mod, ontology_name)
+        except Exception:
+            pass
 
     try:
         applier = OGMPatchApplier(patch_schema, ontology_name, metamodel)
@@ -671,12 +662,14 @@ def output_patch_review(
 
 
 def _format_inheritance_tree(schema: OntologySchema) -> list[str]:
-    """Format the inheritance hierarchy as a tree."""
+    """
+    Format the inheritance hierarchy as a tree.
+    """
 
     lines = []
 
     # Build inheritance graph
-    children = {}  # parent -> list of children
+    children: dict[str, list[str]] = {}  # parent -> list of children
     all_classes = {cls.name for cls in schema.classes}
     roots = set(
         all_classes
@@ -690,7 +683,7 @@ def _format_inheritance_tree(schema: OntologySchema) -> list[str]:
                 children[parent] = [cls.name]
             roots.discard(cls.name)  # Remove from roots since it has a parent
 
-    def format_tree(
+    def _format_tree(
         class_name: str, prefix: str = "", is_last: bool = True
     ) -> list[str]:
         """Recursively format the inheritance tree."""
@@ -705,7 +698,7 @@ def _format_inheritance_tree(schema: OntologySchema) -> list[str]:
             for i, child in enumerate(class_children):
                 is_child_last = i == len(class_children) - 1
                 child_prefix = prefix + ("    " if is_last else "│   ")
-                child_lines = format_tree(child, child_prefix, is_child_last)
+                child_lines = _format_tree(child, child_prefix, is_child_last)
                 tree_lines.extend(child_lines)
 
         return tree_lines
@@ -713,14 +706,17 @@ def _format_inheritance_tree(schema: OntologySchema) -> list[str]:
     # Format each root and its descendants
     sorted_roots = sorted(roots)
     for i, root in enumerate(sorted_roots):
-        root_lines = format_tree(root, "", i == len(sorted_roots) - 1)
+        root_lines = _format_tree(root, "", i == len(sorted_roots) - 1)
         lines.extend(root_lines)
 
     return lines
 
 
 def _format_class(cls: ClassDefinition) -> list[str]:
-    """Format a single class definition."""
+    """
+    Format a single class definition.
+    """
+
     lines = []
 
     # Class name with inheritance
@@ -772,7 +768,9 @@ def _format_class(cls: ClassDefinition) -> list[str]:
 
 
 def _format_object_property(prop: ObjectPropertyDefinition) -> list[str]:
-    """Format a single object property definition."""
+    """
+    Format a single object property definition.
+    """
 
     lines = []
 
@@ -797,7 +795,9 @@ def _format_object_property(prop: ObjectPropertyDefinition) -> list[str]:
 
 
 def _format_datatype_property(prop: DatatypePropertyDefinition) -> list[str]:
-    """Format a single datatype property definition."""
+    """
+    Format a single datatype property definition.
+    """
 
     lines = []
 
@@ -857,6 +857,9 @@ def _format_datatype_property(prop: DatatypePropertyDefinition) -> list[str]:
 
 
 def _format_ontology_schema_for_print(schema: OntologySchema) -> List[str]:
+    """
+    Create a pretty, sectioned text dump of an `OntologySchema`.
+    """
 
     lines = []
 
@@ -932,7 +935,10 @@ def _format_ontology_schema_for_print(schema: OntologySchema) -> List[str]:
     return lines
 
 
-def pretty_print_ontology_schema(schema: OntologySchema, output_path: str):
+def pretty_print_ontology_schema(schema: OntologySchema, output_path: str) -> None:
+    """
+    Write a pretty text representation of `schema` to `output_path`.
+    """
     lines = _format_ontology_schema_for_print(schema)
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
@@ -941,6 +947,10 @@ def pretty_print_ontology_schema(schema: OntologySchema, output_path: str):
 def _format_ontology_patch_schema_for_print(
     schema: OntologyPatchSchema, ontology_name: str
 ) -> List[str]:
+    """
+    Create a pretty, sectioned text dump of an `OntologyPatchSchema`.
+    """
+
     lines = []
 
     # Header
@@ -1070,7 +1080,10 @@ def _format_class_extension(cls: ClassExtension) -> list[str]:
 
 def pretty_print_ontology_patch_schema(
     schema: OntologyPatchSchema, ontology_name: str, output_path: str
-):
+) -> None:
+    """
+    Write a pretty text representation of `schema` to `output_path`.
+    """
     lines = _format_ontology_patch_schema_for_print(schema, ontology_name)
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
