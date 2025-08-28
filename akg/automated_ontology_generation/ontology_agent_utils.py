@@ -41,7 +41,7 @@ from akg.automated_concept_generation.modify_ogm_script import (
     bump_for_preview,
     get_owl_version_info,
     set_owl_version_info,
-    upsert_class_docstring_bump
+    upsert_class_docstring_bump,
 )
 from akg.automated_concept_generation.ontology_schema import (
     ClassDefinition,
@@ -49,9 +49,11 @@ from akg.automated_concept_generation.ontology_schema import (
     ObjectPropertyDefinition,
     OntologyPatchSchema,
     OntologySchema,
-    ClassExtension
+    ClassExtension,
 )
-from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import ontology_schema_to_metamodel
+from akg.automated_concept_generation.LLM_schema_to_parser_metamodels import (
+    ontology_schema_to_metamodel,
+)
 from akg.ogm import BaseOntology, KnowledgeGraph
 from akg.parser.metamodels import Metamodel
 from akg.parser.dump_metamodel_to_ogm_classes import dump_to_py
@@ -63,6 +65,7 @@ from akg.parser.parsing_helpers import extract_complete_ontology
 # ==========================================================
 # ==================== Small Path Helpers ==================
 # ==========================================================
+
 
 def _path_rel_to_akg4pyscf(path: str | Path) -> str:
     """
@@ -78,6 +81,7 @@ def _path_rel_to_akg4pyscf(path: str | Path) -> str:
     else:
         return str(path)
 
+
 def merge_unique_paths(existing: List[str], new_paths: List[str]) -> List[str]:
     """Return a stable list with unique, non-empty paths (preserve order)."""
     seen = set()
@@ -88,15 +92,18 @@ def merge_unique_paths(existing: List[str], new_paths: List[str]) -> List[str]:
             out.append(p)
     return out
 
+
 def default_agent_dir() -> Path:
     """Create (or reuse) a run-scoped agent review directory in the current working dir."""
     p = Path.cwd() / f"ontology_agent_files_{uuid4().hex[:6]}"
     p.mkdir(exist_ok=True)
     return p
 
+
 # ==========================================================
 # ==================== Patch Specific Helpers ==============
 # ==========================================================
+
 
 def _clear_ogm_registries() -> None:
     """
@@ -113,6 +120,7 @@ def _clear_ogm_registries() -> None:
     except Exception:
         # Never make cleanup fatal
         pass
+
 
 def list_ogm_ontologies(script_path: str | Path) -> list[str]:
     """
@@ -159,7 +167,11 @@ def list_ogm_ontologies(script_path: str | Path) -> list[str]:
         # Collect BaseOntology subclasses defined in this module
         found = []
         for name, obj in module.__dict__.items():
-            if isinstance(obj, type) and issubclass(obj, BaseOntology) and obj is not BaseOntology:
+            if (
+                isinstance(obj, type)
+                and issubclass(obj, BaseOntology)
+                and obj is not BaseOntology
+            ):
                 # Heuristic: only include classes actually defined in this module
                 if getattr(obj, "__module__", None) == module.__name__:
                     found.append(name)
@@ -175,12 +187,22 @@ def list_ogm_ontologies(script_path: str | Path) -> list[str]:
             del sys.modules[module_name]
         sys.modules.pop(module_name, None)
         if added_sys_path:
-            try: sys.path.remove(str(script_dir))
-            except ValueError: pass
-        try: os.chdir(old_cwd)
-        except Exception: pass
+            try:
+                sys.path.remove(str(script_dir))
+            except ValueError:
+                pass
+        try:
+            os.chdir(old_cwd)
+        except Exception:
+            pass
 
-def find_ogm_ontology(script_path: str | Path, ontology_class_name: str, tmpdir: Path, keep_ttl: bool = False) -> Metamodel:
+
+def find_ogm_ontology(
+    script_path: str | Path,
+    ontology_class_name: str,
+    tmpdir: Path,
+    keep_ttl: bool = False,
+) -> Metamodel:
     """
     Import an OGM script in-process, find the requested BaseOntology subclass,
     export it to TTL, parse it, and return the post-processed Metamodel.
@@ -238,9 +260,12 @@ def find_ogm_ontology(script_path: str | Path, ontology_class_name: str, tmpdir:
             )
 
         # Verify it's actually a BaseOntology subclass
-        if not (isinstance(OntologyCls, type) and issubclass(OntologyCls, BaseOntology)):
+        if not (
+            isinstance(OntologyCls, type) and issubclass(OntologyCls, BaseOntology)
+        ):
             candidates = sorted(
-                n for n, o in module.__dict__.items()
+                n
+                for n, o in module.__dict__.items()
                 if isinstance(o, type) and issubclass(o, BaseOntology)
             )
             raise ImportError(
@@ -254,7 +279,9 @@ def find_ogm_ontology(script_path: str | Path, ontology_class_name: str, tmpdir:
             OntologyCls.export_to_owl(str(out_ttl), format="ttl")
 
         if not out_ttl.exists():
-            raise RuntimeError(f"export_to_owl() did not create expected file: {out_ttl}")
+            raise RuntimeError(
+                f"export_to_owl() did not create expected file: {out_ttl}"
+            )
 
         # Parse the OWL file and extract metamodel
         graph = load_ontology_graph(str(out_ttl), rdf_format="turtle")
@@ -271,20 +298,26 @@ def find_ogm_ontology(script_path: str | Path, ontology_class_name: str, tmpdir:
             del sys.modules[module_name]
         sys.modules.pop(module_name, None)
         if added_sys_path:
-            try: sys.path.remove(str(script_dir))
-            except ValueError: pass
-        try: os.chdir(old_cwd)
-        except Exception: pass
+            try:
+                sys.path.remove(str(script_dir))
+            except ValueError:
+                pass
+        try:
+            os.chdir(old_cwd)
+        except Exception:
+            pass
 
         # Drop the temporary TTL
         if out_ttl.exists() and not keep_ttl:
-            try: out_ttl.unlink()
-            except Exception: pass
+            try:
+                out_ttl.unlink()
+            except Exception:
+                pass
+
 
 # ==========================================================
 # ==================== User Input File Helpers =============
 # ==========================================================
-
 
 
 _SUPPORTED_FILE_TYPES = {"application/pdf"}
@@ -327,6 +360,7 @@ _EXT_TO_FENCE = {
     ".txt": "",
 }
 
+
 def _inline_text_block(name: str, fence: str, text: str, truncated: bool) -> str:
     header = f"[INLINE FILE] This is file {name}\n\n"
     if truncated:
@@ -334,7 +368,10 @@ def _inline_text_block(name: str, fence: str, text: str, truncated: bool) -> str
     body = f"```{fence}\n{text}\n```" if fence else text
     return header + body
 
-def _read_structured_text(p: Path, suffix: str, max_rows: int = 300, max_cols: int = 40) -> str:
+
+def _read_structured_text(
+    p: Path, suffix: str, max_rows: int = 300, max_cols: int = 40
+) -> str:
     """Best-effort reader for common structured files to improve inline context quality."""
     if suffix == ".csv":
         try:
@@ -381,6 +418,7 @@ def _read_structured_text(p: Path, suffix: str, max_rows: int = 300, max_cols: i
     # fallback
     return p.read_text(encoding="utf-8", errors="replace")
 
+
 def _inline_block_for_file(path: Path, max_chars: int = 200_000) -> str:
     """
     Build a single inlined file block with an explicit marker so the history
@@ -409,6 +447,7 @@ def _inline_block_for_file(path: Path, max_chars: int = 200_000) -> str:
     body = f"```{fence}\n{text}\n```" if fence else text
     return f"{header}\n\n{body}"
 
+
 def build_mixed_user_parts(input_paths: List[str]) -> List[Union[str, BinaryContent]]:
     """
     Return a single-turn list of message parts:
@@ -429,11 +468,18 @@ def build_mixed_user_parts(input_paths: List[str]) -> List[Union[str, BinaryCont
             parts.append(_inline_block_for_file(p))
     return parts
 
+
 # ==========================================================
 # ==================== Message Construction ================
 # ==========================================================
 
-def build_generation_messages(user_prompt: str, input_file_paths: List[str], ontology_name: Optional[str], ontology_domain: Optional[str]) -> List[Union[str, BinaryContent]]:
+
+def build_generation_messages(
+    user_prompt: str,
+    input_file_paths: List[str],
+    ontology_name: Optional[str],
+    ontology_domain: Optional[str],
+) -> List[Union[str, BinaryContent]]:
     """Compose the generation user message and attach files."""
     preface = "The requirements for my ontology are as follows:\n\n"
     if ontology_name:
@@ -443,20 +489,31 @@ def build_generation_messages(user_prompt: str, input_file_paths: List[str], ont
     preface += f"Specifications:\n{user_prompt}"
     messages = [preface]
     if input_file_paths:
-       messages.append("\n\nIMPORTANT: The data/information for your produced ontology should come from the following files!\n\n")
-       messages.extend(build_mixed_user_parts(input_file_paths))
+        messages.append(
+            "\n\nIMPORTANT: The data/information for your produced ontology should come from the following files!\n\n"
+        )
+        messages.extend(build_mixed_user_parts(input_file_paths))
     return messages
 
 
-def build_patch_messages(user_prompt: str, input_file_paths: List[str], ontology_name: Optional[str], metamodel: Metamodel) -> List[Union[str, BinaryContent]]:
+def build_patch_messages(
+    user_prompt: str,
+    input_file_paths: List[str],
+    ontology_name: Optional[str],
+    metamodel: Metamodel,
+) -> List[Union[str, BinaryContent]]:
     """Compose the patch user message with a TBox summary and attach files."""
     max_summary_chars = 120000
     summary_obj = metamodel_to_summary(metamodel).model_dump()
-    summary_text = json.dumps(summary_obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    summary_text = json.dumps(
+        summary_obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
 
     truncated = False
     if len(summary_text) > max_summary_chars:
-        summary_text = summary_text[:max_summary_chars] + "\n\n[...summary truncated...]"
+        summary_text = (
+            summary_text[:max_summary_chars] + "\n\n[...summary truncated...]"
+        )
         truncated = True
 
     preface = f"You are to propose a patch for the existing ontology: {ontology_name}."
@@ -468,15 +525,25 @@ def build_patch_messages(user_prompt: str, input_file_paths: List[str], ontology
     preface += f"User request for changes:\n{user_prompt}\n"
     messages = [preface]
     if input_file_paths:
-       messages.append("\n\nIMPORTANT: The data/information for your produced patch should come from the following files!\n\n")
-       messages.extend(build_mixed_user_parts(input_file_paths))
+        messages.append(
+            "\n\nIMPORTANT: The data/information for your produced patch should come from the following files!\n\n"
+        )
+        messages.extend(build_mixed_user_parts(input_file_paths))
     return messages
+
 
 # ==========================================================
 # ==================== Review File Generation ==============
 # ==========================================================
 
-def output_generation_review(schema: OntologySchema, iteration: int, review_path: Path, pretty_path: Path, script_path: Path):
+
+def output_generation_review(
+    schema: OntologySchema,
+    iteration: int,
+    review_path: Path,
+    pretty_path: Path,
+    script_path: Path,
+):
     """
     Write the JSON schema, pretty text, and a preview OGM script for review.
     """
@@ -490,22 +557,45 @@ def output_generation_review(schema: OntologySchema, iteration: int, review_path
     pretty_print_ontology_schema(schema, str(f"{pretty_path}_{iteration}.txt"))
 
     iteration_metamodel = ontology_schema_to_metamodel(schema)
-    ordered_ontology_data, sorted_instances_and_classes = post_process_metamodel(iteration_metamodel)
-    dump_to_py(iteration_metamodel, ordered_ontology_data, sorted_instances_and_classes, "mock_input.ttl", f"{script_path}_{iteration}.py", fresh_llm_generation=True)
+    ordered_ontology_data, sorted_instances_and_classes = post_process_metamodel(
+        iteration_metamodel
+    )
+    dump_to_py(
+        iteration_metamodel,
+        ordered_ontology_data,
+        sorted_instances_and_classes,
+        "mock_input.ttl",
+        f"{script_path}_{iteration}.py",
+        fresh_llm_generation=True,
+    )
 
     # Ensure a dev version during review
     out_py = Path(f"{script_path}_{iteration}.py")
     try:
         mod = cst.parse_module(out_py.read_text(encoding="utf-8"))
         ontology_name = schema.name  # this is your BaseOntology class name
-        mod = set_owl_version_info(mod, ontology_name, f'0.0.1-dev{iteration}')
+        mod = set_owl_version_info(mod, ontology_name, f"0.0.1-dev{iteration}")
         out_py.write_text(mod.code, encoding="utf-8")
     except Exception as e:
         print(f"[warn] Could not apply dev-version bump to preview: {e}")
 
-    return f"{review_path}_{iteration}.json", f"{pretty_path}_{iteration}.txt", f"{script_path}_{iteration}.py"
+    return (
+        f"{review_path}_{iteration}.json",
+        f"{pretty_path}_{iteration}.txt",
+        f"{script_path}_{iteration}.py",
+    )
 
-def output_patch_review(patch_schema: OntologyPatchSchema, iteration: int, ontology_name: str, metamodel: Metamodel, review_path: Path, pretty_path: Path, script_path: Path, source_code: str):
+
+def output_patch_review(
+    patch_schema: OntologyPatchSchema,
+    iteration: int,
+    ontology_name: str,
+    metamodel: Metamodel,
+    review_path: Path,
+    pretty_path: Path,
+    script_path: Path,
+    source_code: str,
+):
     """
     Write the JSON patch, pretty text, and a preview patched OGM script (when possible).
     """
@@ -526,11 +616,16 @@ def output_patch_review(patch_schema: OntologyPatchSchema, iteration: int, ontol
 
     with open(f"{review_path}_{iteration}.json", "w", encoding="utf-8") as f:
         f.write(patch_schema.model_dump_json(indent=3))
-    pretty_print_ontology_patch_schema(patch_schema, ontology_name, str(f"{pretty_path}_{iteration}.txt"))
+    pretty_print_ontology_patch_schema(
+        patch_schema, ontology_name, str(f"{pretty_path}_{iteration}.txt")
+    )
 
     try:
         applier = OGMPatchApplier(patch_schema, ontology_name, metamodel)
-        patch_code = applier.apply_to_source(source_code, insert_after=None,)
+        patch_code = applier.apply_to_source(
+            source_code,
+            insert_after=None,
+        )
 
         mod = cst.parse_module(patch_code)
         cur = prev_version or get_owl_version_info(mod, ontology_name) or "0.0.1"
@@ -550,19 +645,30 @@ def output_patch_review(patch_schema: OntologyPatchSchema, iteration: int, ontol
             f.write(patch_code)
         preview_file = f"{script_path}_{iteration}.py"
 
-        return f"{review_path}_{iteration}.json", f"{pretty_path}_{iteration}.txt", preview_file, patch_code
+        return (
+            f"{review_path}_{iteration}.json",
+            f"{pretty_path}_{iteration}.txt",
+            preview_file,
+            patch_code,
+        )
 
     except Exception as e:
         # If preview generation fails, still continue review on JSON
         preview_file = None
         print(f"[warn] Could not render script preview for iteration {iteration}: {e}")
 
-    return f"{review_path}_{iteration}.json", f"{pretty_path}_{iteration}.txt", preview_file, None
+    return (
+        f"{review_path}_{iteration}.json",
+        f"{pretty_path}_{iteration}.txt",
+        preview_file,
+        None,
+    )
 
 
 # ==========================================================
 # ==================== Pretty Printing =====================
 # ==========================================================
+
 
 def _format_inheritance_tree(schema: OntologySchema) -> list[str]:
     """Format the inheritance hierarchy as a tree."""
@@ -572,7 +678,9 @@ def _format_inheritance_tree(schema: OntologySchema) -> list[str]:
     # Build inheritance graph
     children = {}  # parent -> list of children
     all_classes = {cls.name for cls in schema.classes}
-    roots = set(all_classes)  # Classes with no parents (set is reduced as we discover parent-child relationships)
+    roots = set(
+        all_classes
+    )  # Classes with no parents (set is reduced as we discover parent-child relationships)
 
     for cls in schema.classes:
         for parent in cls.superclasses:
@@ -582,7 +690,9 @@ def _format_inheritance_tree(schema: OntologySchema) -> list[str]:
                 children[parent] = [cls.name]
             roots.discard(cls.name)  # Remove from roots since it has a parent
 
-    def format_tree(class_name: str, prefix: str = "", is_last: bool = True) -> list[str]:
+    def format_tree(
+        class_name: str, prefix: str = "", is_last: bool = True
+    ) -> list[str]:
         """Recursively format the inheritance tree."""
         tree_lines = []
         connector = "└── " if is_last else "├── "
@@ -593,7 +703,7 @@ def _format_inheritance_tree(schema: OntologySchema) -> list[str]:
             # Sort children for consistent output
             class_children.sort()
             for i, child in enumerate(class_children):
-                is_child_last = (i == len(class_children) - 1)
+                is_child_last = i == len(class_children) - 1
                 child_prefix = prefix + ("    " if is_last else "│   ")
                 child_lines = format_tree(child, child_prefix, is_child_last)
                 tree_lines.extend(child_lines)
@@ -607,6 +717,7 @@ def _format_inheritance_tree(schema: OntologySchema) -> list[str]:
         lines.extend(root_lines)
 
     return lines
+
 
 def _format_class(cls: ClassDefinition) -> list[str]:
     """Format a single class definition."""
@@ -625,11 +736,11 @@ def _format_class(cls: ClassDefinition) -> list[str]:
         lines.append(f"    - Comment: {cls.comment}")
 
     if cls.object_properties:
-        obj_props_str = ', '.join(cls.object_properties)
+        obj_props_str = ", ".join(cls.object_properties)
         lines.append(f"    - Object Properties: {obj_props_str}")
 
     if cls.datatype_properties:
-        data_props_str = ', '.join(cls.datatype_properties)
+        data_props_str = ", ".join(cls.datatype_properties)
         lines.append(f"    - Datatype Properties: {data_props_str}")
 
     if cls.property_usage_restrictions:
@@ -652,10 +763,13 @@ def _format_class(cls: ClassDefinition) -> list[str]:
                     range_str = usage.range_override
                 constraint_parts.append(f"range: {range_str}")
 
-            constraint_text = ', '.join(constraint_parts) if constraint_parts else "none"
+            constraint_text = (
+                ", ".join(constraint_parts) if constraint_parts else "none"
+            )
             lines.append(f"        • {usage.property_name}: {constraint_text}")
 
     return lines
+
 
 def _format_object_property(prop: ObjectPropertyDefinition) -> list[str]:
     """Format a single object property definition."""
@@ -680,6 +794,7 @@ def _format_object_property(prop: ObjectPropertyDefinition) -> list[str]:
         lines.append(f"    - Comment: {prop.comment}")
 
     return lines
+
 
 def _format_datatype_property(prop: DatatypePropertyDefinition) -> list[str]:
     """Format a single datatype property definition."""
@@ -719,18 +834,27 @@ def _format_datatype_property(prop: DatatypePropertyDefinition) -> list[str]:
     if prop.numeric_facets:
         facet_parts = []
         if prop.numeric_facets.minInclusive is not None:
-            facet_parts.append(f"min value (inclusive): {prop.numeric_facets.minInclusive}")
+            facet_parts.append(
+                f"min value (inclusive): {prop.numeric_facets.minInclusive}"
+            )
         if prop.numeric_facets.maxInclusive is not None:
-            facet_parts.append(f"max value (inclusive): {prop.numeric_facets.maxInclusive}")
+            facet_parts.append(
+                f"max value (inclusive): {prop.numeric_facets.maxInclusive}"
+            )
         if prop.numeric_facets.minExclusive is not None:
-            facet_parts.append(f"min value (exclusive): {prop.numeric_facets.minExclusive}")
+            facet_parts.append(
+                f"min value (exclusive): {prop.numeric_facets.minExclusive}"
+            )
         if prop.numeric_facets.maxExclusive is not None:
-            facet_parts.append(f"max value (exclusive): {prop.numeric_facets.maxExclusive}")
+            facet_parts.append(
+                f"max value (exclusive): {prop.numeric_facets.maxExclusive}"
+            )
 
         if facet_parts:
             lines.append(f"    - Numeric constraints: {', '.join(facet_parts)}")
 
     return lines
+
 
 def _format_ontology_schema_for_print(schema: OntologySchema) -> List[str]:
 
@@ -782,7 +906,9 @@ def _format_ontology_schema_for_print(schema: OntologySchema) -> List[str]:
     # Object Properties section
     if schema.object_properties:
         lines.append("")
-        lines.append(f"======== OBJECT PROPERTIES ({len(schema.object_properties)}) ========")
+        lines.append(
+            f"======== OBJECT PROPERTIES ({len(schema.object_properties)}) ========"
+        )
 
         props_to_show = schema.object_properties
 
@@ -793,9 +919,11 @@ def _format_ontology_schema_for_print(schema: OntologySchema) -> List[str]:
     # Datatype Properties section
     if schema.datatype_properties:
         lines.append("")
-        lines.append(f"======== DATATYPE PROPERTIES ({len(schema.datatype_properties)}) ========")
+        lines.append(
+            f"======== DATATYPE PROPERTIES ({len(schema.datatype_properties)}) ========"
+        )
 
-        props_to_show =  schema.datatype_properties
+        props_to_show = schema.datatype_properties
 
         for prop in props_to_show:
             prop_lines = _format_datatype_property(prop)
@@ -803,12 +931,16 @@ def _format_ontology_schema_for_print(schema: OntologySchema) -> List[str]:
 
     return lines
 
+
 def pretty_print_ontology_schema(schema: OntologySchema, output_path: str):
     lines = _format_ontology_schema_for_print(schema)
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
-def _format_ontology_patch_schema_for_print(schema: OntologyPatchSchema, ontology_name: str) -> List[str]:
+
+def _format_ontology_patch_schema_for_print(
+    schema: OntologyPatchSchema, ontology_name: str
+) -> List[str]:
     lines = []
 
     # Header
@@ -823,7 +955,9 @@ def _format_ontology_patch_schema_for_print(schema: OntologyPatchSchema, ontolog
         lines.append(f"{schema.patch_description}")
 
     # Summary statistics
-    total_properties = len(schema.add_object_properties) + len(schema.add_datatype_properties)
+    total_properties = len(schema.add_object_properties) + len(
+        schema.add_datatype_properties
+    )
 
     lines.append("")
     lines.append("======== SUMMARY STATISTICS ========")
@@ -851,7 +985,9 @@ def _format_ontology_patch_schema_for_print(schema: OntologyPatchSchema, ontolog
     # Object Properties section
     if schema.add_object_properties:
         lines.append("")
-        lines.append(f"======== NEW OBJECT PROPERTIES ({len(schema.add_object_properties)}) ========")
+        lines.append(
+            f"======== NEW OBJECT PROPERTIES ({len(schema.add_object_properties)}) ========"
+        )
 
         props_to_show = schema.add_object_properties
 
@@ -862,9 +998,11 @@ def _format_ontology_patch_schema_for_print(schema: OntologyPatchSchema, ontolog
     # Datatype Properties section
     if schema.add_datatype_properties:
         lines.append("")
-        lines.append(f"======== DATATYPE PROPERTIES ({len(schema.add_datatype_properties)}) ========")
+        lines.append(
+            f"======== DATATYPE PROPERTIES ({len(schema.add_datatype_properties)}) ========"
+        )
 
-        props_to_show =  schema.add_datatype_properties
+        props_to_show = schema.add_datatype_properties
 
         for prop in props_to_show:
             prop_lines = _format_datatype_property(prop)
@@ -873,12 +1011,15 @@ def _format_ontology_patch_schema_for_print(schema: OntologyPatchSchema, ontolog
     # Datatype Properties section
     if schema.extend_classes:
         lines.append("")
-        lines.append(f"======== CHANGES TO EXISTING CLASSES ({len(schema.extend_classes)}) ========")
+        lines.append(
+            f"======== CHANGES TO EXISTING CLASSES ({len(schema.extend_classes)}) ========"
+        )
 
         for cls in schema.extend_classes:
             lines.extend(_format_class_extension(cls))
 
     return lines
+
 
 def _format_class_extension(cls: ClassExtension) -> list[str]:
     """Format a single class extension."""
@@ -892,11 +1033,11 @@ def _format_class_extension(cls: ClassExtension) -> list[str]:
         lines.append(f"    - New Comments: {cls.add_comments}")
 
     if cls.add_object_properties:
-        obj_props_str = ', '.join(cls.add_object_properties)
+        obj_props_str = ", ".join(cls.add_object_properties)
         lines.append(f"    - Added Object Properties: {obj_props_str}")
 
     if cls.add_datatype_properties:
-        data_props_str = ', '.join(cls.add_datatype_properties)
+        data_props_str = ", ".join(cls.add_datatype_properties)
         lines.append(f"    - Added Datatype Properties: {data_props_str}")
 
     if cls.property_usage_restrictions:
@@ -919,13 +1060,17 @@ def _format_class_extension(cls: ClassExtension) -> list[str]:
                     range_str = usage.range_override
                 constraint_parts.append(f"range: {range_str}")
 
-            constraint_text = ', '.join(constraint_parts) if constraint_parts else "none"
+            constraint_text = (
+                ", ".join(constraint_parts) if constraint_parts else "none"
+            )
             lines.append(f"        • {usage.property_name}: {constraint_text}")
 
     return lines
 
-def pretty_print_ontology_patch_schema(schema: OntologyPatchSchema, ontology_name: str, output_path: str):
+
+def pretty_print_ontology_patch_schema(
+    schema: OntologyPatchSchema, ontology_name: str, output_path: str
+):
     lines = _format_ontology_patch_schema_for_print(schema, ontology_name)
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
-
