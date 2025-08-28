@@ -98,7 +98,7 @@ def generate_script_docstring(
     if fresh_llm_generation:
         lines = [
             '"""',
-            "Auto-generated Pydantic/OGM models from the LLM-based Ontology Generation Agent in `akg/automated_concept_generation`",
+            "Auto-generated Pydantic/OGM models from the LLM-based Ontology Generation Agent in `akg/automated_ontology_generation`",
             f"Generated (UTC): {timestamp}",
             "",
             "Ontologies:",
