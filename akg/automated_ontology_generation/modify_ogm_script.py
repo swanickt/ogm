@@ -10,20 +10,24 @@ Applies an `OntologyPatchSchema` to an existing OGM-based Python module by:
 
 Design Notes:
 -------------
-- Import unification: de-duplicates exact imports and merges compatible `from ... import ...` lines
+- Import unification: de-duplicates exact imports and merges compatible `import ...`, `from ... import ...`, and multi-import (seperated by semi-colons) lines
 - Property insertion: respects object vs datatype sections (class- and factory-based) and maintains a stable placement heuristic.
 - Decorator targeting: keeps the OLD module’s decorator base (if present); otherwise uses the resolved ontology class name from the metamodel.
+
+LibCST References:
+-----------------
+- https://libcst.readthedocs.io/en/latest/index.html
+- https://libcst.readthedocs.io/_/downloads/en/latest/pdf/
 """
 
 from __future__ import annotations
 
 import ast
 import tempfile
-import textwrap
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Set, Tuple, cast
+from typing import Dict, List, Literal, Optional, Tuple, cast
 import re
 
 import libcst as cst
@@ -32,6 +36,8 @@ from akg.automated_ontology_generation.modify_ogm_import_resolution import (
     ImportSig,
     import_signature,
     merge_importfrom_nodes,
+    merge_import_nodes,
+    import_signature_from_small,
 )
 from akg.automated_ontology_generation.ontology_schema import OntologyPatchSchema
 from akg.automated_ontology_generation.LLM_schema_to_parser_metamodels import (
@@ -49,6 +55,22 @@ from akg.parser.metamodels import Metamodel
 
 @dataclass
 class PropertySymbol:
+    """
+    Factory-created property symbol assignment.
+
+    Represents a line like:
+        givenName = Ontology.create_datatype_property("givenName")
+
+    Attributes
+    ----------
+    node:
+        The `libcst.Assign` node for the assignment.
+    name:
+        The symbol on the LHS.
+    kind:
+        Either "object" or "datatype".
+    """
+
     node: cst.Assign  # the "name = Ontology.create_*_property('name')" assign
     name: str  # LHS symbol name
     kind: Literal["object", "datatype"]
@@ -58,7 +80,8 @@ class PropertySymbol:
 class ClassInformation:
     """
     Snapshot of a class as parsed by LibCST.
-    For OGM property classes, `is_property` is True and `property_kind` is set.
+
+    For OGM property classes, `is_property` is `True` and `property_kind` is set accordingly.
     """
 
     node: cst.ClassDef  # actual LibCST node
@@ -75,7 +98,9 @@ class ClassInformation:
         str, str
     ]  # field_name -> property_class_name (from @ontology.irirefs)
     is_property: bool
-    property_kind: Optional[Literal["object", "datatype"]]  # None for concept classes
+    property_kind: Optional[
+        Literal["object", "datatype"]
+    ]  # None for concept/type classes
 
 
 # Snapshot of the whole Python module as parsed by LibCST
@@ -135,7 +160,7 @@ def _ensure_trailing_nl(s: str) -> str:
     return s if s.endswith("\n") else s + "\n"
 
 
-def _to_name(x):
+def _to_name(x) -> Optional[str]:
     return x if isinstance(x, str) else getattr(x, "name", None)
 
 
@@ -148,17 +173,6 @@ def _literal_str_value(ss: cst.SimpleString) -> Optional[str]:
         return ast.literal_eval(ss.value)
     except Exception:
         return None
-
-
-def _imports_signature(mod: cst.Module, stmt: cst.SimpleStatementLine) -> Optional[str]:
-    """
-    Check if a SimpleStatementLine node (a single logical line of code) is an import statement,
-    and if so, return it as a string.
-    """
-    code = mod.code_for_node(stmt).strip()
-    if code.startswith("import ") or code.startswith("from "):
-        return code
-    return None
 
 
 def _is_irirefs_for_ontology(dec: cst.Decorator, ontology_name: str) -> bool:
@@ -177,17 +191,23 @@ def _is_irirefs_for_ontology(dec: cst.Decorator, ontology_name: str) -> bool:
     )
 
 
+# -------------------------- indexing --------------------------
+
 # take a parsed LibCST module and build a ModuleIndex object
 def index_module(mod: cst.Module, ontology_name: str) -> ModuleIndex:
     """
     Build a structured index of a module:
       - classes (with bases/docstring/annotated fields)
+      - property factory methods
       - import statements
+
+    The result reflects the current surface of the module and is used during
+    splicing to place nodes deterministically and update decorators/fields.
     """
     # Initialize accumulators
-    classes = {}
-    order = []
-    imports = []
+    classes: dict[str, ClassInformation] = {}
+    order: list[str] = []
+    imports: list[cst.SimpleStatementLine] = []
 
     object_properties: Dict[str, ClassInformation] = {}
     datatype_properties: Dict[str, ClassInformation] = {}
@@ -200,10 +220,7 @@ def index_module(mod: cst.Module, ontology_name: str) -> ModuleIndex:
     for stmt in mod.body:
         # -------- imports (lives on SimpleStatementLine) --------
         if isinstance(stmt, cst.SimpleStatementLine):
-            sig = _imports_signature(
-                mod, stmt
-            )  # check if code line is an import statement
-            if sig:
+            if any(isinstance(s, (cst.Import, cst.ImportFrom)) for s in stmt.body):
                 imports.append(stmt)
 
             # Detect: name = OntologyName.create_*_property(...)
@@ -275,21 +292,17 @@ def index_module(mod: cst.Module, ontology_name: str) -> ModuleIndex:
 
             # decorators & @<ontology>.irirefs(...) kwargs
             decorators = list(stmt.decorators or [])
-            irirefs_kwargs: Dict[str, str] = {}
+            irirefs_kwargs: dict[str, str] = {}
             for dec in decorators:
                 if _is_irirefs_for_ontology(dec, ontology_name):
                     call = cast(cst.Call, dec.decorator)
                     for arg in call.args:
                         if arg.keyword is None:
-                            continue
-                        key = arg.keyword.value  # field name on the class
-                        # Value must be a bare Name (the property class name we refer to)
+                            continue  # skip positional args
+                        key = arg.keyword.value  # `Name.value` -> str
+                        # Accept only a bare identifier as the value (the property class name)
                         if isinstance(arg.value, cst.Name):
-                            val_name = arg.value.value
-                        else:
-                            continue
-                        if isinstance(key, str) and isinstance(val_name, str):
-                            irirefs_kwargs[key] = val_name
+                            irirefs_kwargs[key] = arg.value.value
 
             # build a ClassInformation snapshot for this class
             info = ClassInformation(
@@ -396,58 +409,47 @@ def resolve_ontology_identity(metamodel, requested: Optional[str]) -> Tuple[str,
     if not metamodel.ontologies:
         raise ValueError("Metamodel has no ontologies.")
 
-    # First pass: build candidates
-    # metamodel.ontologies: Dict[str, OntologyInfo]
-    candidates = []  # list of tuples (iri_key, ont)
-    for iri_key, ont in metamodel.ontologies.items():
-        candidates.append((iri_key, ont))
+    candidates = list(metamodel.ontologies.items())  # (iri_key, OntologyInfo)
 
-    # Try exact matches in order of most explicit to least
-    def match():
-        if requested:
-            # 1) python_name
-            for iri_key, ont in candidates:
-                if getattr(ont, "python_name", None) == requested:
-                    return ont.python_name, iri_key
-            # 2) exact IRI match (dict key)
-            for iri_key, ont in candidates:
-                if iri_key == requested:
-                    # ontology class name may be derived; prefer python_name if present, else last seg
-                    deco = getattr(ont, "python_name", None) or _last_segment_from_iri(
-                        iri_key
-                    )
-                    return deco, iri_key
-            # 3) ont.namespace_iri
-            for iri_key, ont in candidates:
-                if getattr(ont, "namespace_iri", None) == requested:
-                    deco = getattr(ont, "python_name", None) or _last_segment_from_iri(
-                        iri_key
-                    )
-                    return deco, iri_key
-            # 4) last seg of iri or namespace
-            for iri_key, ont in candidates:
-                if _last_segment_from_iri(iri_key) == requested:
-                    deco = getattr(ont, "python_name", None) or requested
-                    return deco, iri_key
-                ns = getattr(ont, "namespace_iri", None)
-                if isinstance(ns, str) and _last_segment_from_iri(ns) == requested:
-                    deco = getattr(ont, "python_name", None) or requested
-                    return deco, iri_key
-            # 5) prefix (if present)
-            for iri_key, ont in candidates:
-                if getattr(ont, "prefix", None) == requested:
-                    deco = getattr(ont, "python_name", None) or _last_segment_from_iri(
-                        iri_key
-                    )
-                    return deco, iri_key
+    if requested:
+        # 1) python_name
+        for iri_key, ont in candidates:
+            if getattr(ont, "python_name", None) == requested:
+                return ont.python_name, iri_key
+        # 2) exact IRI match
+        for iri_key, ont in candidates:
+            if iri_key == requested:
+                deco = getattr(ont, "python_name", None) or _last_segment_from_iri(
+                    iri_key
+                )
+                return deco, iri_key
+        # 3) namespace_iri
+        for iri_key, ont in candidates:
+            if getattr(ont, "namespace_iri", None) == requested:
+                deco = getattr(ont, "python_name", None) or _last_segment_from_iri(
+                    iri_key
+                )
+                return deco, iri_key
+        # 4) last segment of iri or namespace
+        for iri_key, ont in candidates:
+            if _last_segment_from_iri(iri_key) == requested:
+                deco = getattr(ont, "python_name", None) or requested
+                return deco, iri_key
+            ns = getattr(ont, "namespace_iri", None)
+            if isinstance(ns, str) and _last_segment_from_iri(ns) == requested:
+                deco = getattr(ont, "python_name", None) or requested
+                return deco, iri_key
+        # 5) prefix
+        for iri_key, ont in candidates:
+            if getattr(ont, "prefix", None) == requested:
+                deco = getattr(ont, "python_name", None) or _last_segment_from_iri(
+                    iri_key
+                )
+                return deco, iri_key
 
-        # Fallback: first ontology deterministically
-        iri_key, ont = candidates[0]
-        deco = getattr(ont, "python_name", None) or _last_segment_from_iri(iri_key)
-        return deco, iri_key
-
-    decorator_class_name, root_iri = match()
-    return decorator_class_name, root_iri
+    iri_key, ont = candidates[0]
+    deco = getattr(ont, "python_name", None) or _last_segment_from_iri(iri_key)
+    return deco, iri_key
 
 
 def detect_decorator_target_from_old_module(mod: cst.Module) -> Optional[str]:
@@ -709,29 +711,6 @@ def _build_bump_content(version: str) -> str:
     return f"Updated by Ontology Agent at {timestamp} to version: {version}"
 
 
-def _triple_quoted_token(text: str, indent: str = "    ") -> str:
-    """
-    Build a triple-quoted string token whose content lines and closing quotes
-    are visually aligned with the class indentation.
-
-    Example result in source:
-        <indent>'''
-        <indent>line 1
-        <indent>line 2
-        <indent>'''
-    """
-    # Normalize any existing indentation in `text`, then re-indent consistently
-    lines = textwrap.dedent(text).splitlines()
-    inner = "\n".join((indent + ln) if ln else indent for ln in lines)
-    return f'"""\n{inner}\n{indent}"""'
-
-
-def _indent_docstring_body(text: str, indent: str = "    ") -> str:
-    """Indent each non-empty line of a docstring body for nicer in-code formatting."""
-    lines = text.splitlines() or [""]
-    return "\n".join((indent + ln) if ln.strip() else indent for ln in lines)
-
-
 def _to_safe_triple_quoted(text: str) -> cst.SimpleString:
     """Choose a triple-quote style and wrap without adding extra leading blanks."""
     if '"""' not in text:
@@ -773,10 +752,7 @@ def upsert_class_docstring_bump(
     Insert or update the ontology class docstring with exactly one blank line
     before the 'Updated by ...' line (if there is other content), and no leading gap.
     """
-    bump_line = (
-        "Updated by Ontology Agent at "
-        f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} to version: {new_version}"
-    )
+    bump_line = _build_bump_content(new_version)
 
     class DocstringBumpTransformer(cst.CSTTransformer):
         def leave_ClassDef(
@@ -919,6 +895,11 @@ def extract_from_generated(
     )
 
 
+# ==========================================================
+# ===================== CST patcher ========================
+# ==========================================================
+
+
 class CSTPatchApplier(cst.CSTTransformer):
     """
     Splice nodes from NEW script into OLD script:
@@ -943,16 +924,7 @@ class CSTPatchApplier(cst.CSTTransformer):
         self.ontology_name = ontology_name
         self.insert_after = insert_after or {}
 
-    # ---- helpers ----
-
-    def _format_irirefs_args(self, pairs: dict[str, str]) -> list[cst.Arg]:
-        """Return args sorted by key, each on its own line."""
-        args = []
-        for k, v in sorted(pairs.items()):
-            args.append(
-                cst.Arg(value=cst.Name(v), keyword=cst.Name(k), comma=cst.Comma())
-            )
-        return args
+    # -------------------------- import logic --------------------------
 
     @staticmethod
     def _imports_insert_point(mod: cst.Module) -> int:
@@ -1039,50 +1011,104 @@ class CSTPatchApplier(cst.CSTTransformer):
                         out.append((i, stmt, sig))
             return out
 
-        old_imps = _collect_imports(old_body)
+        def _collect_import_sigs(body: list[cst.CSTNode]) -> set[ImportSig]:
+            """
+            Collect signatures for ALL import small statements, including those in
+            semicolon lines. Use ONLY for dedupe checks, not for merge targets.
+            """
+            sigs: set[ImportSig] = set()
+            for stmt in body:
+                if not isinstance(stmt, cst.SimpleStatementLine):
+                    continue
+                if len(stmt.body) == 1:
+                    sig = import_signature(stmt)
+                    if sig:
+                        sigs.add(sig)
+                else:
+                    # harvest each small statement on the line
+                    for small in stmt.body:
+                        if isinstance(small, (cst.Import, cst.ImportFrom)):
+                            sig = import_signature_from_small(
+                                small
+                            )  # re-use your helper
+                            if sig:
+                                sigs.add(sig)
+            return sigs
 
-        # Index by exact signature for quick dedupe
-        old_sig_set: Set[ImportSig] = {sig for (_, _, sig) in old_imps}
+        def _split_import_line_to_singletons(
+            line: cst.SimpleStatementLine,
+        ) -> list[cst.SimpleStatementLine]:
+            """
+            If `line` contains multiple small statements (semicolon-separated),
+            return one SimpleStatementLine per import/import-from small statement.
+            Otherwise return [line].
+            """
+            if len(line.body) == 1:
+                return [line]
 
-        # 3) For each NEW import, either skip, merge, or queue for insertion
-        queued_new: List[cst.SimpleStatementLine] = []
+            singles: list[cst.SimpleStatementLine] = []
+            for small in line.body:
+                if isinstance(small, (cst.Import, cst.ImportFrom)):
+                    singles.append(cst.SimpleStatementLine(body=(small,)))
+            return singles
+
+        old_imps = _collect_imports(old_body)  # merge targets
+        old_sig_set: set[ImportSig] = _collect_import_sigs(old_body)  # dedupe set
+
+        # 3) Process NEW imports
+        queued_new: list[cst.SimpleStatementLine] = []
         body_changed = False
 
-        for new_imp in self.new_module.imports:
-            if len(new_imp.body) != 1:
-                continue
-            new_sig = import_signature(new_imp)
-            if not new_sig:
-                continue
+        for line in self.new_module.imports:
+            for new_imp in _split_import_line_to_singletons(line):
+                new_sig = import_signature(new_imp)
+                if not new_sig:
+                    continue
 
-            # exact duplicate? skip
-            if new_sig in old_sig_set:
-                continue
+                # exact duplicate? skip
+                if new_sig in old_sig_set:
+                    continue
 
-            # try to MERGE with an existing "from" import with same (level,module)
-            if isinstance(new_imp.body[0], cst.ImportFrom):
-                merged = False
-                for i, stmt, sig in _collect_imports(old_body):
-                    if sig.kind == "from" and (sig.level, sig.module) == (
-                        new_sig.level,
-                        new_sig.module,
-                    ):
-                        maybe = merge_importfrom_nodes(stmt.body[0], new_imp.body[0])  # type: ignore[arg-type]
-                        if maybe is not None:
-                            old_body[i] = stmt.with_changes(body=(maybe,))
-                            body_changed = True
-                            # update signature set: rebuild for this line
-                            old_imps = _collect_imports(old_body)
-                            old_sig_set = {s for (_, _, s) in old_imps}
-                            merged = True
-                            break
-                if merged:
-                    continue  # merged; do not insert a new line
+                # try to MERGE with an existing "from" import with same (level,module)
+                if isinstance(new_imp.body[0], cst.ImportFrom):
+                    merged = False
+                    for i, stmt, sig in _collect_imports(old_body):
+                        if sig.kind == "from" and (sig.level, sig.module) == (
+                            new_sig.level,
+                            new_sig.module,
+                        ):
+                            maybe = merge_importfrom_nodes(stmt.body[0], new_imp.body[0])  # type: ignore[arg-type]
+                            if maybe is not None:
+                                old_body[i] = stmt.with_changes(body=(maybe,))
+                                body_changed = True
+                                # refresh indices/signatures after mutation
+                                old_imps = _collect_imports(old_body)
+                                old_sig_set = _collect_import_sigs(old_body)
+                                merged = True
+                                break
+                    if merged:
+                        continue  # merged; do not insert a new line
 
-            # not mergeable → queue the whole new import line
-            queued_new.append(new_imp)
+                # try to MERGE with an existing top-level `import ...`
+                if isinstance(new_imp.body[0], cst.Import):
+                    merged = False
+                    for i, stmt, sig in _collect_imports(old_body):
+                        if sig.kind == "import":
+                            maybe = merge_import_nodes(stmt.body[0], new_imp.body[0])  # type: ignore[arg-type]
+                            if maybe is not None:
+                                old_body[i] = stmt.with_changes(body=(maybe,))
+                                body_changed = True
+                                old_imps = _collect_imports(old_body)
+                                old_sig_set = _collect_import_sigs(old_body)
+                                merged = True
+                                break
+                    if merged:
+                        continue
 
-        # 4) If we have new intro lines or queued inserts/merges, rebuild body
+                # not mergeable → queue this new import line for insertion
+                queued_new.append(new_imp)
+
+        # -- 4) If we have intro lines or queued inserts/merges, rebuild module body
         if new_intro_lines or queued_new or body_changed:
             insert_at = self._imports_insert_point(mod)
             new_body = (
@@ -1095,6 +1121,8 @@ class CSTPatchApplier(cst.CSTTransformer):
 
         return mod
 
+    # -------------------------- placement helpers --------------------------
+
     @staticmethod
     def _class_index_map(body: List[cst.CSTNode]) -> Dict[str, int]:
         out: Dict[str, int] = {}
@@ -1104,7 +1132,10 @@ class CSTPatchApplier(cst.CSTTransformer):
         return out
 
     def _choose_property_insert_position_by_kind(
-        self, body: List[cst.CSTNode], kind: Literal["object", "datatype"]
+        self,
+        mod: cst.Module,
+        body: List[cst.CSTNode],
+        kind: Literal["object", "datatype"],
     ) -> int:
         """
         Insert after the last property of the same kind (class-based or factory-based),
@@ -1153,7 +1184,7 @@ class CSTPatchApplier(cst.CSTTransformer):
             return other + 1
         if last_class >= 0:
             return last_class + 1
-        return self._imports_insert_point(self.old_module.module)
+        return self._imports_insert_point(mod)
 
     def _upsert_irirefs_kw(
         self, cls: cst.ClassDef, pairs: Dict[str, str]
@@ -1223,7 +1254,7 @@ class CSTPatchApplier(cst.CSTTransformer):
             node = _retarget_irirefs_decorator(node, self.ontology_name)
             node = _retarget_rdfs_is_defined_by(node, self.ontology_name)
             pos = self._choose_property_insert_position_by_kind(
-                body, cast(Literal["object", "datatype"], kind)
+                mod, body, cast(Literal["object", "datatype"], kind)
             )
             body.insert(pos, node)
             idx_map = self._class_index_map(body)
@@ -1301,7 +1332,7 @@ class CSTPatchApplier(cst.CSTTransformer):
                     if isinstance(b, cst.FunctionDef):
                         insert_at = i
                         break
-                body_items.insert(insert_at, cst.SimpleStatementLine(body=[new_prop]))
+                body_items.insert(insert_at, cst.SimpleStatementLine(body=(new_prop,)))
                 added_field_names.append(pname)
 
         cls_after_fields = updated_node.with_changes(
