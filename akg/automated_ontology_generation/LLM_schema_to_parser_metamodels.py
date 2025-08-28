@@ -1,26 +1,26 @@
 """
-LLM Schema -> Metamodel Conversion for OGM Pipeline
-===================================================
+LLM Schema → Parser Metamodel Conversion (for OGM pipeline)
+===========================================================
 Converts validated, LLM-authored ontology schemas into the internal metamodel
 used by the parser/post-processor and OGM code generator.
 
 Key Concepts & Purpose:
 -----------------------
-- Translates OntologySchema / OntologyPatchSchema (LLM-facing schemas) into `akg.parser` Metamodel structures.
+- Translates `OntologySchema` / `OntologyPatchSchema` (LLM-facing schemas from `ontology_schema.py`) into `akg.parser` Metamodel structures.
 - Preserves OWL-aligned semantics needed for OGM generation: domains, ranges, per-class property restrictions (cardinality, allValuesFrom), labels/comments, and basic property characteristics (e.g., transitivity).
-- Provides an additive `apply_ontology_patch` path that deep-copies an existing metamodel, applies changes safely, and validates references.
 
 Main Components:
 ----------------
-- **ontology_schema_to_metamodel**: End-to-end conversion of a complete `OntologySchema`.
-- **apply_ontology_patch**: Adds properties/classes and extends classes on top of a base metamodel.
-- **validate_ontology_patch**: Smoke-tests a patch by post-processing a tentative result. Checks whether the patch can be merged for code gen.
+- **ontology_schema_to_metamodel**: Build a fresh `Metamodel` (TBox only) from a complete `OntologySchema`.
+- **apply_ontology_patch**: Deep-copy and extend a metamodel with new properties/classes and class extensions (additive; no edits/removals).
+- **apply_ontology_patch_with_validation**: Non-raising variant of the above function that returns an accumulated list of errors and validation issues upon failure.
+- **validate_ontology_patch**: Apply the patch and run the metamodel post-processor.
 """
 
 from __future__ import annotations
 
 import copy
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from akg.automated_ontology_generation.ontology_schema import (
     ClassDefinition,
@@ -48,19 +48,27 @@ from akg.parser.metamodels import (
 class ConversionError(Exception):
     """Raised when schema -> metamodel conversion or patching fails."""
 
-    pass
-
 
 # =====================================================================
-# ==================== Conversion Helper Functions ====================
+# ======================== Conversion Helpers =========================
 # =====================================================================
+
+# Facet metadata
+_STRING_FACET_MAPPINGS = (
+    ("pattern", "xsd:string"),
+    ("length", "xsd:nonNegativeInteger"),
+    ("minLength", "xsd:nonNegativeInteger"),
+    ("maxLength", "xsd:nonNegativeInteger"),
+)
+
+_NUMERIC_FACET_FIELDS = ("minInclusive", "maxInclusive", "minExclusive", "maxExclusive")
 
 
 def _convert_object_property(
     prop: ObjectPropertyDefinition, ontology_namespace_iri: str
 ) -> PropertyInfo:
     """
-    Convert an `ObjectPropertyDefinition` to a `PropertyInfo` instance for the metamodel.
+    Convert an LLM schema `ObjectPropertyDefinition` to a `PropertyInfo` instance for the metamodel.
     """
     range_type_infos = []
     if isinstance(prop.range, list):
@@ -90,21 +98,12 @@ def _convert_datatype_property(
     prop: DatatypePropertyDefinition, ontology_namespace_iri: str
 ) -> PropertyInfo:
     """
-    Convert a `DatatypePropertyDefinition` to a `PropertyInfo` instance for the metamodel.
+    Convert an LLM schema `DatatypePropertyDefinition` to a `PropertyInfo` instance for the metamodel.
     """
-    range_type_infos = []
-    restriction = None
-
+    facets: List[DatatypeFacet] = []
     # String facets
-    facets = []
     if prop.string_facets is not None:
-        facet_mappings = [
-            ("pattern", "xsd:string"),
-            ("length", "xsd:nonNegativeInteger"),
-            ("minLength", "xsd:nonNegativeInteger"),
-            ("maxLength", "xsd:nonNegativeInteger"),
-        ]
-        for facet_name, facet_datatype in facet_mappings:
+        for facet_name, facet_datatype in _STRING_FACET_MAPPINGS:
             value = getattr(prop.string_facets, facet_name, None)
             if value is not None:
                 facets.append(
@@ -116,12 +115,7 @@ def _convert_datatype_property(
     # Numeric facets
     if prop.numeric_facets is not None:
         xsd_type = "xsd:integer" if prop.datatype_range == "int" else "xsd:float"
-        for facet_name in [
-            "minInclusive",
-            "maxInclusive",
-            "minExclusive",
-            "maxExclusive",
-        ]:
+        for facet_name in _NUMERIC_FACET_FIELDS:
             value = getattr(prop.numeric_facets, facet_name, None)
             if value is not None:
                 facets.append(
@@ -130,10 +124,13 @@ def _convert_datatype_property(
                     )
                 )
 
-    # Only single-type datatypes can have facets/restriction
+    # Only single-type datatypes can carry a restriction
+    restriction: Optional[DatatypeRestriction] = None
     if facets and isinstance(prop.datatype_range, str):
         restriction = DatatypeRestriction(base=prop.datatype_range, facets=facets)
 
+    # Build ranges
+    range_type_infos: List[TypeInfo] = []
     if isinstance(prop.datatype_range, list):
         for type_name in prop.datatype_range:
             range_type_infos.append(TypeInfo(name=type_name, is_datatype=True))
@@ -162,6 +159,29 @@ def _convert_datatype_property(
     )
 
 
+def _ensure_known_props(
+    cls_name: str,
+    obj_props: list[str],
+    dt_props: list[str],
+    properties: dict[str, PropertyInfo],
+) -> None:
+    """
+    Ensure all properties referenced by a class exist in the global property map.
+    """
+    missing_obj = [p for p in obj_props if p not in properties]
+    missing_dt = [p for p in dt_props if p not in properties]
+    if missing_obj or missing_dt:
+        problems = []
+        if missing_obj:
+            problems.append(f"unknown object properties: {missing_obj}")
+        if missing_dt:
+            problems.append(f"unknown datatype properties: {missing_dt}")
+        raise ConversionError(
+            f"[OntologySchema -> Metamodel] Class '{cls_name}' references "
+            + "; ".join(problems)
+        )
+
+
 def _process_class_property_usage_restrictions(
     cls_name: str, schema: OntologySchema, properties: Dict[str, PropertyInfo]
 ) -> List[RestrictionNode]:
@@ -172,7 +192,7 @@ def _process_class_property_usage_restrictions(
     if not cls:
         raise ConversionError(f"Class '{cls_name}' not found in schema")
 
-    restrictions = []
+    restrictions: List[RestrictionNode] = []
     used_property_names = set(cls.object_properties + cls.datatype_properties)
 
     for usage in cls.property_usage_restrictions:
@@ -225,29 +245,6 @@ def _process_class_property_usage_restrictions(
     return restrictions
 
 
-def _ensure_known_props(
-    cls_name: str,
-    obj_props: list[str],
-    dt_props: list[str],
-    properties: dict[str, PropertyInfo],
-) -> None:
-    """
-    Ensure all properties referenced by a class exist in the global property map.
-    """
-    missing_obj = [p for p in obj_props if p not in properties]
-    missing_dt = [p for p in dt_props if p not in properties]
-    if missing_obj or missing_dt:
-        problems = []
-        if missing_obj:
-            problems.append(f"unknown object properties: {missing_obj}")
-        if missing_dt:
-            problems.append(f"unknown datatype properties: {missing_dt}")
-        raise ConversionError(
-            f"[OntologySchema -> Metamodel] Class '{cls_name}' references "
-            + "; ".join(problems)
-        )
-
-
 def _sort_patch_classes_by_inheritance(
     classes: List[ClassDefinition], existing_metamodel: Metamodel
 ) -> List[ClassDefinition]:
@@ -263,7 +260,7 @@ def _sort_patch_classes_by_inheritance(
     class_map = {cls.name: cls for cls in classes}
 
     # Perform topological sort
-    sorted_list = []
+    sorted_list: List[ClassDefinition] = []
     remaining = set(class_map.keys())
 
     while remaining:
@@ -432,7 +429,7 @@ def apply_ontology_patch(
                     f"Class '{cls.name}' uses unknown datatype property '{prop_name}'"
                 )
 
-        restrictions = []
+        restrictions: List[RestrictionNode] = []
         used_property_names = set(cls.object_properties + cls.datatype_properties)
 
         for usage in cls.property_usage_restrictions:
@@ -620,6 +617,7 @@ def apply_ontology_patch(
     )
 
 
+# Non-raising patch apply (collect errors/warnings)
 def apply_ontology_patch_with_validation(
     base_metamodel: Metamodel, patch: OntologyPatchSchema, ontology_namespace_iri: str
 ) -> tuple[Optional[Metamodel], List[str], List[str]]:
@@ -627,10 +625,8 @@ def apply_ontology_patch_with_validation(
     Apply patch and collect all errors/warnings instead of raising.
     Returns: (patched_metamodel or None, errors, warnings)
     """
-    import copy
-
-    errors = []
-    warnings = []
+    errors: List[str] = []
+    warnings: List[str] = []
 
     # Deep copy to avoid mutating original
     metamodel = copy.deepcopy(base_metamodel)
@@ -704,7 +700,7 @@ def apply_ontology_patch_with_validation(
                 )
 
         # Process restrictions
-        restrictions = []
+        restrictions: List[RestrictionNode] = []
         used_property_names = set(cls.object_properties + cls.datatype_properties)
 
         for usage in cls.property_usage_restrictions:
