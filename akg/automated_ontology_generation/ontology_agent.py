@@ -164,7 +164,6 @@ class OntologyGenerationState:
     # review loop control
     max_review_iterations: int = 6
     current_review_iteration: int = 0
-    review_choice: Optional[Literal["accept", "refine", "edit_json"]] = None
 
 
 # ==========================================================
@@ -247,8 +246,8 @@ def get_class_details(
         elif patch and any(c.name == name for c in patch.add_classes):
             cls = next(c for c in patch.add_classes if c.name == name)
             results[name] = {
-                "SOURCE": "PATCH_ADDITION - YOU ARE ADDING THIS",
-                "ALLOWED_ACTION": "You can modify this in your current patch",
+                "SOURCE": "PATCH_ADDITION - YOU ARE ADDING THIS CLASS",
+                "ALLOWED_ACTION": "You can modify this class in your current patch",
                 "DETAILS": cls.model_dump(exclude_none=True, exclude_defaults=True),
             }
 
@@ -317,8 +316,8 @@ def get_property_details(
         elif patch and any(p.name == name for p in patch.add_object_properties):
             prop = next(p for p in patch.add_object_properties if p.name == name)
             results[name] = {
-                "SOURCE": "PATCH_ADDITION - YOU ARE ADDING THIS",
-                "ALLOWED_ACTION": "You can modify this in your current patch",
+                "SOURCE": "PATCH_ADDITION - YOU ARE ADDING THIS OBJECT PROPERTY",
+                "ALLOWED_ACTION": "You can modify this property in your current patch",
                 "PROPERTY_TYPE": "object_property",
                 "DETAILS": prop.model_dump(exclude_none=True, exclude_defaults=True),
             }
@@ -326,8 +325,8 @@ def get_property_details(
         elif patch and any(p.name == name for p in patch.add_datatype_properties):
             prop = next(p for p in patch.add_datatype_properties if p.name == name)
             results[name] = {
-                "SOURCE": "PATCH_ADDITION - YOU ARE ADDING THIS",
-                "ALLOWED_ACTION": "You can modify this in your current patch",
+                "SOURCE": "PATCH_ADDITION - YOU ARE ADDING THIS DATATYPE PROPERTY",
+                "ALLOWED_ACTION": "You can modify this property in your current patch",
                 "PROPERTY_TYPE": "datatype_property",
                 "DETAILS": prop.model_dump(exclude_none=True, exclude_defaults=True),
             }
@@ -353,8 +352,8 @@ def validate_patch(
 
     Contract:
       - Use this tool after drafting a patch to check whether it is correct.
-      - If status == VALID: return the same OntologyPatchSchema JSON as your final output.
-      - If status == INVALID: revise your patch and validate again until it becomes VALID.
+      - If "status" == "VALID": return the same OntologyPatchSchema JSON as your final output.
+      - If "status" == "INVALID": revise your patch and validate again until it becomes VALID.
 
 
     IMPORTANT: This tool only CHECKS your patch. After validation succeeds, you must
@@ -375,7 +374,18 @@ def validate_patch(
     base_metamodel = ctx.deps.original_metamodel
 
     # Get namespace
-    ontology_namespace_iri = list(base_metamodel.ontologies.values())[0].namespace_iri
+    ontology_namespace_iri = None
+    for iri, ont in base_metamodel.ontologies.items():
+        if ont.python_name == ctx.deps.ontology_name:
+            ontology_namespace_iri = iri
+            break
+    if ontology_namespace_iri is None:
+        if len(base_metamodel.ontologies) == 1:
+            ontology_namespace_iri = next(iter(base_metamodel.ontologies.keys()))
+        else:
+            raise ValueError(
+                "Ambiguous ontology namespace: specify the ontology_name or disambiguate ontologies."
+            )
 
     # Apply patch with error accumulation
     patched_metamodel, errors, warnings = apply_ontology_patch_with_validation(
@@ -383,21 +393,23 @@ def validate_patch(
     )
 
     # Try post-processing if no errors so far
-    post_process_error = None
+    post_processing_error = None
     if patched_metamodel and not errors:
         try:
             post_process_metamodel(patched_metamodel)
         except Exception as e:
-            post_process_error = str(e)
+            post_processing_error = str(e)
 
     # Build report
     report = {
-        "status": "INVALID" if (errors or post_process_error or warnings) else "VALID",
+        "status": "INVALID"
+        if (errors or post_processing_error or warnings)
+        else "VALID",
         "errors": errors + warnings,
-        "post_processing_error": post_process_error,
+        "post_processing_error": post_processing_error,
         "summary": {
             "error_count": len(errors) + len(warnings),
-            "can_proceed": not errors and not post_process_error,
+            "can_use_patch_as_output": not errors and not post_processing_error,
         },
     }
 
@@ -407,7 +419,7 @@ def validate_patch(
             "object_properties": [p.name for p in patch.add_object_properties],
             "datatype_properties": [p.name for p in patch.add_datatype_properties],
         },
-        "extends": {
+        "properties_added_to_existing_classes": {
             c.class_name: len(c.add_object_properties) + len(c.add_datatype_properties)
             for c in patch.extend_classes
         },
@@ -424,7 +436,9 @@ def validate_patch(
 
 @dataclass
 class ChooseGenerationOrPatch(BaseNode[OntologyGenerationState]):
-    """First step: choose mode and reasoning effort."""
+    """
+    First step: choose mode and reasoning effort.
+    """
 
     async def run(
         self, ctx: GraphRunContext[OntologyGenerationState]
@@ -456,7 +470,9 @@ class ChooseGenerationOrPatch(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class CollectPatchRequirements(BaseNode[OntologyGenerationState]):
-    """Collect inputs for patch mode (OGM path, ontology name, prompt, input files)."""
+    """
+    Collect inputs for patch mode (OGM path, ontology name, prompt, input files).
+    """
 
     async def run(
         self, ctx: GraphRunContext[OntologyGenerationState]
@@ -550,7 +566,9 @@ class CollectPatchRequirements(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class CollectGenerationRequirements(BaseNode[OntologyGenerationState]):
-    """Collect inputs for generation mode (prompt, name, domain, files)."""
+    """
+    Collect inputs for generation mode (prompt, name, domain, files).
+    """
 
     async def run(
         self, ctx: GraphRunContext[OntologyGenerationState]
@@ -622,7 +640,9 @@ class CollectGenerationRequirements(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class ValidateUserRequirements(BaseNode[OntologyGenerationState]):
-    """Validate file inputs and identifier hygiene before executing the chosen flow."""
+    """
+    Validate file inputs and identifier hygiene before executing the chosen flow.
+    """
 
     async def run(
         self, ctx: GraphRunContext[OntologyGenerationState]
@@ -677,23 +697,11 @@ class ValidateUserRequirements(BaseNode[OntologyGenerationState]):
                     )
 
         # Name hygiene
-        if ctx.state.ontology_domain and (
-            not ctx.state.ontology_domain.isidentifier()
-            or keyword.iskeyword(ctx.state.ontology_domain)
-        ):
-            print(
-                f"'{ctx.state.ontology_domain}' is not a valid Python identifier. Please retry."
-            )
-            return (
-                CollectGenerationRequirements()
-                if ctx.state.mode == "generate"
-                else CollectPatchRequirements()
-            )
-
         if ctx.state.mode == "generate" and ctx.state.ontology_name:
             n = ctx.state.ontology_name
             if not n.isidentifier() or keyword.iskeyword(n):
                 print(f"'{n}' is not a valid Python identifier. Please retry.")
+                ctx.state.ontology_name = None
                 return CollectGenerationRequirements()
 
         if ctx.state.mode == "patch":
@@ -725,7 +733,9 @@ class ValidateUserRequirements(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class GenerateInitialOntologySchema(BaseNode[OntologyGenerationState]):
-    """Call the generation agent and capture the initial OntologySchema."""
+    """
+    Call the generation agent and capture the initial OntologySchema.
+    """
 
     async def run(
         self, ctx: GraphRunContext[OntologyGenerationState]
@@ -755,7 +765,9 @@ class GenerateInitialOntologySchema(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class GenerateInitialOntologyPatch(BaseNode[OntologyGenerationState]):
-    """Call the patch agent and capture the initial OntologyPatchSchema."""
+    """
+    Call the patch agent and capture the initial OntologyPatchSchema.
+    """
 
     async def run(
         self, ctx: GraphRunContext[OntologyGenerationState]
@@ -787,7 +799,9 @@ class GenerateInitialOntologyPatch(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class ReviewOntologySchema(BaseNode[OntologyGenerationState]):
-    """Write schema review artifacts and ask the user to re-prompt, edit JSON, or accept."""
+    """
+    Write schema review artifacts and ask the user to re-prompt, edit JSON, or accept.
+    """
 
     async def run(
         self, ctx: GraphRunContext[OntologyGenerationState]
@@ -856,7 +870,9 @@ class ReviewOntologySchema(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class ReviewOntologyPatch(BaseNode[OntologyGenerationState]):
-    """Write patch review artifacts and ask the user to re-prompt, edit JSON, or accept."""
+    """
+    Write patch review artifacts and ask the user to re-prompt, edit JSON, or accept.
+    """
 
     async def run(
         self, ctx: GraphRunContext[OntologyGenerationState]
@@ -943,7 +959,9 @@ class ReviewOntologyPatch(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class ManualRevision(BaseNode[OntologyGenerationState]):
-    """Reload and validate a user-edited JSON (schema or patch)."""
+    """
+    Reload and validate a user-edited JSON (schema or patch).
+    """
 
     json_path: Path
 
@@ -1021,7 +1039,9 @@ class ManualRevision(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class AgentRevision(BaseNode[OntologyGenerationState]):
-    """Ask for natural-language feedback, call the appropriate agent, and loop back to review."""
+    """
+    Ask for natural-language feedback, call the appropriate agent, and loop back to review.
+    """
 
     async def run(
         self, ctx: GraphRunContext[OntologyGenerationState]
@@ -1065,7 +1085,9 @@ class AgentRevision(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class FinalizeAcceptedPatch(BaseNode[OntologyGenerationState]):
-    """Apply the accepted patch to source, bump version, and write output."""
+    """
+    Apply the accepted patch to source, bump version, and write output.
+    """
 
     async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> End:
         print("\n====== Patch accepted ======")
@@ -1159,10 +1181,16 @@ class FinalizeAcceptedPatch(BaseNode[OntologyGenerationState]):
 
 @dataclass
 class FinalizeAcceptedOntology(BaseNode[OntologyGenerationState]):
-    """Emit the final OGM script for a generated ontology and finalize version info."""
+    """
+    Emit the final OGM script for a generated ontology and finalize version info.
+    """
 
     async def run(self, ctx: GraphRunContext[OntologyGenerationState]) -> End:
         print("\n====== Ontology accepted ======")
+
+        if not ctx.state.proposed_ontology:
+            print("\n[error] No schema present in state. Cannot finalize.")
+            return End(None)
 
         print("\n====== Converting schema to metamodel for akg.parser... ======")
         final_metamodel = ontology_schema_to_metamodel(ctx.state.proposed_ontology)
@@ -1241,14 +1269,16 @@ ontology_agent_graph = Graph(
     ]
 )
 
-ontology_agent_graph.mermaid_save(
-    Path("ontology_agent_graph.svg"),
-    title="Execution Graph for Ontology Agent",
-    direction="TB",
-)
+# ==========================================================
+# ================== Main Entry Point ======================
+# ==========================================================
 
 
 async def main() -> None:
+    """
+    Main entrypoint for CLI execution.
+    """
+
     # Create temp directory in current working directory
     tmpdir = Path.cwd() / f"ontology_agent_files_{uuid4().hex[:6]}"
     tmpdir.mkdir(exist_ok=True)  # Create directory (if it doesn't already exist)
@@ -1261,4 +1291,9 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    ontology_agent_graph.mermaid_save(
+        Path("ontology_agent_graph.svg"),
+        title="Execution Graph for Ontology Agent",
+        direction="TB",
+    )
     asyncio.run(main())
