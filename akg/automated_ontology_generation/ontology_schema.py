@@ -174,16 +174,18 @@ def _normalize_literal_alias(alias: str) -> str:
         raise OntologySchemaValidationError(f"Unsupported datatype alias: '{alias}'.")
 
 
-# Small utility used in multiple validators
-@dataclass(frozen=True)
-class _Setify:
-    @staticmethod
-    def to_set(x: Optional[Union[str, Iterable[str]]]) -> Optional[set[str]]:
-        if x is None:
-            return None
-        if isinstance(x, str):
-            return {x}
-        return set(x)
+def _setify(x: Optional[Union[str, Iterable[str]]]) -> Optional[set[str]]:
+    """
+    Convert a string or iterable of strings to a set of strings.
+    - None → None
+    - str → {str}
+    - iterable of str → set(strs)
+    """
+    if x is None:
+        return None
+    if isinstance(x, str):
+        return {x}
+    return set(x)
 
 
 # ===================================================================================
@@ -382,6 +384,9 @@ class DatatypePropertyDefinition(BaseModel):
     )
 
 
+# ---------------- Class Definitions ----------------
+
+
 class PropertyUsageRestriction(BaseModel):
     """
     Per-class constraints for a given property, overriding/restricting the property's general definition.
@@ -442,6 +447,10 @@ class PropertyUsageRestriction(BaseModel):
                     f"Property '{self.property_name}': min_cardinality ({self.min_cardinality}) cannot exceed max_cardinality ({self.max_cardinality})"
                 )
         return self
+
+    model_config = ConfigDict(
+        extra="forbid", json_schema_extra={"description": __doc__}
+    )
 
 
 class ClassDefinition(BaseModel):
@@ -509,6 +518,9 @@ class ClassDefinition(BaseModel):
     model_config = ConfigDict(
         extra="forbid", json_schema_extra={"description": __doc__}
     )
+
+
+# ---------------- Ontology Definitions ----------------
 
 
 class OntologySchema(BaseModel):
@@ -615,12 +627,10 @@ class OntologySchema(BaseModel):
                     keeping_list.append(restr)
                     continue
                 # No cardinality stuff means only range override matters
-                override_set = _Setify.to_set(restr.range_override)
+                override_set = _setify(restr.range_override)
                 if override_set is None:
                     continue
-                declared_set = _Setify.to_set(
-                    self._lookup_declared_range(restr.property_name)
-                )
+                declared_set = _setify(self._lookup_declared_range(restr.property_name))
                 if declared_set is not None and override_set == declared_set:
                     # redundant repeat of declared range -> drop
                     continue
@@ -683,7 +693,7 @@ class OntologySchema(BaseModel):
                         )
 
                     # 2) subset-of-declared-range
-                    declared_names = _Setify.to_set(obj_props[prop].range)
+                    declared_names = _setify(obj_props[prop].range)
                     for rc in ov:
                         if not _allowed_by_declared(rc, declared_names):
                             raise OntologySchemaValidationError(
@@ -706,7 +716,7 @@ class OntologySchema(BaseModel):
 
                     ov = usage.range_override
                     declared = dt_props[prop].datatype_range
-                    if not _Setify.to_set(ov).issubset(_Setify.to_set(declared)):
+                    if not _setify(ov).issubset(_setify(declared)):
                         raise OntologySchemaValidationError(
                             f"Class '{cls.name}': datatype override for '{prop}' {ov} is not a subset of declared range {declared}"
                         )
