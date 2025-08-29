@@ -835,13 +835,9 @@ def test_add_class_uses_unknown_datatype_property_error():
 
 def test_add_class_restriction_for_undeclared_property_error():
     # ClassDefinition schema itself forbids adding a restriction for a property the class didn't declare.
-    try:
-        from pydantic_core import ValidationError as PydanticValidationError
-    except Exception:  # pragma: no cover
-        from pydantic import ValidationError as PydanticValidationError
 
     # Property 'p' is referenced in a restriction but not listed in object/datatype properties -> schema error on construct
-    with pytest.raises(PydanticValidationError) as ei:
+    with pytest.raises(ValidationError) as ei:
         _ = ClassDefinition(
             name="C",
             object_properties=[],

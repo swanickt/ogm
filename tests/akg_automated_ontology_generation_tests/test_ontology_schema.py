@@ -1,3 +1,4 @@
+import builtins
 import math
 
 import pytest
@@ -1807,7 +1808,6 @@ def test_pipeline_import_error_soft_fail(monkeypatch):
     data = make_mock_ontology_schema(has_props=True)
 
     # Patch builtins.__import__ to raise ImportError ONLY for the two pipeline modules
-    import builtins
 
     real_import = builtins.__import__
 
