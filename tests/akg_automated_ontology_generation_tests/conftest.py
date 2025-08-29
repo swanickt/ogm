@@ -1,7 +1,18 @@
 import sys
 import types
+from types import SimpleNamespace
 
 from rdflib import Graph
+
+from akg.automated_ontology_generation.ontology_schema import OntologyPatchSchema
+from akg.parser.metamodels import (
+    ClassInfo,
+    InstanceInfo,
+    Metamodel,
+    OntologyInfo,
+    PropertyInfo,
+    TypeInfo,
+)
 
 
 # ==========================================================
@@ -271,3 +282,163 @@ def _parse_ttl_to_graph(ttl: str) -> Graph:
     g = Graph()
     g.parse(data=ttl, format="turtle")
     return g
+
+
+# ==========================================================
+# == Helpers for test_LLM_schema_to_parser_metamodels.py ===
+# ==========================================================
+
+
+class _FakePropertyUsageRestriction:
+    def __init__(
+        self,
+        *,
+        property_name: str,
+        range_override=None,  # str | list[str] | None
+        min_cardinality=None,
+        max_cardinality=None,
+        exact_cardinality=None,
+    ):
+        self.property_name = property_name
+        self.range_override = range_override
+        self.min_cardinality = min_cardinality
+        self.max_cardinality = max_cardinality
+        self.exact_cardinality = exact_cardinality
+
+
+class _FakeClass:
+    def __init__(
+        self,
+        *,
+        name: str,
+        object_properties=None,
+        datatype_properties=None,
+        property_usage_restrictions=None,
+        superclasses=None,  # only used by _sort_patch_classes_by_inheritance
+    ):
+        self.name = name
+        self.object_properties = list(object_properties or [])
+        self.datatype_properties = list(datatype_properties or [])
+        self.property_usage_restrictions = list(property_usage_restrictions or [])
+        self.superclasses = list(superclasses or [])
+
+
+class _FakeSchema:
+    def __init__(self, classes):
+        self.classes = classes
+
+
+def _ns_classes_dict(names):
+    """Helper to build a SimpleNamespace with a .classes dict containing given names."""
+    return SimpleNamespace(classes={name: object() for name in names})
+
+
+BASE_IRI = "https://akg/Base"
+
+
+def _base_metamodel():
+    # Ontology
+    ont = OntologyInfo(
+        python_name="Base",
+        namespace="Base",
+        namespace_iri=BASE_IRI,
+        base_url="https://akg/",
+        owl_version_info="0.0.1",
+        comments=[],
+    )
+
+    # Properties
+    knows = PropertyInfo(
+        name="knows",
+        iri=f"{BASE_IRI}/knows",
+        is_object_property=True,
+        is_datatype_property=False,
+        domains=[],
+        ranges=[TypeInfo(name="Existing", is_datatype=False)],
+        labels=["knows"],
+        comments=[],
+        is_defined_by=BASE_IRI,
+        is_transitive=False,
+    )
+    age = PropertyInfo(
+        name="age",
+        iri=f"{BASE_IRI}/age",
+        is_object_property=False,
+        is_datatype_property=True,
+        domains=[],
+        ranges=[TypeInfo(name="int", is_datatype=True)],
+        labels=["age"],
+        comments=[],
+        is_defined_by=BASE_IRI,
+    )
+
+    # Classes
+    cls_existing = ClassInfo(
+        name="Existing",
+        iri=f"{BASE_IRI}/Existing",
+        superclasses=[],
+        labels=[],
+        comments=[],
+        is_defined_by=BASE_IRI,
+        properties=[],
+        restrictions=[],
+    )
+    cls_Y = ClassInfo(
+        name="Y",
+        iri=f"{BASE_IRI}/Y",
+        superclasses=[],
+        labels=[],
+        comments=[],
+        is_defined_by=BASE_IRI,
+        properties=[],
+        restrictions=[],
+    )
+
+    instances = {
+        "keep": InstanceInfo(
+            name="keep",
+            iri=f"{BASE_IRI}#keep",
+            types=["Existing"],  # must be a list of class names
+        )
+    }
+
+    mm = Metamodel(
+        ontologies={BASE_IRI: ont},
+        classes={"Existing": cls_existing, "Y": cls_Y},
+        properties={"knows": knows, "age": age},
+        instances=instances,
+    )
+    return mm
+
+
+def _patch(
+    add_obj=None,
+    add_dt=None,
+    add_classes=None,
+    extend_classes=None,
+):
+    return OntologyPatchSchema(
+        add_object_properties=list(add_obj or []),
+        add_datatype_properties=list(add_dt or []),
+        add_classes=list(add_classes or []),
+        extend_classes=list(extend_classes or []),
+    )
+
+
+def _install_fake_postprocessor(monkeypatch, func):
+    """
+    Inject a fake module at akg.parser.metamodel_post_processor with a
+    post_process_metamodel = func.
+    """
+    akg_mod = sys.modules.get("akg") or types.ModuleType("akg")
+    parser_mod = sys.modules.get("akg.parser") or types.ModuleType("akg.parser")
+    # Pretend it's a package
+    if not hasattr(parser_mod, "__path__"):
+        parser_mod.__path__ = []
+
+    fake = types.ModuleType("akg.parser.metamodel_post_processor")
+    fake.post_process_metamodel = func
+
+    monkeypatch.setitem(sys.modules, "akg", akg_mod)
+    monkeypatch.setitem(sys.modules, "akg.parser", parser_mod)
+    monkeypatch.setitem(sys.modules, "akg.parser.metamodel_post_processor", fake)
