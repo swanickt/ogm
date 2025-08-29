@@ -21,6 +21,7 @@ from akg.parser.metamodels import (
     TypeInfo,
 )
 
+import libcst as cst
 
 # ==========================================================
 # ========== Helpers for test_ontology_schema.py ===========
@@ -604,3 +605,34 @@ def _class_ext_ns(
         add_datatype_properties=add_datatype_properties or [],
         property_usage_restrictions=property_usage_restrictions or [],
     )
+
+
+# ==========================================================
+# ===== Helpers for test_modify_ogm_import_resolution.py ===
+# ==========================================================
+
+
+def _first_stmt_line(code: str) -> cst.SimpleStatementLine:
+    """
+    Parse code and return the first SimpleStatementLine node.
+    """
+    mod = cst.parse_module(code)
+    assert mod.body, "empty module"
+    stmt = mod.body[0]
+    assert isinstance(stmt, cst.SimpleStatementLine)
+    return stmt
+
+
+def _first_small_stmt(code: str) -> cst.BaseSmallStatement:
+    """
+    Parse code and return the first BaseSmallStatement (inside the first SimpleStatementLine).
+    """
+    line = _first_stmt_line(code)
+    assert line.body, "no small statements in line"
+    return line.body[0]
+
+
+def _render_stmt(stmt: cst.BaseSmallStatement) -> str:
+    """Wrap a small statement into a module and return its code (one line)."""
+    mod = cst.Module([cst.SimpleStatementLine([stmt])])
+    return mod.code  # includes trailing newline
