@@ -1,23 +1,38 @@
 """
 LibCST Patcher for OGM Ontology Modules
 =======================================
+
+Modify OGM scripts (safe, structural updates via LibCST).
+
+This module takes an existing, human-edited OGM script and splices in changes
+produced by the LLM pipeline in `akg/automated_ontology_generation` (through a Metamodel patch),
+while preserving the original formatting and comments as much as possible.
+
+What this module does
+---------------------
 Applies an `OntologyPatchSchema` to an existing OGM-based Python module by:
 1) Merging the patch into the current metamodel
 2) Dumping a canonical NEW Python file (explicit property style)
-3) Extracting needed class/property nodes
-4) Splicing them into the OLD module (imports, property classes, concepts, annotations, and @<Ontology>.irirefs updates)
-5) Validating the result with `ast.parse`.
+3) Extracting only the necessary nodes (classes, property classes, field annotations, decorators, imports) from the NEW module.
+4) Splicing them into the OLD module:
+  - Unifies imports (dedupe; merge compatible "from ... import ...").
+  - Inserts new object/datatype property classes.
+  - Inserts new ontology classes; extends existing classes with new fields.
+  - Upserts @<Ontology>.irirefs(...) keyword args for newly added fields.
+5) Validates the final result by parsing it with the stdlib `ast` (sanity check).
 
-Design Notes:
--------------
-- Import unification: de-duplicates exact imports and merges compatible `import ...`, `from ... import ...`, and multi-import (seperated by semi-colons) lines
-- Property insertion: respects object vs datatype sections (class- and factory-based) and maintains a stable placement heuristic.
-- Decorator targeting: keeps the OLD module’s decorator base (if present); otherwise uses the resolved ontology class name from the metamodel.
+High-level flow
+---------------
+1) OGMPatchApplier.apply_to_source(...) or apply_patch_hybrid(...)
+2) Apply patch to Metamodel -> post_process_metamodel(...) -> dump canonical NEW file
+3) Build indices    of OLD and NEW modules (index_module(...))
+4) Splice: classes, fields, decorators, imports (CSTPatchApplier transformer)
+5) Validate with ast.parse -> return/emit updated source
 
-LibCST References:
------------------
-- https://libcst.readthedocs.io/en/latest/index.html
-- https://libcst.readthedocs.io/_/downloads/en/latest/pdf/
+Key LibCST references:
+----------------------
+- Docs: https://libcst.readthedocs.io/en/latest/index.html
+- PDF:  https://libcst.readthedocs.io/_/downloads/en/latest/pdf/
 """
 
 from __future__ import annotations
@@ -123,6 +138,11 @@ class ModuleIndex:
 
 
 def _is_factory_call_to(call: cst.Call, ontology_name: str, method: str) -> bool:
+    """
+    Return True if the call is exactly `<OntologyName>.<method>(...)`.
+    - In LibCST, function calls are `cst.Call`; the callable is on
+    `call.func`, which can be a `Name` or an `Attribute` (for dotted lookups).
+    """
     # match: OntologyName.create_datatype_property(...)  /  OntologyName.create_object_property(...)
     func = call.func
     return (
@@ -135,7 +155,11 @@ def _is_factory_call_to(call: cst.Call, ontology_name: str, method: str) -> bool
 
 
 def _is_any_factory_call(call: cst.Call) -> Optional[Literal["object", "datatype"]]:
-    # looser match when we don't know the ontology name (e.g., mixed decorators)
+    """
+    Looser check for factory methods when we don't know the ontology class name.
+    Returns "object"/"datatype" if the attribute name matches the expected
+    factories; otherwise None.
+    """
     if not isinstance(call.func, cst.Attribute) or not isinstance(
         call.func.attr, cst.Name
     ):
@@ -161,6 +185,10 @@ def _ensure_trailing_nl(s: str) -> str:
 
 
 def _to_name(x) -> Optional[str]:
+    """
+    Best-effort to get a string "name" from either a plain string or an object
+    with a `.name` attribute. Returns None if not available.
+    """
     return x if isinstance(x, str) else getattr(x, "name", None)
 
 
@@ -177,7 +205,9 @@ def _literal_str_value(ss: cst.SimpleString) -> Optional[str]:
 
 def _is_irirefs_for_ontology(dec: cst.Decorator, ontology_name: str) -> bool:
     """
-    Accept only: @<OntologyName>.irirefs(...) decorators, where callee == Attribute(Name(ontology_name), Name("irirefs")).
+    Accept only: `@<OntologyName>.irirefs(...)` decorators.
+    - decorators are `cst.Decorator`; the thing being called is a
+    `cst.Call`, whose `.func` can be an `Attribute` like `Ontology.irirefs`.
     """
     if not isinstance(dec.decorator, cst.Call):
         return False
@@ -196,13 +226,17 @@ def _is_irirefs_for_ontology(dec: cst.Decorator, ontology_name: str) -> bool:
 # take a parsed LibCST module and build a ModuleIndex object
 def index_module(mod: cst.Module, ontology_name: str) -> ModuleIndex:
     """
-    Build a structured index of a module:
-      - classes (with bases/docstring/annotated fields)
-      - property factory methods
-      - import statements
+    Parse a module into an easy-to-query index for patching.
 
-    The result reflects the current surface of the module and is used during
-    splicing to place nodes deterministically and update decorators/fields.
+    Collects:
+        - Top-level classes (including their bases, docstring, annotated fields)
+        - Factory-created property symbols (`name = Ontology.create_*_property(...)`)
+        - Import statements (one per `SimpleStatementLine`)
+
+    Why this matters:
+        For LibCST, patching is easier and safer if we first build a read-only
+        “map” of the old and new modules, then splice using that map rather than
+        doing ad-hoc searches each time.
     """
     # Initialize accumulators
     classes: dict[str, ClassInformation] = {}
@@ -348,6 +382,9 @@ _DATATYPE_PROP_ROOTS = {"DatatypeProperty"}
 
 
 def _last_ident(expr: cst.BaseExpression) -> str:
+    """
+    Return the rightmost identifier of a Name/Attribute chain (e.g., A.B.C -> 'C').
+    """
     if isinstance(expr, cst.Name):
         return expr.value
     if isinstance(expr, cst.Attribute) and isinstance(expr.attr, cst.Name):
@@ -447,13 +484,17 @@ def resolve_ontology_identity(metamodel, requested: Optional[str]) -> Tuple[str,
                 )
                 return deco, iri_key
 
-    iri_key, ont = candidates[0]
+    iri_key, ont = min(candidates, key=lambda kv: kv[0])  # Smallest IRI
     deco = getattr(ont, "python_name", None) or _last_segment_from_iri(iri_key)
     return deco, iri_key
 
 
 def detect_decorator_target_from_old_module(mod: cst.Module) -> Optional[str]:
-    # Look for @X.irirefs(...) in any class and return the 'X'
+    """
+    If any class in `mod` is decorated with `@X.irirefs(...)`, return that `X`.
+    This lets us preserve the original ontology class name used for decorators
+    (e.g., if the file uses `@Chem.irirefs` instead of a default).
+    """
     for stmt in mod.body:
         if isinstance(stmt, cst.ClassDef) and stmt.decorators:
             for dec in stmt.decorators:
@@ -469,8 +510,9 @@ def detect_decorator_target_from_old_module(mod: cst.Module) -> Optional[str]:
 
 def _retarget_irirefs_decorator(cls: cst.ClassDef, target_name: str) -> cst.ClassDef:
     """
-    For this class, rewrite any decorator of the form @X.irirefs(...)
-    so that X becomes `target_name`. Returns the updated ClassDef.
+    Rewrite any `@X.irirefs(...)` on `cls` so `X` becomes `target_name`.
+    - we rebuild only the decorator expression; the arguments are
+    preserved verbatim by LibCST.
     """
     if not cls.decorators:
         return cls
@@ -495,8 +537,8 @@ def _retarget_irirefs_decorator(cls: cst.ClassDef, target_name: str) -> cst.Clas
 
 def _retarget_rdfs_is_defined_by(cls: cst.ClassDef, target_name: str) -> cst.ClassDef:
     """
-    In a class body, rewrite any assignment 'rdfs_isDefinedBy = X' so that X becomes Name(target_name).
-    Returns the updated ClassDef.
+    Inside `cls`, rewrite `rdfs_isDefinedBy = <Something>` so the RHS is a bare
+    `Name(target_name)`. If no such assignment is present, return `cls` unchanged.
     """
     new_body: list[cst.CSTNode] = []
     changed = False
@@ -902,12 +944,18 @@ def extract_from_generated(
 
 class CSTPatchApplier(cst.CSTTransformer):
     """
-    Splice nodes from NEW script into OLD script:
-      - union imports (and optionally add `from __future__ import annotations`)
-      - insert property classes
-      - insert concept classes
-      - extend classes with new fields (AnnAssign)
-      - update or insert @<ontology>.irirefs(...) keywords for added fields
+    Splice nodes from the NEW (generated) module into the OLD module.
+
+    What this does:
+        1) Unifies imports (including optional `from __future__ import annotations`)
+        2) Inserts new property classes (object/datatype)
+        3) Inserts new concept classes
+        4) Extends existing classes with new `AnnAssign` fields
+        5) Upserts `@<Ontology>.irirefs(...)` kwargs for newly added fields
+
+    Why a transformer?
+        LibCST is immutable; visitors/transformers return new trees rather than
+        mutating existing nodes. That makes changes explicit and safe.
     """
 
     def __init__(
@@ -973,7 +1021,15 @@ class CSTPatchApplier(cst.CSTTransformer):
         return cls.decorators[0]
 
     def _union_imports(self, mod: cst.Module) -> cst.Module:
-        """Union new module imports into the old module, merging compatible 'from' lines."""
+        """
+        Union imports from the NEW module into the OLD one, merging compatible
+        `from ... import ...` lines and top-level `import ...` lines. This keeps
+        diffs small and avoids duplicate imports.
+
+        - Each physical line is a `SimpleStatementLine` containing one or more
+          “small statements” (semicolon-separated).
+        - We canonicalize each import into a hashable signature before merge.
+        """
         old_body = list(mod.body)
 
         # 1) Ensure future annotations if requested
@@ -997,12 +1053,19 @@ class CSTPatchApplier(cst.CSTTransformer):
                     have_future = True
                     break
         if not have_future:
+            # Harmless on modern Python; simplifies downstream typing.
             new_intro_lines.append(cst.parse_statement("from __future__ import annotations"))  # type: ignore[arg-type]
 
         # 2) Build signature index for OLD imports (by full stmt index)
         def _collect_imports(
             body: List[cst.CSTNode],
         ) -> List[Tuple[int, cst.SimpleStatementLine, ImportSig]]:
+            """
+            out: only returns merge targets (single small-statement lines).
+            NOTE: only returns merge targets (single small-statement lines).
+            We don’t merge into semicolon lines to avoid surprising rewrites.
+            Those still contribute to dedupe via _collect_import_sigs.
+            """
             out: List[Tuple[int, cst.SimpleStatementLine, ImportSig]] = []
             for i, stmt in enumerate(body):
                 if isinstance(stmt, cst.SimpleStatementLine) and len(stmt.body) == 1:
@@ -1189,7 +1252,11 @@ class CSTPatchApplier(cst.CSTTransformer):
     def _upsert_irirefs_kw(
         self, cls: cst.ClassDef, pairs: Dict[str, str]
     ) -> cst.ClassDef:
-        """Merge/update @<ontology>.irirefs(...) with provided keyword args."""
+        """
+        Merge or insert an `@<Ontology>.irirefs(...)` decorator with the given
+        keyword args (field_name = property_class_name).
+        Result is re-pretty-printed to a multi-line decorator for readability.
+        """
         decs = list(cls.decorators or [])
         target_i = None
         for i, dec in enumerate(decs):
@@ -1364,11 +1431,12 @@ class CSTPatchApplier(cst.CSTTransformer):
 
 class OGMPatchApplier:
     """
-    1) Apply patch to current metamodel
-    2) Post-process and dump to NEW python (explicit property style)
-    3) Extract class & property nodes from NEW
-    4) Splice into OLD module (fields + property classes + concept classes + decorators + imports)
-    5) Validate result (ast.parse)
+    High-level “hybrid” patch pipeline:
+        1) Apply patch to the current metamodel
+        2) Post-process and dump a NEW canonical Python module (explicit property style)
+        3) Extract only the newly needed nodes from NEW
+        4) Splice them into OLD (classes, fields, decorators, and imports)
+        5) Validate the result with `ast.parse`
     """
 
     def __init__(self, patch: OntologyPatchSchema, ontology_name: str, metamodel):
@@ -1406,6 +1474,10 @@ class OGMPatchApplier:
             )
 
     def _dump_from_metamodel(self) -> str:
+        """
+        Merge patch into the metamodel, run post-processing, and render a NEW
+        canonical module (explicit property classes). Returns the source code.
+        """
         self._dedupe_patch_against_metamodel()
         merged = apply_ontology_patch(self.metamodel, self.patch, self.root_iri)
         ordered_data, sorted_items = post_process_metamodel(merged)
@@ -1479,13 +1551,8 @@ def apply_patch_hybrid(
     insert_after: Optional[Dict[str, str]] = None,
 ) -> Path:
     """
-    Hybrid approach:
-      - Merge patch into metamodel
-      - Dump canonical NEW file (explicit property style)
-      - Splice only the changed class/property nodes into the original
-      - Update @<ontology>.irirefs for new fields
-      - Union imports
-      - Validate and write
+    Convenience wrapper that reads the OLD file, applies the hybrid patch
+    strategy (see `OGMPatchApplier`), writes the result, and returns the path.
     """
     script_path = Path(script_path)
     old_src = _read_text(script_path)
