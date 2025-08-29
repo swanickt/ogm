@@ -607,6 +607,21 @@ def _class_ext_ns(
     )
 
 
+class _FakePathList(list):
+    """sys.path replacement that raises on remove() to hit ValueError cleanup branches."""
+
+    def insert(self, idx, obj):
+        super().insert(idx, obj)
+
+    def remove(self, obj):
+        raise ValueError("boom remove")
+
+
+class _UUIDFixed:
+    def __init__(self, hexval):
+        self.hex = hexval
+
+
 # ==========================================================
 # ===== Helpers for test_modify_ogm_import_resolution.py ===
 # ==========================================================
