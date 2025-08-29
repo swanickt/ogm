@@ -28,7 +28,7 @@ from akg.automated_ontology_generation.ontology_schema import (
     StringFacets,
 )
 from akg.parser.metamodels import Metamodel, PropertyInfo, TypeInfo
-from tests.akg_automated_ontology_generation_tests.conftest import (
+from conftest import (
     BASE_IRI,
     _base_metamodel,
     _install_fake_postprocessor,

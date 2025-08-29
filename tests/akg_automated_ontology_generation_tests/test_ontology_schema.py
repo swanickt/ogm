@@ -18,7 +18,7 @@ from akg.automated_ontology_generation.ontology_schema import (
     _normalize_literal_alias,
     _setify,
 )
-from tests.akg_automated_ontology_generation_tests.conftest import (
+from conftest import (
     MockMetamodel,
     install_metamodel_pipeline,
     make_mock_ontology_schema,

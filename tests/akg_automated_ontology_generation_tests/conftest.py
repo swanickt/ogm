@@ -1,10 +1,17 @@
+import json
 import sys
+import textwrap
 import types
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from rdflib import Graph
 
-from akg.automated_ontology_generation.ontology_schema import OntologyPatchSchema
+from akg.automated_ontology_generation.ontology_schema import (
+    OntologyPatchSchema,
+    OntologySchema,
+)
 from akg.parser.metamodels import (
     ClassInfo,
     InstanceInfo,
@@ -442,3 +449,158 @@ def _install_fake_postprocessor(monkeypatch, func):
     monkeypatch.setitem(sys.modules, "akg", akg_mod)
     monkeypatch.setitem(sys.modules, "akg.parser", parser_mod)
     monkeypatch.setitem(sys.modules, "akg.parser.metamodel_post_processor", fake)
+
+
+# ==========================================================
+# ======== Helpers for test_ontology_agent_utils.py ========
+# ==========================================================
+
+
+class _DummyKG:
+    pass
+
+
+class _DummyBaseOnt:
+    pass
+
+
+def _write_file(p: Path, content: str):
+    p.write_text(textwrap.dedent(content), encoding="utf-8")
+
+
+def _write(p: Path, s: str, binary: bool = False):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if binary:
+        p.write_bytes(s if isinstance(s, (bytes, bytearray)) else bytes(s, "utf-8"))
+    else:
+        p.write_text(s, encoding="utf-8")
+
+
+class _FakeMetamodelSummary:
+    """Minimal stand-in with .model_dump()."""
+
+    def __init__(self, payload: Any):
+        self._p = payload
+
+    def model_dump(self):
+        return self._p
+
+
+class _DummyOntologySchema:
+    def __init__(self, name="Ont", payload=None):
+        self.name = name
+        self._payload = payload or {"ok": True}
+
+    def model_dump_json(self, indent=3):
+        return json.dumps(self._payload, indent=indent)
+
+
+class _DummyPatchSchema:
+    def __init__(self, payload=None):
+        self._payload = payload or {"patch": True}
+
+    def model_dump_json(self, indent=3):
+        return json.dumps(self._payload, indent=indent)
+
+
+def _touch_prev_iteration_files(base: Path, iter_minus_one: int):
+    (base.parent / f"{base.name}_{iter_minus_one}.json").write_text(
+        "old json", encoding="utf-8"
+    )
+    (base.parent / f"pretty_{iter_minus_one}.txt").write_text(
+        "old pretty", encoding="utf-8"
+    )
+    (base.parent / f"script_{iter_minus_one}.py").write_text(
+        "# old script", encoding="utf-8"
+    )
+
+
+def _ontology_schema(classes):
+    # Minimal, valid OntologySchema for these tests
+    return OntologySchema(
+        name="TestOnt",
+        classes=classes,
+        object_properties=[],
+        datatype_properties=[],
+        comment=None,
+    )
+
+
+def _obj_prop(**kw):
+    """
+    Make a duck-typed object for ObjectPropertyDefinition.
+    Required attrs used by formatter:
+      - name: str
+      - range: str | list[str]
+      - is_transitive: bool
+      - label: Optional[str]
+      - comment: Optional[str]
+    """
+    defaults = dict(
+        name="rel",
+        range="Target",
+        is_transitive=False,
+        label=None,
+        comment=None,
+    )
+    defaults.update(kw)
+    return SimpleNamespace(**defaults)
+
+
+def _dt_prop(**kw):
+    """
+    Make a duck-typed object for DatatypePropertyDefinition.
+    Required attrs used by formatter:
+      - name: str
+      - datatype_range: str | list[str]
+      - label: Optional[str]
+      - comment: Optional[str]
+      - string_facets: Optional[obj with pattern,length,minLength,maxLength]
+      - numeric_facets: Optional[obj with minInclusive,maxInclusive,minExclusive,maxExclusive]
+    """
+    defaults = dict(
+        name="attr",
+        datatype_range="xsd:string",
+        label=None,
+        comment=None,
+        string_facets=None,
+        numeric_facets=None,
+    )
+    defaults.update(kw)
+    return SimpleNamespace(**defaults)
+
+
+def _schema_ns(
+    *,
+    name="Ont",
+    comment=None,
+    classes=None,
+    obj_props=None,
+    dt_props=None,
+):
+    return SimpleNamespace(
+        name=name,
+        comment=comment,
+        classes=classes or [],
+        object_properties=obj_props or [],
+        datatype_properties=dt_props or [],
+    )
+
+
+def _class_ext_ns(
+    *,
+    class_name="C",
+    add_labels=None,
+    add_comments=None,
+    add_object_properties=None,
+    add_datatype_properties=None,
+    property_usage_restrictions=None,
+):
+    return SimpleNamespace(
+        class_name=class_name,
+        add_labels=add_labels or [],
+        add_comments=add_comments or [],
+        add_object_properties=add_object_properties or [],
+        add_datatype_properties=add_datatype_properties or [],
+        property_usage_restrictions=property_usage_restrictions or [],
+    )
