@@ -11,9 +11,12 @@ import pandas as pd
 import pytest
 from pydantic_ai.messages import BinaryContent
 
+import libcst as cst
+
 import akg.automated_ontology_generation.ontology_agent_utils as utils
 from akg.automated_ontology_generation.ontology_schema import (
     ClassDefinition,
+    OntologyPatchSchema,
     PropertyUsageRestriction,
 )
 from conftest import (
@@ -105,6 +108,51 @@ def test_clear_ogm_registries_empties_dicts_and_is_non_fatal(monkeypatch):
     del utils.KnowledgeGraph.property_lookup
     del utils.BaseOntology.class_lookup
     utils._clear_ogm_registries()  # no exception expected
+
+
+def test_list_ogm_ontologies_spec_is_none_raises_importerror(tmp_path, monkeypatch):
+
+    script = tmp_path / "mod.py"
+    script.write_text("x = 1\n")
+
+    # Patch the exact lookup site used by the code:
+    monkeypatch.setattr(
+        utils.importlib.util,
+        "spec_from_file_location",
+        lambda *a, **k: None,
+        raising=True,
+    )
+
+    with pytest.raises(ImportError, match="Failed to create module spec"):
+        utils.list_ogm_ontologies(script)
+
+
+def test_list_ogm_ontologies_cleanup_handles_sys_path_remove_and_chdir(
+    tmp_path, monkeypatch
+):
+    script = tmp_path / "m.py"
+    script.write_text("x=1\n")
+
+    # Fake sys.path.remove raising ValueError
+    class _FakePathList(list):
+        def remove(self, obj):
+            raise ValueError("boom remove")
+
+    monkeypatch.setattr(sys, "path", _FakePathList(sys.path.copy()))
+
+    # Allow entering the module dir; raise only on cleanup chdir(old_cwd)
+    script_dir = str(script.parent)
+
+    def _chdir_only_fail_on_cleanup(path):
+        if str(path) == script_dir:
+            return None
+        raise RuntimeError("cleanup chdir fail")
+
+    monkeypatch.setattr(os, "chdir", _chdir_only_fail_on_cleanup)
+
+    # With no BaseOntology subclasses, function returns [], and the cleanup branches execute
+    out = utils.list_ogm_ontologies(script)
+    assert out == []
 
 
 def test_list_ogm_ontologies_happy_collects_only_defined_subclasses(
@@ -268,6 +316,55 @@ def test_find_ogm_ontology_spec_loader_none_raises_and_restores(
     assert str(script.parent) not in sys.path
     # Registry clear called before and after
     assert clear_calls["n"] == 2
+
+
+def test_find_ogm_ontology_cleanup_remove_chdir_unlink(tmp_path, monkeypatch):
+    # Create a trivial module to import
+    script = tmp_path / "m2.py"
+    script.write_text("X = 1\n")
+
+    # Deterministic uuid -> predictable ttl filename so we can exercise unlink()
+    class _UUIDFixed:
+        def __init__(self, hexval):
+            self.hex = hexval
+
+    monkeypatch.setattr(utils, "uuid4", lambda: _UUIDFixed("deadbeefcafebab3"))
+
+    # Pre-create the ttl the function will try to delete in finally
+    out_ttl = tmp_path / "DoesNotExist_export_deadbeef.ttl"
+    out_ttl.write_text("@prefix : <x> .\n")
+
+    # Make sys.path.remove(...) raise ValueError in finally
+    class _FakePathList(list):
+        def remove(self, obj):
+            raise ValueError("boom remove")
+
+    monkeypatch.setattr(sys, "path", _FakePathList(sys.path.copy()))
+
+    # Allow the first chdir(script_dir) but raise on cleanup chdir(old_cwd)
+    script_dir = str(script.parent)
+
+    def _chdir_only_fail_on_cleanup(path):
+        if str(path) == script_dir:
+            return None  # initial chdir: OK
+        raise RuntimeError("nope")  # cleanup chdir(old_cwd): raise to hit branch
+
+    monkeypatch.setattr(os, "chdir", _chdir_only_fail_on_cleanup)
+
+    # Make unlink raise to cover the unlink-except path in finally
+    real_unlink = Path.unlink
+
+    def _unlink_maybe_raise(self, *a, **k):
+        if self == out_ttl:
+            raise OSError("unlink boom")
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", _unlink_maybe_raise, raising=True)
+
+    # Call with a class name that doesn't exist -> ImportError path,
+    # but finally should execute and exercise all cleanup branches.
+    with pytest.raises(ImportError, match="not found"):
+        utils.find_ogm_ontology(script, "DoesNotExist", tmp_path)
 
 
 def test_find_ogm_ontology_module_exec_failure_wrapped(tmp_path: Path, monkeypatch):
@@ -484,6 +581,27 @@ def test_find_ogm_ontology_keep_ttl_true_preserves_ttl(tmp_path: Path, monkeypat
 # ==========================================================
 
 
+def test__read_structured_text_xlsx_truncates_rows_and_cols(tmp_path, monkeypatch):
+    xlsx = tmp_path / "big.xlsx"
+    xlsx.write_bytes(b"fake")  # content not used
+
+    class FakeExcel:
+        sheet_names = ["S1"]
+
+    # Force 2x2 DF so both truncation conditions trigger with max_rows=1, max_cols=1
+    monkeypatch.setattr(pd, "ExcelFile", lambda *a, **k: FakeExcel())
+    monkeypatch.setattr(
+        pd, "read_excel", lambda *a, **k: pd.DataFrame({"c1": [1, 2], "c2": [3, 4]})
+    )
+
+    out = utils._read_structured_text(xlsx, ".xlsx", max_rows=1, max_cols=1)
+    # Expect single sheet header and a 1x1 table in the output
+    assert "=== Sheet: S1 ===" in out
+    # Only first column and first row should remain visible
+    assert "c1" in out and "1" in out
+    assert "2" not in out and "c2" not in out
+
+
 def test_read_structured_text_csv_trims_rows_and_cols(tmp_path: Path):
     # Create a wide CSV (35 cols) and a few rows
     cols = [f"c{i}" for i in range(35)]
@@ -546,6 +664,50 @@ def test_read_structured_text_fallback_plain_text(tmp_path: Path):
     _write(p, "Hello\nWorld\n")
     out = utils._read_structured_text(p, ".txt")
     assert "Hello" in out and "World" in out
+
+
+def test__read_structured_text_csv_exception_path(tmp_path, monkeypatch):
+    csvp = tmp_path / "data.csv"
+    csvp.write_text("a,b\n1,2\n")
+
+    # Make pandas.read_csv blow up to enter except (376-377)
+    monkeypatch.setattr(
+        pd, "read_csv", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad csv"))
+    )
+
+    # Falls back to plain text
+    s = utils._read_structured_text(csvp, ".csv")
+    assert "a,b" in s and "1,2" in s
+
+
+def test__read_structured_text_jsonl_exception_path(tmp_path):
+    p = tmp_path / "data.jsonl"
+    p.write_text("not-json-here\n")  # json.loads will raise -> except (392-393)
+    s = utils._read_structured_text(p, ".jsonl")
+    assert "not-json-here" in s
+
+
+def test__read_structured_text_xlsx_happy_path(tmp_path, monkeypatch):
+    xlsx = tmp_path / "file.xlsx"
+    xlsx.write_bytes(b"fake")  # content won't be used
+
+    class FakeExcel:
+        sheet_names = ["S1", "S2"]
+
+    monkeypatch.setattr(pd, "ExcelFile", lambda *a, **k: FakeExcel())
+
+    def _read_excel(_xls, sheet_name):
+        if sheet_name == "S1":
+            return pd.DataFrame({"a": [1], "b": [2]})
+        return pd.DataFrame({"c": [3]})
+
+    monkeypatch.setattr(pd, "read_excel", _read_excel)
+
+    out = utils._read_structured_text(xlsx, ".xlsx")
+    assert "=== Sheet: S1 ===" in out
+    assert "a  b" in out and "1  2" in out
+    assert "=== Sheet: S2 ===" in out
+    assert "c" in out and "3" in out
 
 
 def test_inline_block_uses_language_fence_for_known_suffix(tmp_path: Path):
@@ -1111,6 +1273,410 @@ def test_output_patch_review_success_with_prev_version_and_bump_and_tuple_return
     assert pretty_calls["args"][1] == str(tmp_path / "pretty_2.txt")
 
 
+def test_pretty_print_ontology_patch_schema_writes_file(tmp_path):
+
+    out = tmp_path / "patch_pretty.txt"
+    patch = OntologyPatchSchema(
+        patch_description="hello",
+        add_classes=[],
+        add_object_properties=[],
+        add_datatype_properties=[],
+        extend_classes=[],
+    )
+
+    utils.pretty_print_ontology_patch_schema(patch, "Chem", str(out))
+
+    text = out.read_text(encoding="utf-8")
+    assert out.exists()
+    assert "ONTOLOGY PATCH FOR: Chem" in text
+    assert "======== PATCH DESCRIPTION ========" in text
+    assert "hello" in text
+    # also exercise the summary section headers even when lists are empty
+    assert "======== SUMMARY STATISTICS ========" in text
+
+
+def test_output_patch_review_prev_version_extraction_success(tmp_path, monkeypatch):
+    """
+    Covers the 'previous preview' branch in output_patch_review:
+      - prev_py exists (iteration = 2 -> looks for script_1.py)
+      - cst.parse_module succeeds (we count the call)
+      - get_owl_version_info is called and returns a value
+    """
+    review = tmp_path / "rev"
+    pretty = tmp_path / "pretty"
+    script = tmp_path / "script"
+
+    # Previous preview so the branch runs
+    prev = Path(f"{script}_1.py")
+    prev.write_text("class Foo:\n    pass\n", encoding="utf-8")
+
+    # Minimal patch schema + dummy metamodel
+    patch_schema = SimpleNamespace(
+        model_dump_json=lambda indent=3: "{}",
+        patch_description="desc",
+        add_object_properties=[],
+        add_datatype_properties=[],
+        add_classes=[],
+        extend_classes=[],
+    )
+    dummy_mm = object()
+
+    # Applier returns valid code for the *current* preview
+    class DummyApplier:
+        def __init__(self, *a, **k):
+            pass
+
+        def apply_to_source(self, source_code, insert_after=None):
+            return "class Bar:\n    pass\n"
+
+    monkeypatch.setattr(utils, "OGMPatchApplier", DummyApplier, raising=True)
+
+    # Make version-bump helpers no-ops to avoid unrelated branches
+    monkeypatch.setattr(utils, "bump_for_preview", lambda v: v, raising=True)
+    monkeypatch.setattr(
+        utils, "set_owl_version_info", lambda mod, name, v: mod, raising=True
+    )
+    monkeypatch.setattr(
+        utils, "upsert_class_docstring_bump", lambda mod, name, v: mod, raising=True
+    )
+
+    # Count that the previous-preview was parsed
+    parse_calls = {"count": 0}
+    real_parse = utils.cst.parse_module
+
+    def parse_counter(src: str):
+        parse_calls["count"] += 1
+        return real_parse(src)
+
+    monkeypatch.setattr(utils.cst, "parse_module", parse_counter, raising=True)
+
+    # Count that get_owl_version_info was called
+    info_calls = {"count": 0}
+
+    def fake_get_owl_version_info(mod, name):
+        info_calls["count"] += 1
+        return "0.0.9"
+
+    monkeypatch.setattr(
+        utils, "get_owl_version_info", fake_get_owl_version_info, raising=True
+    )
+
+    json_path, pretty_path_out, preview_file, patch_code = utils.output_patch_review(
+        patch_schema=patch_schema,
+        iteration=2,  # ensures previous-preview branch runs
+        ontology_name="Onto",
+        metamodel=dummy_mm,
+        review_path=review,
+        pretty_path=pretty,
+        script_path=script,
+        source_code="class Start:\n    pass\n",
+    )
+
+    # Outputs produced
+    assert Path(json_path).exists()
+    assert Path(pretty_path_out).exists()
+    assert Path(preview_file).exists()
+    assert isinstance(patch_code, str) and "class Bar" in patch_code
+
+    # Prove the prev-version block executed (no need to inspect mod.code)
+    assert parse_calls["count"] == 1
+    assert info_calls["count"] == 1
+
+
+def test_output_patch_review_prev_version_branch_success(tmp_path, monkeypatch):
+    """
+    Covers the 'if iteration > 1 and prev_py.exists()' branch (success path).
+    Ensures cst.parse_module is called and get_owl_version_info runs.
+    """
+    review = tmp_path / "rev"
+    pretty = tmp_path / "pretty"
+    script = tmp_path / "script"
+
+    # Create previous preview so the branch runs (iteration=2 -> looks for script_1.py)
+    prev = Path(f"{script}_1.py")
+    prev.write_text("class Foo:\n    pass\n", encoding="utf-8")
+
+    # Minimal patch schema + dummy metamodel
+    patch_schema = SimpleNamespace(
+        model_dump_json=lambda indent=3: "{}",
+        patch_description="desc",
+        add_object_properties=[],
+        add_datatype_properties=[],
+        add_classes=[],
+        extend_classes=[],
+    )
+    dummy_mm = object()
+
+    # Make the applier produce a valid current preview body
+    class DummyApplier:
+        def __init__(self, *a, **k):
+            pass
+
+        def apply_to_source(self, source_code, insert_after=None):
+            return "class Bar:\n    pass\n"
+
+    monkeypatch.setattr(utils, "OGMPatchApplier", DummyApplier, raising=True)
+
+    # Keep version-bump helpers as identity to avoid unrelated branches
+    monkeypatch.setattr(utils, "bump_for_preview", lambda v: v, raising=True)
+    monkeypatch.setattr(
+        utils, "set_owl_version_info", lambda mod, name, v: mod, raising=True
+    )
+    monkeypatch.setattr(
+        utils, "upsert_class_docstring_bump", lambda mod, name, v: mod, raising=True
+    )
+
+    # Count calls made inside the 'try:' body
+    parse_calls = {"count": 0}
+    real_parse = utils.cst.parse_module
+
+    def parse_counter(src: str):
+        parse_calls["count"] += 1
+        return real_parse(src)
+
+    monkeypatch.setattr(utils.cst, "parse_module", parse_counter, raising=True)
+
+    info_calls = {"count": 0}
+    monkeypatch.setattr(
+        utils,
+        "get_owl_version_info",
+        lambda mod, name: info_calls.__setitem__("count", info_calls["count"] + 1)
+        or "0.0.9",
+        raising=True,
+    )
+
+    json_path, pretty_path_out, preview_file, patch_code = utils.output_patch_review(
+        patch_schema=patch_schema,
+        iteration=2,  # ensures previous-preview branch runs
+        ontology_name="Onto",
+        metamodel=dummy_mm,
+        review_path=review,
+        pretty_path=pretty,
+        script_path=script,
+        source_code="class Start:\n    pass\n",
+    )
+
+    # Outputs exist
+    assert Path(json_path).exists()
+    assert Path(pretty_path_out).exists()
+    assert Path(preview_file).exists()
+    assert isinstance(patch_code, str) and "class Bar" in patch_code
+
+    # Prove the 'try:' lines executed
+    assert parse_calls["count"] == 1
+    assert info_calls["count"] == 1
+
+
+def test_output_patch_review_prev_version_branch_exception(tmp_path, monkeypatch):
+    """
+    Covers the prev-version branch but forces ONLY the first parse (previous file)
+    to raise, so the 'except: pass' is executed while the preview still succeeds.
+    """
+    review = tmp_path / "rev"
+    pretty = tmp_path / "pretty"
+    script = tmp_path / "script"
+
+    # Ensure previous preview exists so the branch runs (iteration=2 -> script_1.py)
+    prev = Path(f"{script}_1.py")
+    prev_src = "class Foo:\n    pass\n"
+    prev.write_text(prev_src, encoding="utf-8")
+
+    # Minimal patch schema + dummy metamodel
+    patch_schema = SimpleNamespace(
+        model_dump_json=lambda indent=3: "{}",
+        patch_description="desc",
+        add_object_properties=[],
+        add_datatype_properties=[],
+        add_classes=[],
+        extend_classes=[],
+    )
+    dummy_mm = object()
+
+    # Applier returns a valid new script body
+    class DummyApplier:
+        def __init__(self, *a, **k):
+            pass
+
+        def apply_to_source(self, source_code, insert_after=None):
+            return "class Baz:\n    pass\n"
+
+    monkeypatch.setattr(utils, "OGMPatchApplier", DummyApplier, raising=True)
+
+    # Make version-bump helpers no-ops (keep focus on the prev-version block)
+    monkeypatch.setattr(utils, "bump_for_preview", lambda v: v, raising=True)
+    monkeypatch.setattr(
+        utils, "set_owl_version_info", lambda mod, name, v: mod, raising=True
+    )
+    monkeypatch.setattr(
+        utils, "upsert_class_docstring_bump", lambda mod, name, v: mod, raising=True
+    )
+
+    # Conditional monkeypatch: raise ONLY when parsing the previous file,
+    # not when parsing the new patch code.
+    real_parse = utils.cst.parse_module
+
+    def parse_prev_only(src: str):
+        if src == prev_src:  # this is the prev file read_text()
+            raise ValueError("boom")  # triggers the small 'except: pass' branch
+        return real_parse(src)
+
+    monkeypatch.setattr(utils.cst, "parse_module", parse_prev_only, raising=True)
+
+    json_path, pretty_path_out, preview_file, patch_code = utils.output_patch_review(
+        patch_schema=patch_schema,
+        iteration=2,
+        ontology_name="Onto",
+        metamodel=dummy_mm,
+        review_path=review,
+        pretty_path=pretty,
+        script_path=script,
+        source_code="class Start:\n    pass\n",
+    )
+
+    # Outputs still produced; preview_file must not be None
+    assert Path(json_path).exists()
+    assert Path(pretty_path_out).exists()
+    assert preview_file and Path(preview_file).exists()
+    assert isinstance(patch_code, str) and "class Baz" in patch_code
+
+
+def test_output_patch_review_prev_version_extraction_failure_is_ignored(
+    tmp_path, monkeypatch
+):
+
+    review = tmp_path / "rev"
+    pretty = tmp_path / "pretty"
+    script = tmp_path / "script"
+
+    # Create a previous preview file (iteration-1) whose parse will fail
+    prev = Path(f"{script}_1.py")
+    prev.write_text("class Foo:\n    pass  # PREV_ONLY", encoding="utf-8")
+
+    # Minimal patch schema + dummy metamodel
+    patch_schema = SimpleNamespace(
+        model_dump_json=lambda indent=3: "{}",
+        patch_description="desc",
+        add_object_properties=[],
+        add_datatype_properties=[],
+        add_classes=[],
+        extend_classes=[],
+    )
+    dummy_mm = object()
+
+    # Applier returns valid code for the *current* preview (iteration=2)
+    class DummyApplier:
+        def __init__(self, *a, **k):
+            pass
+
+        def apply_to_source(self, source_code, insert_after=None):
+            return "class Bar:\n    pass\n"
+
+    monkeypatch.setattr(utils, "OGMPatchApplier", DummyApplier, raising=True)
+
+    # Make version bump helpers no-ops
+    monkeypatch.setattr(utils, "bump_for_preview", lambda v: v, raising=True)
+    monkeypatch.setattr(
+        utils, "set_owl_version_info", lambda mod, name, v: mod, raising=True
+    )
+    monkeypatch.setattr(
+        utils, "upsert_class_docstring_bump", lambda mod, name, v: mod, raising=True
+    )
+
+    # Raise only when parsing the *previous* preview (contains PREV_ONLY)
+    real_parse = cst.parse_module
+
+    def fake_parse(code: str):
+        if "PREV_ONLY" in code:
+            raise ValueError("boom")  # hits lines 608–612
+        return real_parse(code)
+
+    monkeypatch.setattr(utils.cst, "parse_module", fake_parse, raising=True)
+
+    json_path, pretty_path_out, preview_file, patch_code = utils.output_patch_review(
+        patch_schema=patch_schema,
+        iteration=2,  # ensures previous-preview branch runs
+        ontology_name="Onto",
+        metamodel=dummy_mm,
+        review_path=review,
+        pretty_path=pretty,
+        script_path=script,
+        source_code="class Start:\n    pass\n",
+    )
+
+    # Outputs still produced despite the exception on previous preview parse
+    assert Path(json_path).exists()
+    assert Path(pretty_path_out).exists()
+    assert Path(preview_file).exists()
+    assert isinstance(patch_code, str) and "class Bar" in patch_code
+
+
+def test_output_patch_review_prev_preview_parse_failure_is_ignored(
+    tmp_path, monkeypatch
+):
+    review = tmp_path / "rev"
+    pretty = tmp_path / "pretty"
+    script = tmp_path / "script"
+
+    # Create a previous preview file (iteration-1) with content that will fail CST parse
+    prev = Path(f"{script}_1.py")
+    prev.write_text("THIS WILL BREAK CST PARSE", encoding="utf-8")
+
+    # Minimal patch schema (we're not exercising validation here)
+    patch_schema = SimpleNamespace(
+        model_dump_json=lambda indent=3: "{}",
+        patch_description="desc",
+        add_object_properties=[],
+        add_datatype_properties=[],
+        add_classes=[],
+        extend_classes=[],
+    )
+    dummy_mm = object()
+
+    # Applier that returns valid code so the *current* parse succeeds
+    class DummyApplier:
+        def __init__(self, *a, **k):
+            pass
+
+        def apply_to_source(self, source_code, insert_after=None):
+            return "class Foo:\n    pass\n"
+
+    monkeypatch.setattr(utils, "OGMPatchApplier", DummyApplier, raising=True)
+    monkeypatch.setattr(utils, "bump_for_preview", lambda v: v, raising=True)
+    monkeypatch.setattr(
+        utils, "set_owl_version_info", lambda mod, name, v: mod, raising=True
+    )
+    monkeypatch.setattr(
+        utils, "upsert_class_docstring_bump", lambda mod, name, v: mod, raising=True
+    )
+
+    real_parse = cst.parse_module
+
+    # Make CST parsing fail ONLY for the previous preview content, succeed otherwise
+    def _parse(code):
+        if "THIS WILL BREAK" in code:
+            raise ValueError("boom")  # triggers lines 608-612 (except: pass)
+        return real_parse(code)
+
+    # Patch the cst imported inside ontology_agent_utils
+    monkeypatch.setattr(utils.cst, "parse_module", _parse, raising=True)
+
+    json_path, pretty_path_out, preview_file, patch_code = utils.output_patch_review(
+        patch_schema=patch_schema,
+        iteration=2,
+        ontology_name="Onto",
+        metamodel=dummy_mm,
+        review_path=review,
+        pretty_path=pretty,
+        script_path=script,
+        source_code="class Foo:\n    pass\n",
+    )
+
+    assert Path(json_path).exists()
+    assert Path(pretty_path_out).exists()
+    assert Path(preview_file).exists()
+    assert isinstance(patch_code, str) and "class Foo" in patch_code
+
+
 def test_output_patch_review_failure_path_keeps_json_and_pretty(
     tmp_path: Path, monkeypatch, capsys
 ):
@@ -1239,6 +1805,74 @@ def test_output_patch_review_no_prev_version_and_bump_valueerror(
     assert preview_file == str(tmp_path / "script_1.py")
     assert "# patched" in preview_code
     assert Path(preview_file).exists()
+
+
+def test_output_patch_review_prev_parse_failure_is_ignored(tmp_path, monkeypatch):
+    review = tmp_path / "rev"
+    pretty = tmp_path / "pretty"
+    script = tmp_path / "script"
+
+    # Create "previous preview" file for iteration=2 so the prev-parse branch runs
+    prev = Path(f"{script}_1.py")
+    prev.write_text("THIS WILL BREAK CST PARSE", encoding="utf-8")
+
+    # Prepare a tiny OntologyPatchSchema without touching real types by monkeypatching OGMPatchApplier
+    class DummyApplier:
+        def __init__(self, *a, **k):
+            pass
+
+        def apply_to_source(self, source_code, insert_after=None):
+            return "class Foo:\n    pass\n"
+
+    monkeypatch.setattr(utils, "OGMPatchApplier", DummyApplier, raising=True)
+
+    # Let bump/version helpers pass through (no change)
+    monkeypatch.setattr(utils, "bump_for_preview", lambda v: v, raising=True)
+    monkeypatch.setattr(
+        utils, "set_owl_version_info", lambda mod, name, v: mod, raising=True
+    )
+    monkeypatch.setattr(
+        utils, "upsert_class_docstring_bump", lambda mod, name, v: mod, raising=True
+    )
+
+    # Patch CST parse to fail ONLY for the previous file content, succeed otherwise
+    real_parse = cst.parse_module
+
+    def _parse(code):
+        if "THIS WILL BREAK" in code:
+            raise ValueError("boom")
+        return real_parse(code)
+
+    monkeypatch.setattr(cst, "parse_module", _parse, raising=True)
+
+    # Minimal dummy schema and metamodel surrogates via SimpleNamespace to avoid importing full stack
+    patch_schema = SimpleNamespace(
+        model_dump_json=lambda indent=3: "{}",
+        patch_description="desc",
+        add_object_properties=[],
+        add_datatype_properties=[],
+        add_classes=[],
+        extend_classes=[],
+    )
+    # The function only passes metamodel into the applier; our DummyApplier ignores it.
+    dummy_mm = object()
+
+    out = utils.output_patch_review(
+        patch_schema=patch_schema,
+        iteration=2,
+        ontology_name="Onto",
+        metamodel=dummy_mm,
+        review_path=review,
+        pretty_path=pretty,
+        script_path=script,
+        source_code="class Foo:\n    pass\n",
+    )
+    # Still returns paths/preview even though prev parse exploded
+    json_path, pretty_path_out, preview_file, patch_code = out
+    assert Path(json_path).exists()
+    assert Path(pretty_path_out).exists()
+    assert Path(preview_file).exists()
+    assert isinstance(patch_code, str)
 
 
 # ==========================================================
