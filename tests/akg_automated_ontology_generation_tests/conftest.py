@@ -651,3 +651,134 @@ def _render_stmt(stmt: cst.BaseSmallStatement) -> str:
     """Wrap a small statement into a module and return its code (one line)."""
     mod = cst.Module([cst.SimpleStatementLine([stmt])])
     return mod.code  # includes trailing newline
+
+
+# ==========================================================
+# ========== Helpers for test_modify_ogm_script.py =========
+# ==========================================================
+
+
+def pm(src: str) -> cst.Module:
+    """Parse a Python module from a possibly-indented string."""
+    return cst.parse_module(textwrap.dedent(src))
+
+
+def strip(src: str) -> str:
+    """Trim leading/trailing whitespace from multi-line samples in assertions."""
+    return src.strip("\n ").replace("\r\n", "\n")
+
+
+class _FakeOnt:
+    def __init__(self, *, python_name=None, namespace_iri=None, prefix=None):
+        self.python_name = python_name
+        self.namespace_iri = namespace_iri
+        self.prefix = prefix
+
+
+class _FakeMM:
+    def __init__(self, ontologies):
+        self.ontologies = ontologies  # dict[str, _FakeOnt]
+
+
+def _mm_with(**kwargs):
+    return _FakeMM(ontologies=kwargs)
+
+
+def _render(mod: cst.Module) -> str:
+    return mod.code
+
+
+def _norm_docstring(text: str) -> list[str]:
+    """
+    Normalize triple-quoted class docstrings for assertions:
+    - remove common leading indentation (textwrap.dedent)
+    - strip leading/trailing blank lines
+    - left-strip indentation on non-blank content lines
+    """
+    dedented = textwrap.dedent(text)
+    lines = dedented.splitlines()
+
+    # drop outer blanks
+    while lines and lines[0].strip() == "":
+        lines.pop(0)
+    while lines and lines[-1].strip() == "":
+        lines.pop()
+
+    # left-strip only non-blank lines
+    norm = [ln.lstrip() if ln.strip() else "" for ln in lines]
+    return norm
+
+
+GEN_SRC = """
+    from typing import Annotated, ClassVar
+
+    class ObjectProperty: pass
+    class TransitiveProperty(ObjectProperty): pass
+    class DatatypeProperty: pass
+    class BaseOntology: pass
+
+    @Ont.irirefs(givenName=GivenName, hasPart=HasPart)
+    class Person(BaseOntology):
+        givenName: Annotated[str, Field()] = None
+        hasPart: Annotated["HasPart", Field()] = None
+        age: Annotated[int, Field()] = None
+
+    class Address(BaseOntology):
+        street: Annotated[str, Field()] = None
+
+    class Order(BaseOntology):
+        orderId: Annotated[str, Field()] = None
+
+    # property classes (explicit style)
+    class GivenName(DatatypeProperty): pass
+    class HasPart(ObjectProperty): pass
+    class Related(TransitiveProperty): pass
+"""
+
+
+def _build_patch(
+    *,
+    add_classes=(),
+    add_object_properties=(),
+    add_datatype_properties=(),
+    extend_classes=(),
+):
+    """
+    Construct a SimpleNamespace that quacks like OntologyPatchSchema
+    for the attributes used by extract_from_generated.
+    """
+    return SimpleNamespace(
+        add_classes=list(add_classes),
+        add_object_properties=list(add_object_properties),
+        add_datatype_properties=list(add_datatype_properties),
+        extend_classes=list(extend_classes),
+    )
+
+
+def _strip_future_annotations(s: str) -> str:
+    lines = s.splitlines()
+    return "\n".join(
+        ln for ln in lines if ln.strip() != "from __future__ import annotations"
+    )
+
+
+def _mk_patch(
+    *,
+    add_obj=(),
+    add_dt=(),
+    add_classes=(),
+    extend_classes=(),
+):
+    """Build a 'patch-like' object with the attributes OGMPatchApplier expects."""
+    return SimpleNamespace(
+        add_object_properties=[
+            SimpleNamespace(name=n) if isinstance(n, str) else n for n in add_obj
+        ],
+        add_datatype_properties=[
+            SimpleNamespace(name=n) if isinstance(n, str) else n for n in add_dt
+        ],
+        add_classes=[
+            SimpleNamespace(name=n) if isinstance(n, str) else n for n in add_classes
+        ],
+        extend_classes=list(extend_classes),
+    )
