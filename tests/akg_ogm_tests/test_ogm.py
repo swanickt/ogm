@@ -207,6 +207,7 @@ def test_dev_mode():
 
 
 def test_register_and_clear():
+    KnowledgeGraph.clear_object_lookup()
     # class registration
     for cls in [A, B, C, D]:
         assert cls == KnowledgeGraph.class_lookup[cls.rdf_type]
