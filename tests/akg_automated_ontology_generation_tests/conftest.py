@@ -1,11 +1,16 @@
+import asyncio
+import importlib
 import json
+import shutil
 import sys
 import textwrap
 import types
+from dataclasses import MISSING
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from rdflib import Graph
 
 from akg.automated_ontology_generation.ontology_schema import (
@@ -782,3 +787,222 @@ def _mk_patch(
         ],
         extend_classes=list(extend_classes),
     )
+
+
+# ==========================================================
+# ========== Helpers for test_ontology_agent.py ============
+# ==========================================================
+
+MOD_NAME = "akg.automated_ontology_generation.ontology_agent"
+
+
+@pytest.fixture
+def _reload_with_env(monkeypatch, tmp_path):
+    """
+    Reload ontology_agent with controlled env, stubs, and tmp artifact dir.
+
+    Usage:
+        oa, logfire_stub = _reload_with_env(
+            token=None,                 # or "LOGFIRE_TOKEN"
+            api_key=None,               # or "sk-..."
+            stub_openai_model=True,     # avoid real OpenAI client & imports
+            stub_dotenv=True,           # make load_dotenv() a no-op
+            stub_logfire=True,          # accepted & ignored (we always stub)
+        )
+    """
+
+    def _helper(
+        *,
+        token=None,
+        api_key=None,
+        stub_openai_model=True,
+        stub_dotenv=True,
+        **_ignored,
+    ):
+        # ----- environment -----
+        if token is None:
+            monkeypatch.delenv("LOGFIRE_WRITE_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("LOGFIRE_WRITE_TOKEN", token)
+
+        if api_key is None:
+            monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("OPENAI_API_KEY", api_key)
+
+        # ----- stub dotenv so load_dotenv() is a no-op -----
+        if stub_dotenv:
+            dotenv_stub = types.ModuleType("dotenv")
+            dotenv_stub.load_dotenv = lambda *a, **k: None
+            sys.modules["dotenv"] = dotenv_stub
+
+        # ----- stub logfire (so import succeeds and we can assert calls) -----
+        logfire_stub = types.ModuleType("logfire")
+        logfire_stub._configured = False
+        logfire_stub._instrumented = False
+
+        def _configure(*, token, console=False):
+            logfire_stub._configured = True
+            logfire_stub._configure_args = {"token": token, "console": console}
+
+        def _instrument_pydantic_ai(*_a, **_k):
+            logfire_stub._instrumented = True
+
+        logfire_stub.configure = _configure
+        logfire_stub.instrument_pydantic_ai = _instrument_pydantic_ai
+        sys.modules["logfire"] = logfire_stub
+
+        # ----- stub pydantic-ai model inference BEFORE importing ontology_agent -----
+        if stub_openai_model:
+            import pydantic_ai.models as _models
+
+            class _DummyModel:
+                # minimal placeholder; Agent won't call methods in these tests
+                pass
+
+            def _fake_infer_model(_model):
+                # Ignore the provided model and return a harmless dummy
+                return _DummyModel()
+
+            monkeypatch.setattr(_models, "infer_model", _fake_infer_model, raising=True)
+
+            # Also neuter OpenAIResponsesModel in case code constructs one directly
+            try:
+                import pydantic_ai.models.openai as _openai_models
+
+                class _FakeResponsesModel:
+                    def __init__(self, *a, **k):
+                        pass
+
+                monkeypatch.setattr(
+                    _openai_models,
+                    "OpenAIResponsesModel",
+                    _FakeResponsesModel,
+                    raising=True,
+                )
+            except Exception:
+                # Different pydantic-ai versions may place this elsewhere; it's fine to skip
+                pass
+
+        # ----- ensure a clean import of the SUT -----
+        for name in list(sys.modules):
+            if name == MOD_NAME or name.startswith(MOD_NAME + "."):
+                sys.modules.pop(name, None)
+
+        oa = importlib.import_module(MOD_NAME)
+
+        # ----- redirect agent artifact dir to pytest tmp_path -----
+        # Patch the dataclass field default_factory so *new* state objects use tmp_path
+        f = oa.OntologyGenerationState.__dataclass_fields__["agent_files_directory"]
+
+        def _tmp_agent_dir():
+            p = tmp_path / "agent_files"
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+
+        f.default = MISSING
+        f.default_factory = _tmp_agent_dir
+
+        # If your code pulls default_agent_dir from a helper module, patch that too:
+        try:
+            from akg.automated_ontology_generation import (
+                ontology_agent_utils as oautils,
+            )
+
+            monkeypatch.setattr(
+                oautils, "default_agent_dir", _tmp_agent_dir, raising=False
+            )
+        except Exception:
+            pass
+
+        return oa, logfire_stub
+
+    return _helper
+
+
+@pytest.fixture(autouse=True)
+def _no_cwd_agent_folders_autoclean(tmp_path):
+    """
+    If anything creates ontology_agent_files_* in CWD,
+    clean them up after the test so this dir stays tidy.
+    """
+    cwd = Path.cwd()
+    before = {
+        p
+        for p in cwd.iterdir()
+        if p.is_dir() and p.name.startswith("ontology_agent_files_")
+    }
+    yield
+    after = [
+        p
+        for p in cwd.iterdir()
+        if p.is_dir() and p.name.startswith("ontology_agent_files_")
+    ]
+    for p in after:
+        if p not in before:
+            shutil.rmtree(p, ignore_errors=True)
+
+
+def _mk_prop(name, *, is_object, payload):
+    class P:
+        def __init__(self, nm, is_obj, data):
+            self.name = nm
+            self.is_object_property = is_obj
+            self._data = data
+
+        def model_dump(self, exclude_none=True, exclude_defaults=True):
+            return dict(self._data)
+
+    return P(name, is_object, payload)
+
+
+def _mk_patch_props(object_props=(), datatype_props=()):
+    # items only need .name and .model_dump(...)
+    class Item:
+        def __init__(self, nm, data):
+            self.name = nm
+            self._data = data
+
+        def model_dump(self, exclude_none=True, exclude_defaults=True):
+            return dict(self._data)
+
+    return (
+        [Item(nm, {"source": "patch_obj"}) for nm in object_props],
+        [Item(nm, {"source": "patch_dt"}) for nm in datatype_props],
+    )
+
+
+def _mk_patch(add_classes=(), obj_props=(), dt_props=(), extends=()):
+    obj_items, dt_items = _mk_patch_props(obj_props, dt_props)
+    # extend_classes elements must have class_name, add_object_properties, add_datatype_properties
+    class Ext:
+        def __init__(self, cn, obj, dt):
+            self.class_name = cn
+            self.add_object_properties = list(obj)
+            self.add_datatype_properties = list(dt)
+
+    return SimpleNamespace(
+        add_classes=[SimpleNamespace(name=n) for n in add_classes],
+        add_object_properties=obj_items,
+        add_datatype_properties=dt_items,
+        extend_classes=[Ext(cn, o, d) for (cn, o, d) in extends],
+    )
+
+
+class PromptStub:
+    """Queue-based stub for rich.prompt.Prompt.ask"""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.calls = []
+
+    def ask(self, prompt=None, **kwargs):
+        self.calls.append({"prompt": prompt, "kwargs": kwargs})
+        if not self.answers:
+            raise AssertionError("PromptStub: no more queued answers")
+        return self.answers.pop(0)
+
+
+def arun(coro):
+    # simple, safe wrapper for these tests
+    return asyncio.run(coro)
