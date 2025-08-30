@@ -16,8 +16,6 @@ from tests.akg_automated_ontology_generation_tests.conftest import (
 )
 
 import libcst as cst
-from types import SimpleNamespace
-import pytest
 
 # ==========================================================
 # ======= Canonical signatures for import statements =======

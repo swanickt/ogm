@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic_ai.messages import ModelResponse, ToolCallPart
+from pydantic_ai import ModelRetry
 
 import akg.automated_ontology_generation.ontology_agent as oa
 
@@ -21,7 +22,6 @@ from akg.automated_ontology_generation.ontology_agent import (
 
 from conftest import (
     _reload_with_env,
-    _mk_patch_props,
     _mk_prop,
     _mk_patch,
     PromptStub,
@@ -174,8 +174,6 @@ def test_get_property_details_errors_and_limits(_reload_with_env):
         token=None, api_key=None, stub_openai_model=True, stub_dotenv=True
     )
 
-    from pydantic_ai import ModelRetry
-
     ctx = SimpleNamespace(deps=oa.OntologyGenerationState())
     # empty list -> ModelRetry
     with pytest.raises(ModelRetry):
@@ -267,7 +265,6 @@ def test_validate_patch_no_patch_or_no_baseline(_reload_with_env):
     oa, _ = _reload_with_env(
         token=None, api_key=None, stub_openai_model=True, stub_dotenv=True
     )
-    from pydantic_ai import ModelRetry
 
     ctx = SimpleNamespace(deps=oa.OntologyGenerationState(original_metamodel=None))
     with pytest.raises(ModelRetry):

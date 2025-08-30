@@ -4,7 +4,6 @@ from akg.automated_ontology_generation.metamodel_summarizer import (
 from akg.parser.metamodel_post_processor import post_process_metamodel
 from akg.parser.parsing_helpers import extract_complete_ontology
 
-# factories from conftest
 from conftest import (
     TINY_TTL,
     _parse_ttl_to_graph,
@@ -287,7 +286,7 @@ def test_end_to_end_tiny_ontology_summarization():
     """
     g = _parse_ttl_to_graph(TINY_TTL)
 
-    # Real metamodel extraction + post-processing (same path your app uses).
+    # Real metamodel extraction + post-processing
     mm = extract_complete_ontology(g)
     post_process_metamodel(mm)
 
@@ -307,7 +306,7 @@ def test_end_to_end_tiny_ontology_summarization():
     has_atom = summary.object_properties[0]
     assert "Atom" in has_atom.ranges
 
-    # Class-level property partitioning (if your post-processor associates by domain).
+    # Class-level property partitioning
     # Molecule should list 'hasAtom' as an object property,
     # Atom should list 'symbol' as a datatype property.
     mol = next(c for c in summary.classes if c.name == "Molecule")
@@ -316,7 +315,6 @@ def test_end_to_end_tiny_ontology_summarization():
     assert "symbol" in atm.datatype_properties
 
     # Ontology mapping: property/class ontology names should be non-empty and consistent.
-    # (Exact name depends on your naming logic; we just require a non-empty mapped name.)
     assert has_atom.ontology != ""
     assert mol.ontology == has_atom.ontology == atm.ontology
 

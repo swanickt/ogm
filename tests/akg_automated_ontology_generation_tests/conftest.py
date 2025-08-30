@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 from rdflib import Graph
 
+from akg.automated_ontology_generation import ontology_agent_utils as oautils
+
 from akg.automated_ontology_generation.ontology_schema import (
     OntologyPatchSchema,
     OntologySchema,
@@ -768,24 +770,65 @@ def _strip_future_annotations(s: str) -> str:
 
 
 def _mk_patch(
-    *,
-    add_obj=(),
-    add_dt=(),
     add_classes=(),
-    extend_classes=(),
+    obj_props=None,
+    dt_props=None,
+    extends=(),
+    *,
+    # Back-compat synonyms used across different tests:
+    add_obj=None,
+    add_dt=None,
+    extend_classes=None,
 ):
-    """Build a 'patch-like' object with the attributes OGMPatchApplier expects."""
+    """
+    Build a 'patch-like' SimpleNamespace with the attributes OGMPatchApplier expects.
+
+    Accepts both (obj_props/dt_props) and (add_obj/add_dt).
+    Accepts either:
+      - extends=[(class_name, obj_names, dt_names), ...]
+      - extend_classes=[Ext(...), ...] where Ext has .class_name,
+        .add_object_properties, .add_datatype_properties.
+    """
+
+    # normalize synonyms
+    if add_obj is not None:
+        obj_props = add_obj
+    if add_dt is not None:
+        dt_props = dt_props if dt_props is not None else add_dt
+    # default empties
+    obj_props = list(obj_props or [])
+    dt_props = list(dt_props or [])
+
+    # allow both tuple-style and object-style extend specs
+    if extend_classes is not None and not extends:
+        norm_exts = []
+        for ext in extend_classes:
+            if hasattr(ext, "class_name"):
+                norm_exts.append(
+                    (
+                        ext.class_name,
+                        list(getattr(ext, "add_object_properties", []) or []),
+                        list(getattr(ext, "add_datatype_properties", []) or []),
+                    )
+                )
+            else:
+                norm_exts.append(ext)
+        extends = norm_exts
+
+    # Reuse your existing builder for property items
+    obj_items, dt_items = _mk_patch_props(obj_props, dt_props)
+
+    class Ext:
+        def __init__(self, cn, obj, dt):
+            self.class_name = cn
+            self.add_object_properties = list(obj)
+            self.add_datatype_properties = list(dt)
+
     return SimpleNamespace(
-        add_object_properties=[
-            SimpleNamespace(name=n) if isinstance(n, str) else n for n in add_obj
-        ],
-        add_datatype_properties=[
-            SimpleNamespace(name=n) if isinstance(n, str) else n for n in add_dt
-        ],
-        add_classes=[
-            SimpleNamespace(name=n) if isinstance(n, str) else n for n in add_classes
-        ],
-        extend_classes=list(extend_classes),
+        add_classes=[SimpleNamespace(name=n) for n in add_classes],
+        add_object_properties=obj_items,
+        add_datatype_properties=dt_items,
+        extend_classes=[Ext(cn, o, d) for (cn, o, d) in extends],
     )
 
 
@@ -903,17 +946,7 @@ def _reload_with_env(monkeypatch, tmp_path):
         f.default = MISSING
         f.default_factory = _tmp_agent_dir
 
-        # If your code pulls default_agent_dir from a helper module, patch that too:
-        try:
-            from akg.automated_ontology_generation import (
-                ontology_agent_utils as oautils,
-            )
-
-            monkeypatch.setattr(
-                oautils, "default_agent_dir", _tmp_agent_dir, raising=False
-            )
-        except Exception:
-            pass
+        monkeypatch.setattr(oautils, "default_agent_dir", _tmp_agent_dir, raising=False)
 
         return oa, logfire_stub
 
@@ -969,23 +1002,6 @@ def _mk_patch_props(object_props=(), datatype_props=()):
     return (
         [Item(nm, {"source": "patch_obj"}) for nm in object_props],
         [Item(nm, {"source": "patch_dt"}) for nm in datatype_props],
-    )
-
-
-def _mk_patch(add_classes=(), obj_props=(), dt_props=(), extends=()):
-    obj_items, dt_items = _mk_patch_props(obj_props, dt_props)
-    # extend_classes elements must have class_name, add_object_properties, add_datatype_properties
-    class Ext:
-        def __init__(self, cn, obj, dt):
-            self.class_name = cn
-            self.add_object_properties = list(obj)
-            self.add_datatype_properties = list(dt)
-
-    return SimpleNamespace(
-        add_classes=[SimpleNamespace(name=n) for n in add_classes],
-        add_object_properties=obj_items,
-        add_datatype_properties=dt_items,
-        extend_classes=[Ext(cn, o, d) for (cn, o, d) in extends],
     )
 
 

@@ -43,11 +43,7 @@ from akg.automated_ontology_generation.modify_ogm_script import (
 )
 
 
-from akg.automated_ontology_generation.modify_ogm_script import (
-    index_module,
-    ExtractionResult,
-    CSTPatchApplier,
-)
+from akg.automated_ontology_generation.modify_ogm_script import CSTPatchApplier
 
 from akg.automated_ontology_generation.modify_ogm_script import (
     OGMPatchApplier,
@@ -59,8 +55,6 @@ from akg.automated_ontology_generation.modify_ogm_script import (
 from conftest import (
     _build_patch,
     pm,
-    strip,
-    _FakeMM,
     _FakeOnt,
     _mm_with,
     _render,
