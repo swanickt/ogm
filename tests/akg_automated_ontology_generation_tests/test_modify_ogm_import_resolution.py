@@ -9,7 +9,7 @@ from akg.automated_ontology_generation.modify_ogm_import_resolution import (
     merge_import_nodes,
     merge_importfrom_nodes,
 )
-from tests.akg_automated_ontology_generation_tests.conftest import (
+from conftest import (
     _first_small_stmt,
     _first_stmt_line,
     _render_stmt,
