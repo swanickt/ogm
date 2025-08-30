@@ -42,7 +42,7 @@ from __future__ import annotations
 import json
 import keyword
 import re
-from dataclasses import dataclass
+
 from typing import Iterable, List, Literal, Optional, Self, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
