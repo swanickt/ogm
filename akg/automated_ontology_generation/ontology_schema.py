@@ -145,10 +145,6 @@ def _normalize_literal_alias(alias: str) -> str:
         "bytes": "str",
         "binary": "str",
         "blob": "str",
-        # ── NULL‐TYPE VARIANTS ────────────────────────────
-        "null": "None",
-        "nil": "None",
-        "none": "None",
     }
 
     collection_types = {
