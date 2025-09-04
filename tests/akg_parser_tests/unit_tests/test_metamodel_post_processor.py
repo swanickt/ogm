@@ -417,9 +417,9 @@ def test_build_class_restriction_maps_own_and_inherited():
         is_defined_by="ns",
         restrictions=[rB],
     )
-    own, inh = build_class_restriction_maps(m, "B")
+    own, in_ = build_class_restriction_maps(m, "B")
     assert own["p"] == [rB]
-    assert inh["p"] == [rA]
+    assert in_["p"] == [rA]
 
 
 # ---------------------- Tests for restriction_is_redundant ----------------------
@@ -455,8 +455,8 @@ def test_collect_inherited_properties():
         is_defined_by="ns",
         properties=["p2", "p3"],
     )
-    inh = collect_inherited_properties(m, "B")
-    assert inh == {"p1", "p2"}
+    in_ = collect_inherited_properties(m, "B")
+    assert in_ == {"p1", "p2"}
 
 
 # ---------------------- Tests for clean_class_properties_and_restrictions ----------------------
