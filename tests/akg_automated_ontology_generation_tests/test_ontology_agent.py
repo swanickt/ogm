@@ -21,7 +21,6 @@ from akg.automated_ontology_generation.ontology_agent import (
 )
 
 from conftest import (
-    _reload_with_env,
     _mk_prop,
     _mk_patch,
     PromptStub,
@@ -705,7 +704,7 @@ def test_validate_user_requirements_prompt_file_unreadable_returns_to_mode(
     monkeypatch.setattr(
         Path,
         "read_text",
-        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("cant read")),
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("can't read")),
     )
 
     # generate mode
@@ -1286,7 +1285,7 @@ def test_review_patch_last_iteration_manual_edit_branch_sets_current_source(
     assert state.current_source_code == patch_code
 
     out = capsys.readouterr().out
-    assert f"REVIEW ITERATION 2 (last allowed review session!)" in out
+    assert "REVIEW ITERATION 2 (last allowed review session!)" in out
     assert str(review_file) in out
     assert str(pretty_file) in out
     assert str(script_file) in out

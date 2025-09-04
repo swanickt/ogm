@@ -48,7 +48,6 @@ from akg.automated_ontology_generation.modify_ogm_script import CSTPatchApplier
 from akg.automated_ontology_generation.modify_ogm_script import (
     OGMPatchApplier,
     apply_patch_hybrid,
-    index_module,
     ExtractionResult,
 )
 
@@ -1299,7 +1298,7 @@ def test_leave_classdef_no_changes_when_no_extensions_for_class():
     patched_code = _render(patched)
     orig_code = _render(pm(old_src))
 
-    # Allow the patcher’s benign addition of the future import
+    # Allow the patcher's benign addition of the future import
     assert _strip_future_annotations(patched_code) == _strip_future_annotations(
         orig_code
     )

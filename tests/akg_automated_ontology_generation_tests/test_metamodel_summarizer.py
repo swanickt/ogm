@@ -30,7 +30,7 @@ def test_ontology_map_skips_missing_namespace_and_maps_by_namespace_iri():
     # Ontology summaries include both by name, sorted by python_name
     assert [o.name for o in summary.ontologies] == ["Core", "NoIRI"]
     # But only ontologies with IRIs can be used for the "ontology" field lookups later
-    # (We’ll validate via a class/property below.)
+    # (We'll validate via a class/property below.)
 
 
 def test_ontology_summaries_include_labels_comments_and_are_sorted_by_name():

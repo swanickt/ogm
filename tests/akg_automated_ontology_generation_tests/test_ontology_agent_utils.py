@@ -111,7 +111,6 @@ def test_clear_ogm_registries_empties_dicts_and_is_non_fatal(monkeypatch):
 
 
 def test_list_ogm_ontologies_spec_is_none_raises_importerror(tmp_path, monkeypatch):
-
     script = tmp_path / "mod.py"
     script.write_text("x = 1\n")
 
@@ -1274,7 +1273,6 @@ def test_output_patch_review_success_with_prev_version_and_bump_and_tuple_return
 
 
 def test_pretty_print_ontology_patch_schema_writes_file(tmp_path):
-
     out = tmp_path / "patch_pretty.txt"
     patch = OntologyPatchSchema(
         patch_description="hello",
@@ -1543,7 +1541,6 @@ def test_output_patch_review_prev_version_branch_exception(tmp_path, monkeypatch
 def test_output_patch_review_prev_version_extraction_failure_is_ignored(
     tmp_path, monkeypatch
 ):
-
     review = tmp_path / "rev"
     pretty = tmp_path / "pretty"
     script = tmp_path / "script"
@@ -2081,19 +2078,22 @@ def test_format_class_constraints_exact_min_max_and_range_variants():
     assert any(line.strip() == "- Constraints:" for line in out)
 
     # Find constraint bullet lines (those starting with the bullet after stripping)
-    lines = [l for l in out if l.strip().startswith("• ")]
+    lines = [line for line in out if l.strip().startswith("• ")]
 
     # p1: exactly + scalar range
-    assert any(("p1:" in l and "exactly 1" in l and "range: TypeA" in l) for l in lines)
+    assert any(
+        ("p1:" in line and "exactly 1" in line and "range: TypeA" in l)
+        for line in lines
+    )
 
     # p2: min + max + list range (accept any minor spacing/order differences)
-    p2_lines = [l for l in lines if "p2:" in l]
+    p2_lines = [line for line in lines if "p2:" in l]
     assert p2_lines, "p2 constraint line missing"
     pl = p2_lines[0]
     assert "min 1" in pl and "max 2" in pl and "[X, Y]" in pl
 
     # p3: none
-    assert any(("p3:" in l and "none" in l) for l in lines)
+    assert any(("p3:" in line and "none" in line) for line in lines)
 
 
 def test_format_object_property_scalar_no_label_comment_non_transitive():
@@ -2155,7 +2155,7 @@ def test_format_datatype_property_string_facets_all_present():
 
     assert out[1] == "• code -> xsd:string"
     # Single combined line in stable order used by the code
-    line = next(l for l in out if l.startswith("    - String constraints: "))
+    line = next(line for line in out if l.startswith("    - String constraints: "))
     # Order enforced by the implementation (pattern, length, minLength, maxLength)
     assert "pattern: ^A.*" in line
     assert "length: 5" in line
@@ -2168,7 +2168,7 @@ def test_format_datatype_property_string_facets_partial_and_empty_object_no_line
     sf = SimpleNamespace(pattern=None, length=None, minLength=1, maxLength=None)
     p = _dt_prop(name="shortName", string_facets=sf)
     out = utils._format_datatype_property(p)
-    line = [l for l in out if l.startswith("    - String constraints: ")]
+    line = [line for line in out if l.startswith("    - String constraints: ")]
     assert len(line) == 1
     assert "minLength: 1" in line[0]
     assert (
@@ -2183,7 +2183,7 @@ def test_format_datatype_property_string_facets_partial_and_empty_object_no_line
     )
     p2 = _dt_prop(name="alias", string_facets=empty_sf)
     out2 = utils._format_datatype_property(p2)
-    assert not any(l.startswith("    - String constraints: ") for l in out2)
+    assert not any(l.startswith("    - String constraints: ") for line in out2)
 
 
 def test_format_datatype_property_numeric_facets_mixed():
@@ -2194,7 +2194,7 @@ def test_format_datatype_property_numeric_facets_mixed():
     out = utils._format_datatype_property(p)
 
     assert out[1] == "• score -> xsd:int"
-    line = next(l for l in out if l.startswith("    - Numeric constraints: "))
+    line = next(line for line in out if l.startswith("    - Numeric constraints: "))
     # Only the set fields appear
     assert "min value (inclusive): 0" in line
     assert "max value (exclusive): 10" in line
@@ -2209,7 +2209,7 @@ def test_format_datatype_property_numeric_facets_all_and_empty_object_no_line():
     )
     p = _dt_prop(name="range", datatype_range="xsd:int", numeric_facets=nf_all)
     out = utils._format_datatype_property(p)
-    line = next(l for l in out if l.startswith("    - Numeric constraints: "))
+    line = next(line for line in out if l.startswith("    - Numeric constraints: "))
     assert "min value (inclusive): 1" in line
     assert "max value (inclusive): 5" in line
     assert "min value (exclusive): 2" in line
@@ -2221,7 +2221,7 @@ def test_format_datatype_property_numeric_facets_all_and_empty_object_no_line():
     )
     p2 = _dt_prop(name="none", datatype_range="xsd:int", numeric_facets=nf_empty)
     out2 = utils._format_datatype_property(p2)
-    assert not any(l.startswith("    - Numeric constraints: ") for l in out2)
+    assert not any(l.startswith("    - Numeric constraints: ") for line in out2)
 
 
 def test_format_schema_minimal_no_optional_sections():
@@ -2493,7 +2493,9 @@ def test_format_patch_full_with_all_sections(monkeypatch):
     assert lines[e + 1] == "• EXT Existing:"
 
 
-def test_pretty_print_ontology_patch_schema_writes_file(tmp_path, monkeypatch):
+def test_pretty_print_ontology_patch_schema_writes_file_with_monkeypatch(
+    tmp_path, monkeypatch
+):
     body = ["A", "B", "C"]
     monkeypatch.setattr(
         utils,
@@ -2559,7 +2561,7 @@ def test_format_class_extension_full_with_constraints():
     assert "    - Added Datatype Properties: age, mass" in out
     # Constraint header and bullets
     assert any(line.strip() == "- Constraints:" for line in out)
-    bullets = [l for l in out if l.strip().startswith("• ")]
-    assert any("p1: exactly 1, range: TypeA" in l for l in bullets)
-    assert any("p2: min 1, max 2, range: [X, Y]" in l for l in bullets)
-    assert any("p3: none" in l for l in bullets)
+    bullets = [line for line in out if line.strip().startswith("• ")]
+    assert any("p1: exactly 1, range: TypeA" in line for line in bullets)
+    assert any("p2: min 1, max 2, range: [X, Y]" in line for line in bullets)
+    assert any("p3: none" in line for line in bullets)

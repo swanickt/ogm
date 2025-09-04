@@ -1233,7 +1233,8 @@ def test_ontoschema_full_with_classes_and_props_roundtrip():
         datatype_properties=[
             DatatypePropertyDefinition(name="method", datatype_range="str"),
             DatatypePropertyDefinition(
-                name="cycles", datatype_range=["int", "float"]  # union example
+                name="cycles",
+                datatype_range=["int", "float"],  # union example
             ),
         ],
         comment="Tiny test ontology.",

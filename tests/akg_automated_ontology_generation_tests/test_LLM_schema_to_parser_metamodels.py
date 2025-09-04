@@ -1059,6 +1059,7 @@ def test_missing_ontology_returns_none_and_error():
 
 def test_add_properties_success_duplicate_and_convert_failures(monkeypatch):
     mm = _base_metamodel()
+
     # Force converter failures for named props
     def boom_obj(prop, iri):
         if prop.name == "badObj":
