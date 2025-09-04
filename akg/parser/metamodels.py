@@ -352,7 +352,7 @@ class Metamodel(BaseModel):
             if class_info is None:
                 return False
             for parent in class_info.superclasses:
-                # copy visited so siblings don’t share state
+                # copy visited so siblings don't share state
                 if _has_cycle(parent, set(_visited)):
                     return True
             return False

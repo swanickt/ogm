@@ -146,16 +146,16 @@ In this section we outline some of the most common examples of mappings from OWL
 | `rdfs:isDefinedBy`   | Links class to ontology                        | `rdfs_isDefinedBy = MyOntology` or `@MyOntology.irirefs`            |
 
 ### Properties
-| **OWL Construct**                                                              | **Python/OGM Representation**                                 | **Example**                                    |
-|--------------------------------------------------------------------------------|---------------------------------------------------------------|------------------------------------------------|
-| `owl:ObjectProperty`                                                           | Class inheriting from `ObjectProperty` + field annotations    | `class hasChild(ObjectProperty):`              |
-| `owl:DatatypeProperty`                                                         | Class inheriting from `DatatypeProperty` + field annotations  | `class hasAge(DatatypeProperty):`              |
-| `owl:FunctionalProperty` (or implicitly infered from cardinality restrictions) | Single-valued field (no list)                                 | `age: int`                  |
-| Non-functional property                                                        | list field                                                    | `children: list[Person] = []`         |
-| `rdfs:domain`                                                                  | Property appears as field in domain class                     | Field added to `Person` class                  |
-| `rdfs:range`                                                                   | Field type annotation                                         | `hasAge: int`, `hasChild: Person`              |
-| Property IRI                                                                   | Stored in `predicate_iri` class variable                      | `predicate_iri = "http://example.org/hasAge"`  |
-| Linking defined properties to class fields                                     | Linked via `@irirefs` decorator                               | `@MyOntology.irirefs(hasAge=hasAge)`           |
+| **OWL Construct**                                                               | **Python/OGM Representation**                                 | **Example**                                    |
+|---------------------------------------------------------------------------------|---------------------------------------------------------------|------------------------------------------------|
+| `owl:ObjectProperty`                                                            | Class inheriting from `ObjectProperty` + field annotations    | `class hasChild(ObjectProperty):`              |
+| `owl:DatatypeProperty`                                                          | Class inheriting from `DatatypeProperty` + field annotations  | `class hasAge(DatatypeProperty):`              |
+| `owl:FunctionalProperty` (or implicitly inferred from cardinality restrictions) | Single-valued field (no list)                                 | `age: int`                  |
+| Non-functional property                                                         | list field                                                    | `children: list[Person] = []`         |
+| `rdfs:domain`                                                                   | Property appears as field in domain class                     | Field added to `Person` class                  |
+| `rdfs:range`                                                                    | Field type annotation                                         | `hasAge: int`, `hasChild: Person`              |
+| Property IRI                                                                    | Stored in `predicate_iri` class variable                      | `predicate_iri = "http://example.org/hasAge"`  |
+| Linking defined properties to class fields                                      | Linked via `@irirefs` decorator                               | `@MyOntology.irirefs(hasAge=hasAge)`           |
 
 ### Cardinality Restrictions
 | **OWL Construct**                                                                         | **Python/OGM Representation**                                  | **Example**                                                  |
