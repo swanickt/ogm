@@ -28,7 +28,7 @@ Main Components:
 Intended Use:
 -------------
 - Run directly in terminal (% python ontology_agent.py) and follow the prompts.
-- Use “generate” mode for a brand-new ontology; use “patch” mode to extend an existing OGM script safely in place.
+- Use "generate" mode for a brand-new ontology; use "patch" mode to extend an existing OGM script safely in place.
 
 Environment Variables:
 ----------------------
@@ -140,26 +140,26 @@ class OntologyGenerationState:
     ontology_domain: Optional[str] = None
     input_file_paths: List[str] = field(default_factory=list)
 
-    # “ontology_name” means: for generate = desired name; for patch = existing class to modify
+    # "ontology_name" means: for generate = desired name; for patch = existing class to modify
     ontology_name: Optional[str] = None
 
     # patch-only inputs & context
     original_ogm_script_path: Optional[str] = None
     original_metamodel: Optional[Metamodel] = None
-    current_source_code: Optional[
-        str
-    ] = None  # live working buffer during patch previews
+    current_source_code: Optional[str] = (
+        None  # live working buffer during patch previews
+    )
 
     # agent outputs
-    proposed_ontology: Optional[
-        OntologySchema
-    ] = None  # Latest OntologySchema produced by the agent.
-    proposed_ontology_patch: Optional[
-        OntologyPatchSchema
-    ] = None  # Latest OntologyPatchSchema produced by the agent.
-    agent_message_history: Optional[
-        List[ModelMessage]
-    ] = None  # Full PydanticAI message history (for human in-the-loop refinements).
+    proposed_ontology: Optional[OntologySchema] = (
+        None  # Latest OntologySchema produced by the agent.
+    )
+    proposed_ontology_patch: Optional[OntologyPatchSchema] = (
+        None  # Latest OntologyPatchSchema produced by the agent.
+    )
+    agent_message_history: Optional[List[ModelMessage]] = (
+        None  # Full PydanticAI message history (for human in-the-loop refinements).
+    )
 
     # review loop control
     max_review_iterations: int = 6
@@ -646,7 +646,12 @@ class ValidateUserRequirements(BaseNode[OntologyGenerationState]):
 
     async def run(
         self, ctx: GraphRunContext[OntologyGenerationState]
-    ) -> CollectGenerationRequirements | CollectPatchRequirements | GenerateInitialOntologySchema | GenerateInitialOntologyPatch:
+    ) -> (
+        CollectGenerationRequirements
+        | CollectPatchRequirements
+        | GenerateInitialOntologySchema
+        | GenerateInitialOntologyPatch
+    ):
         # Load prompt from file if provided
         if ctx.state.prompt_file_path:
             try:

@@ -223,6 +223,7 @@ def _is_irirefs_for_ontology(dec: cst.Decorator, ontology_name: str) -> bool:
 
 # -------------------------- indexing --------------------------
 
+
 # take a parsed LibCST module and build a ModuleIndex object
 def index_module(mod: cst.Module, ontology_name: str) -> ModuleIndex:
     """
@@ -235,7 +236,7 @@ def index_module(mod: cst.Module, ontology_name: str) -> ModuleIndex:
 
     Why this matters:
         For LibCST, patching is easier and safer if we first build a read-only
-        “map” of the old and new modules, then splice using that map rather than
+        "map" of the old and new modules, then splice using that map rather than
         doing ad-hoc searches each time.
     """
     # Initialize accumulators
@@ -300,7 +301,7 @@ def index_module(mod: cst.Module, ontology_name: str) -> ModuleIndex:
             is_prop = k in ("object", "datatype")
             kind = cast(Optional[Literal["object", "datatype"]], k)
 
-            # Docstring (if the first statement inside the class is a lone string literal expression, that’s the docstring)
+            # Docstring (if the first statement inside the class is a lone string literal expression, that's the docstring)
             docstring: Optional[str] = None
             if stmt.body.body:
                 first = stmt.body.body[0]
@@ -593,8 +594,8 @@ def parse_version(s: str) -> Tuple[int, int, int, Optional[int]]:
 def bump_for_preview(cur: str) -> str:
     M, m, p, dev = parse_version(cur)
     if dev is None:
-        return f"{M}.{m}.{p+1}-dev1"
-    return f"{M}.{m}.{p}-dev{dev+1}"
+        return f"{M}.{m}.{p + 1}-dev1"
+    return f"{M}.{m}.{p}-dev{dev + 1}"
 
 
 def finalize_version_info(cur: str) -> str:
@@ -664,7 +665,6 @@ def set_owl_version_info(
 
             if found_idx is None:
                 # not found -> insert a new annotated or plain assignment.
-                # Choose a plain assignment to keep it simple, or emit annotated if you prefer.
                 insert_at = 0
                 if cls_items and isinstance(cls_items[0], cst.SimpleStatementLine):
                     only = cls_items[0].body[0]
@@ -898,7 +898,7 @@ def extract_from_generated(
             new_property_classes[nm] = new_ix.datatype_properties[nm].node
 
     # 2) Property extensions (object + datatype)
-    #    For each target class, pick the named properties from the NEW class’ AnnAssigns.
+    #    For each target class, pick the named properties from the NEW class' AnnAssigns.
     property_names_by_class = {}
     for ext in getattr(patch, "extend_classes", []):
         cls_name = ext.class_name
@@ -919,9 +919,7 @@ def extract_from_generated(
             continue
         src_info = new_ix.classes[cls_name]  # looking up the classes source info
         collected: List[cst.AnnAssign] = []
-        for (
-            pn
-        ) in (
+        for pn in (
             prop_names
         ):  # for each requested prop name, fetch the exact annotation node (AnnAssign)
             node = src_info.props.get(pn)
@@ -1027,7 +1025,7 @@ class CSTPatchApplier(cst.CSTTransformer):
         diffs small and avoids duplicate imports.
 
         - Each physical line is a `SimpleStatementLine` containing one or more
-          “small statements” (semicolon-separated).
+          "small statements" (semicolon-separated).
         - We canonicalize each import into a hashable signature before merge.
         """
         old_body = list(mod.body)
@@ -1054,7 +1052,9 @@ class CSTPatchApplier(cst.CSTTransformer):
                     break
         if not have_future:
             # Harmless on modern Python; simplifies downstream typing.
-            new_intro_lines.append(cst.parse_statement("from __future__ import annotations"))  # type: ignore[arg-type]
+            new_intro_lines.append(
+                cst.parse_statement("from __future__ import annotations")
+            )  # type: ignore[arg-type]
 
         # 2) Build signature index for OLD imports (by full stmt index)
         def _collect_imports(
@@ -1063,7 +1063,7 @@ class CSTPatchApplier(cst.CSTTransformer):
             """
             out: only returns merge targets (single small-statement lines).
             NOTE: only returns merge targets (single small-statement lines).
-            We don’t merge into semicolon lines to avoid surprising rewrites.
+            We don't merge into semicolon lines to avoid surprising rewrites.
             Those still contribute to dedupe via _collect_import_sigs.
             """
             out: List[Tuple[int, cst.SimpleStatementLine, ImportSig]] = []
@@ -1091,9 +1091,7 @@ class CSTPatchApplier(cst.CSTTransformer):
                     # harvest each small statement on the line
                     for small in stmt.body:
                         if isinstance(small, (cst.Import, cst.ImportFrom)):
-                            sig = import_signature_from_small(
-                                small
-                            )  # re-use your helper
+                            sig = import_signature_from_small(small)  # reuse our helper
                             if sig:
                                 sigs.add(sig)
             return sigs
@@ -1140,7 +1138,9 @@ class CSTPatchApplier(cst.CSTTransformer):
                             new_sig.level,
                             new_sig.module,
                         ):
-                            maybe = merge_importfrom_nodes(stmt.body[0], new_imp.body[0])  # type: ignore[arg-type]
+                            maybe = merge_importfrom_nodes(
+                                stmt.body[0], new_imp.body[0]
+                            )  # type: ignore[arg-type]
                             if maybe is not None:
                                 old_body[i] = stmt.with_changes(body=(maybe,))
                                 body_changed = True
@@ -1431,7 +1431,7 @@ class CSTPatchApplier(cst.CSTTransformer):
 
 class OGMPatchApplier:
     """
-    High-level “hybrid” patch pipeline:
+    High-level "hybrid" patch pipeline:
         1) Apply patch to the current metamodel
         2) Post-process and dump a NEW canonical Python module (explicit property style)
         3) Extract only the newly needed nodes from NEW
@@ -1508,7 +1508,7 @@ class OGMPatchApplier:
         new_mod = cst.parse_module(new_code)
 
         # Prefer the decorator name already used in the OLD file, if present
-        # (so we don’t switch decorator base accidentally)
+        # (so we don't switch decorator base accidentally)
         old_decorator_name = (
             detect_decorator_target_from_old_module(old_mod) or self.decorator_name
         )
