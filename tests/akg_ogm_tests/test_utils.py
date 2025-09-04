@@ -18,8 +18,8 @@ from typing import (
 
 import pytest
 import rdflib
-from annotated_types import Ge, Gt, Le, Len, Lt, MaxLen, MinLen
-from pydantic import BaseModel, Field
+from annotated_types import Gt, Le, Len, MaxLen, MinLen
+from pydantic import Field
 from pydantic.fields import FieldInfo
 from rdflib import URIRef
 from rdflib.namespace import OWL, RDF, RDFS, XSD
@@ -981,9 +981,9 @@ def test_constraint_metadata_extraction():
     assert unpacked_type2 == int
     assert min_card2 == 0 and max_card2 == math.inf
     # should have constraint metadata from the inner Annotated[int, Field(gt=0, le=10)]
-    assert (
-        len(constraint_metadata2) == 2
-    ), "Expected two constraints for the list elements"
+    assert len(constraint_metadata2) == 2, (
+        "Expected two constraints for the list elements"
+    )
     assert constraint_metadata2[0] == Gt(0)
     assert constraint_metadata2[1] == Le(10)
 
@@ -1010,9 +1010,9 @@ def test_constraint_metadata_parametrized(annotation, expected_constraints_prese
     if expected_constraints_present:
         assert len(constraint_metadata) > 0, f"Expected constraints for {annotation}"
     else:
-        assert (
-            len(constraint_metadata) == 0
-        ), f"Expected no constraints for {annotation}"
+        assert len(constraint_metadata) == 0, (
+            f"Expected no constraints for {annotation}"
+        )
 
 
 # ----------------------------------------------------------------------------------
@@ -1059,7 +1059,9 @@ def test_constraint_metadata_extraction_and_owl_export():
     hasAge_triples = list(g.triples((URIRef(HasAge.predicate_iri), RDFS.range, None)))
     assert len(hasAge_triples) == 1, "hasAge should have exactly one range"
 
-    age_range = hasAge_triples[0][
+    age_range = hasAge_triples[
+        0
+    ][
         2
     ]  # should be a restriction node, e.g. rdflib.term.BNode('N386c1b4db35c468cb9598a7ff35820cc')
     # check it's a restriction

@@ -30,7 +30,6 @@ from conftest import (
     make_property_cycle_graph,
     make_property_graph,
     make_simple_graph,
-    minimal_graph,
 )
 from rdflib import (
     DCTERMS,
@@ -207,7 +206,7 @@ def test_literal_with_newline_and_whitespace():
 
 def test_literal_with_surrogate_escape():
     # Unusual characters should not crash
-    lit = Literal("foo\uDC80bar")
+    lit = Literal("foo\udc80bar")
     result = normalize_literal(lit)
     assert isinstance(result, str)
     assert "foo" in result and "bar" in result
@@ -251,13 +250,13 @@ def test_fallback_on_exception(monkeypatch):
 
 
 def test_prioritize_literals_by_language_all_categories():
-    lits = [
+    list = [
         Literal("EN", lang="en"),
         Literal("EN-US", lang="en-US"),
         Literal("NoLang"),
         Literal("FR", lang="fr"),
     ]
-    groups = prioritize_literals_by_language(lits)
+    groups = prioritize_literals_by_language(list)
     assert [str(x) for x in groups[0]] == ["EN"]
     assert [str(x) for x in groups[1]] == ["EN-US"]
     assert [str(x) for x in groups[2]] == ["NoLang"]
@@ -265,8 +264,8 @@ def test_prioritize_literals_by_language_all_categories():
 
 
 def test_prioritize_literals_by_language_missing_categories():
-    lits = [Literal("NL", lang="nl")]
-    groups = prioritize_literals_by_language(lits)
+    list = [Literal("NL", lang="nl")]
+    groups = prioritize_literals_by_language(list)
     assert groups[0] == []
     assert groups[1] == []
     assert groups[2] == []
@@ -274,49 +273,49 @@ def test_prioritize_literals_by_language_missing_categories():
 
 
 def test_prioritize_literals_by_language_non_literals_ignored():
-    lits = [Literal("EN", lang="en"), "Not a literal", 123]
-    groups = prioritize_literals_by_language(lits)
+    list = [Literal("EN", lang="en"), "Not a literal", 123]
+    groups = prioritize_literals_by_language(list)
     assert groups[0] == [Literal("EN", lang="en")]
     assert all(not groups[i] for i in [1, 2, 3])
 
 
 def test_get_english_from_list_prefers_en():
-    lits = [
+    list = [
         Literal("First", lang="fr"),
         Literal("English", lang="en"),
         Literal("English US", lang="en-US"),
         Literal("No Lang"),
         Literal("Another", lang="de"),
     ]
-    result = get_english_from_list(lits)
+    result = get_english_from_list(list)
     assert result == "English"
 
 
 def test_get_english_from_list_prefers_variant_if_no_en():
-    lits = [
+    list = [
         Literal("English US", lang="en-US"),
         Literal("No Lang"),
         Literal("Another", lang="de"),
     ]
-    result = get_english_from_list(lits)
+    result = get_english_from_list(list)
     assert result == "English US"
 
 
 def test_get_english_from_list_prefers_no_lang_if_no_en():
-    lits = [
+    list = [
         Literal("No Lang"),
         Literal("Another", lang="de"),
     ]
-    result = get_english_from_list(lits)
+    result = get_english_from_list(list)
     assert result == "No Lang"
 
 
 def test_get_english_from_list_other_if_no_en_or_no_lang():
-    lits = [
+    list = [
         Literal("Deutsch", lang="de"),
         Literal("日本語", lang="ja"),
     ]
-    result = get_english_from_list(lits)
+    result = get_english_from_list(list)
     assert result == "Deutsch" or result == "日本語"
 
 
@@ -325,25 +324,25 @@ def test_get_english_from_list_empty():
 
 
 def test_get_english_from_list_non_literals():
-    lits = ["just a string", 42, None]
-    assert get_english_from_list(lits) is None
+    list = ["just a string", 42, None]
+    assert get_english_from_list(list) is None
 
 
 def test_get_english_from_list_multiple_en():
-    lits = [
+    list = [
         Literal("First", lang="en"),
         Literal("Second", lang="en"),
     ]
-    result = get_english_from_list(lits)
+    result = get_english_from_list(list)
     assert result == "First"
 
 
 def test_get_english_from_list_multiple_variants():
-    lits = [
+    list = [
         Literal("US", lang="en-US"),
         Literal("UK", lang="en-GB"),
     ]
-    result = get_english_from_list(lits)
+    result = get_english_from_list(list)
     assert result in ("US", "UK")
 
 
@@ -4638,9 +4637,9 @@ def test_infer_ontology_with_no_create_stub(minimal_graph):
     known = {}
     iri = "http://example.org/bar#X"
     result = infer_ontology_iri(iri, known, minimal_graph, ctx, create_stub=False)
-    assert result.endswith("/bar") or result.endswith(
-        "#bar"
-    ), "Should infer base namespace"
+    assert result.endswith("/bar") or result.endswith("#bar"), (
+        "Should infer base namespace"
+    )
     assert "http://example.org/bar" not in known
 
 

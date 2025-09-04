@@ -328,12 +328,12 @@ def test_irirefs():
         OwlTestClassB,
         OwlTestClassASub,
     ]:
-        assert hasattr(
-            cls, "__irirefs__"
-        ), f"Class {cls.__name__} should have __irirefs__ attribute"
-        assert isinstance(
-            cls.__irirefs__, dict
-        ), f"Class {cls.__name__}.__irirefs__ should be a dictionary"
+        assert hasattr(cls, "__irirefs__"), (
+            f"Class {cls.__name__} should have __irirefs__ attribute"
+        )
+        assert isinstance(cls.__irirefs__, dict), (
+            f"Class {cls.__name__}.__irirefs__ should be a dictionary"
+        )
 
 
 def test_irirefs_multi_inheritance():
@@ -778,7 +778,7 @@ def test_pull_from_kg_force_overwrite_local(initialise_sparql_client, recwarn):
         new_c = C.pull_from_kg(c.instance_iri, sparql_client, -1)[0]
     assert KnowledgeGraph.iri_loading_in_progress == dict()
     assert e_info.match(
-        f"""The remote changes in knowledge graph conflicts with local changes"""
+        """The remote changes in knowledge graph conflicts with local changes"""
     )
     assert e_info.match(f"""for {c.instance_iri} {Data_Property_C.predicate_iri}""")
     assert e_info.match(f"""Objects appear in the remote: {set([c_local])}""")
@@ -804,7 +804,7 @@ def test_pull_from_kg_force_overwrite_local(initialise_sparql_client, recwarn):
     assert len(recwarn) == 1
     warning_message = str(recwarn[0].message)
     assert (
-        f"""The remote changes in knowledge graph conflicts with local changes"""
+        """The remote changes in knowledge graph conflicts with local changes"""
         in warning_message
     )
     assert (
@@ -1713,9 +1713,9 @@ def test_export_to_graph(recwarn):
         for r in d_restrictions
         if isinstance(r, BNode) and (r, RDF.type, OWL.Restriction) in g
     ]
-    assert (
-        len(cardinality_restrictions) == 0
-    ), f"Class D should not have any cardinality restrictions, but found {len(cardinality_restrictions)}"
+    assert len(cardinality_restrictions) == 0, (
+        f"Class D should not have any cardinality restrictions, but found {len(cardinality_restrictions)}"
+    )
 
     # no cardinality-related triples exist for class D
     for restriction in d_restrictions:
@@ -1724,15 +1724,15 @@ def test_export_to_graph(recwarn):
             max_cardinality = g.value(restriction, OWL.maxQualifiedCardinality)
             min_cardinality = g.value(restriction, OWL.minQualifiedCardinality)
             qualified_cardinality = g.value(restriction, OWL.qualifiedCardinality)
-            assert (
-                max_cardinality is None
-            ), f"Class D should not have maxQualifiedCardinality restrictions"
-            assert (
-                min_cardinality is None
-            ), f"Class D should not have minQualifiedCardinality restrictions"
-            assert (
-                qualified_cardinality is None
-            ), f"Class D should not have qualifiedCardinality restrictions"
+            assert max_cardinality is None, (
+                "Class D should not have maxQualifiedCardinality restrictions"
+            )
+            assert min_cardinality is None, (
+                "Class D should not have minQualifiedCardinality restrictions"
+            )
+            assert qualified_cardinality is None, (
+                "Class D should not have qualifiedCardinality restrictions"
+            )
 
     # cardinality constraints for Circ1 and Circ2, testing for triples:
     # <https://example.org/example/Circ2> a owl:Class ;
@@ -2002,7 +2002,7 @@ def test_instances_with_multiple_rdf_type(initialise_sparql_client, recwarn):
     sparql_client.update(
         f"insert data {{ <{e_sub.instance_iri}> <{RDF.type.toPython()}> <{E.rdf_type}> }}"
     )
-    # create addtional triples to make e_para also rdf:type of E_Sub, as well as data property for E_Sub
+    # create additional triples to make e_para also rdf:type of E_Sub, as well as data property for E_Sub
     sparql_client.update(
         f"insert data {{ <{e_para.instance_iri}> <{RDF.type.toPython()}> <{E_Sub.rdf_type}> }}"
     )
@@ -2052,10 +2052,10 @@ def test_instances_with_multiple_rdf_type(initialise_sparql_client, recwarn):
     assert e_info.match(f"""{E_Sub.rdf_type}""")
     assert e_info.match(f"""{E_Para.rdf_type}""")
     assert e_info.match(
-        f"""there exist classes that are not in the same branch of the inheritance tree"""
+        """there exist classes that are not in the same branch of the inheritance tree"""
     )
     assert e_info.match(
-        f"""please check the inheritance tree is correctly defined in Python"""
+        """please check the inheritance tree is correctly defined in Python"""
     )
 
     # test 5: pull the object e_para using E_Sub class should return as E_Sub object
@@ -2268,9 +2268,9 @@ def test_no_infinite_cardinality_in_owl_export():
     ]
 
     # should have exactly 2 cardinality restrictions (one for each constrained property)
-    assert (
-        len(cardinality_restrictions) == 2
-    ), f"Expected 2 cardinality restrictions, got {len(cardinality_restrictions)}"
+    assert len(cardinality_restrictions) == 2, (
+        f"Expected 2 cardinality restrictions, got {len(cardinality_restrictions)}"
+    )
 
     # check each restriction
     found_constrained_data = False
@@ -2291,16 +2291,16 @@ def test_no_infinite_cardinality_in_owl_export():
             assert min_cardinality == Literal("2", datatype=XSD.nonNegativeInteger)
         else:
             # No restriction should exist for unconstrained properties
-            assert (
-                False
-            ), f"Unexpected cardinality restriction for property: {on_property}"
+            assert False, (
+                f"Unexpected cardinality restriction for property: {on_property}"
+            )
 
-    assert (
-        found_constrained_data
-    ), "Missing cardinality restriction for constrained data property"
-    assert (
-        found_constrained_object
-    ), "Missing cardinality restriction for constrained object property"
+    assert found_constrained_data, (
+        "Missing cardinality restriction for constrained data property"
+    )
+    assert found_constrained_object, (
+        "Missing cardinality restriction for constrained object property"
+    )
 
     # verify NO restrictions exist for unconstrained properties
     for restriction in cardinality_restrictions:
@@ -2308,16 +2308,18 @@ def test_no_infinite_cardinality_in_owl_export():
         assert on_property not in [
             TestDataProp.predicate_iri,
             TestObjectProp.predicate_iri,
-        ], f"Found unexpected cardinality restriction for unconstrained property: {on_property}"
+        ], (
+            f"Found unexpected cardinality restriction for unconstrained property: {on_property}"
+        )
 
     # verify that no infinite cardinality values exist anywhere in the graph
     ttl_output = g.serialize(format="turtle")
-    assert (
-        '"inf"^^xsd:nonNegativeInteger' not in ttl_output
-    ), "Found infinite cardinality value in OWL export - this should not happen"
-    assert (
-        'maxQualifiedCardinality "inf"' not in ttl_output
-    ), "Found infinite maxQualifiedCardinality in OWL export - this should not happen"
+    assert '"inf"^^xsd:nonNegativeInteger' not in ttl_output, (
+        "Found infinite cardinality value in OWL export - this should not happen"
+    )
+    assert 'maxQualifiedCardinality "inf"' not in ttl_output, (
+        "Found infinite maxQualifiedCardinality in OWL export - this should not happen"
+    )
 
 
 class TestOntology(BaseOntology):
@@ -2742,12 +2744,12 @@ def test_direct_inheritance_export_only():
             owltest_classsub_class_inheritance.append(str(o))
 
     # assertions for direct class inheritance only
-    assert (
-        len(owltest_classsub_class_inheritance) == 1
-    ), f"Expected exactly 1 class inheritance relationship, found {len(owltest_classsub_class_inheritance)}: {owltest_classsub_class_inheritance}"
-    assert (
-        owltest_class_iri in owltest_classsub_class_inheritance
-    ), f"Expected inheritance from {owltest_class_iri}, found: {owltest_classsub_class_inheritance}"
+    assert len(owltest_classsub_class_inheritance) == 1, (
+        f"Expected exactly 1 class inheritance relationship, found {len(owltest_classsub_class_inheritance)}: {owltest_classsub_class_inheritance}"
+    )
+    assert owltest_class_iri in owltest_classsub_class_inheritance, (
+        f"Expected inheritance from {owltest_class_iri}, found: {owltest_classsub_class_inheritance}"
+    )
 
     # verify that OwlTestClassASub does NOT inherit from GraphBaseModel directly
     # (it should only inherit through OwlTestClassA)
@@ -2755,9 +2757,9 @@ def test_direct_inheritance_export_only():
         GraphBaseModel.rdf_type if hasattr(GraphBaseModel, "rdf_type") else None
     )
     if graphbasemodel_iri:
-        assert (
-            graphbasemodel_iri not in owltest_classsub_class_inheritance
-        ), f"OwlTestClassASub should not directly inherit from GraphBaseModel, found: {owltest_classsub_class_inheritance}"
+        assert graphbasemodel_iri not in owltest_classsub_class_inheritance, (
+            f"OwlTestClassASub should not directly inherit from GraphBaseModel, found: {owltest_classsub_class_inheritance}"
+        )
 
     # verify that the direct inheritance relationship exists
     direct_inheritance_exists = (
@@ -2765,9 +2767,9 @@ def test_direct_inheritance_export_only():
         RDFS.subClassOf,
         URIRef(owltest_class_iri),
     ) in g
-    assert (
-        direct_inheritance_exists
-    ), "Direct inheritance relationship OwlTestClassASub rdfs:subClassOf OwlTestClassA should exist"
+    assert direct_inheritance_exists, (
+        "Direct inheritance relationship OwlTestClassASub rdfs:subClassOf OwlTestClassA should exist"
+    )
 
     # test 2: create a 3-level hierarchy to test the fix properly
     # this simulates the original issue: C(B) and B(A) should only export C ⊑ B and B ⊑ A, not C ⊑ A
@@ -2806,15 +2808,15 @@ def test_direct_inheritance_export_only():
             derived_class_inheritance.append(str(o))
 
     # TestDerivedClassC should only inherit directly from TestMiddleClassB
-    assert (
-        len(derived_class_inheritance) == 1
-    ), f"TestDerivedClassC should have exactly 1 class inheritance, found {len(derived_class_inheritance)}: {derived_class_inheritance}"
-    assert (
-        test_middle_iri in derived_class_inheritance
-    ), f"TestDerivedClassC should inherit from TestMiddleClassB, found: {derived_class_inheritance}"
-    assert (
-        test_base_iri not in derived_class_inheritance
-    ), f"TestDerivedClassC should NOT directly inherit from TestBaseClassA (transitive inheritance), found: {derived_class_inheritance}"
+    assert len(derived_class_inheritance) == 1, (
+        f"TestDerivedClassC should have exactly 1 class inheritance, found {len(derived_class_inheritance)}: {derived_class_inheritance}"
+    )
+    assert test_middle_iri in derived_class_inheritance, (
+        f"TestDerivedClassC should inherit from TestMiddleClassB, found: {derived_class_inheritance}"
+    )
+    assert test_base_iri not in derived_class_inheritance, (
+        f"TestDerivedClassC should NOT directly inherit from TestBaseClassA (transitive inheritance), found: {derived_class_inheritance}"
+    )
 
     # check TestMiddleClassB inheritance - should ONLY inherit from TestBaseClassA
     middle_class_inheritance = []
@@ -2827,12 +2829,12 @@ def test_direct_inheritance_export_only():
         ):  # exclude blank nodes
             middle_class_inheritance.append(str(o))
 
-    assert (
-        len(middle_class_inheritance) == 1
-    ), f"TestMiddleClassB should have exactly 1 class inheritance, found {len(middle_class_inheritance)}: {middle_class_inheritance}"
-    assert (
-        test_base_iri in middle_class_inheritance
-    ), f"TestMiddleClassB should inherit from TestBaseClassA, found: {middle_class_inheritance}"
+    assert len(middle_class_inheritance) == 1, (
+        f"TestMiddleClassB should have exactly 1 class inheritance, found {len(middle_class_inheritance)}: {middle_class_inheritance}"
+    )
+    assert test_base_iri in middle_class_inheritance, (
+        f"TestMiddleClassB should inherit from TestBaseClassA, found: {middle_class_inheritance}"
+    )
 
 
 def test_circular_reference_repr_safety():
@@ -2965,9 +2967,9 @@ def test_field_type_override_owl_export():
     # verify that the parent class still has the original type
     parent_field_info = TestParentClass.get_field_info_for_ogm("has")
     parent_unpacked_type, _, _, _ = parent_field_info
-    assert (
-        parent_unpacked_type == TestTypeX
-    ), f"Parent class field type changed unexpectedly: expected TestTypeX, got {parent_unpacked_type}"
+    assert parent_unpacked_type == TestTypeX, (
+        f"Parent class field type changed unexpectedly: expected TestTypeX, got {parent_unpacked_type}"
+    )
 
     # check that the parent class doesn't have the restriction
     parent_iri = TestParentClass.rdf_type
@@ -2990,9 +2992,9 @@ def test_field_type_override_owl_export():
                     child_restrictions.append(str(ro))
 
     # the child class should have an owl:allValuesFrom restriction to TestTypeZ
-    assert (
-        TestTypeZ.rdf_type in child_restrictions
-    ), f"Expected owl:allValuesFrom restriction to TestTypeZ in child class, found restrictions: {child_restrictions}"
+    assert TestTypeZ.rdf_type in child_restrictions, (
+        f"Expected owl:allValuesFrom restriction to TestTypeZ in child class, found restrictions: {child_restrictions}"
+    )
 
     # verify the restriction structure more thoroughly
     has_all_values_restriction = False
@@ -3015,9 +3017,9 @@ def test_field_type_override_owl_export():
                 has_all_values_restriction = True
                 break
 
-    assert (
-        has_all_values_restriction
-    ), "Child class should have properly structured owl:allValuesFrom restriction"
+    assert has_all_values_restriction, (
+        "Child class should have properly structured owl:allValuesFrom restriction"
+    )
 
     # TEST MULTIPLE INHERITANCE CHILD CLASS
     # verify that the class hierarchy is set up correctly
@@ -3039,9 +3041,9 @@ def test_field_type_override_owl_export():
                     multi_child_restrictions.append(str(ro))
 
     # the multiple inheritance child class should have an owl:allValuesFrom restriction to TestTypeZ
-    assert (
-        TestTypeZ.rdf_type in multi_child_restrictions
-    ), f"Expected owl:allValuesFrom restriction to TestTypeZ in multiple inheritance child class, found restrictions: {multi_child_restrictions}"
+    assert TestTypeZ.rdf_type in multi_child_restrictions, (
+        f"Expected owl:allValuesFrom restriction to TestTypeZ in multiple inheritance child class, found restrictions: {multi_child_restrictions}"
+    )
 
     # verify the restriction structure more thoroughly for multiple inheritance child class
     has_multi_all_values_restriction = False
@@ -3068,9 +3070,9 @@ def test_field_type_override_owl_export():
                 has_multi_all_values_restriction = True
                 break
 
-    assert (
-        has_multi_all_values_restriction
-    ), "TestMultipleInheritanceChildClass should have an owl:allValuesFrom restriction with the correct structure"
+    assert has_multi_all_values_restriction, (
+        "TestMultipleInheritanceChildClass should have an owl:allValuesFrom restriction with the correct structure"
+    )
 
     # verify that both child classes inherit from their respective parent classes
     assert (
@@ -3099,9 +3101,9 @@ def test_field_type_override_owl_export():
     unpacked_type, min_card, max_card, constraint_metadata = multi_child_field_info
 
     # the overridden field should point to TestTypeZ, not TestTypeX
-    assert (
-        unpacked_type == TestTypeZ
-    ), f"Expected field type to be TestTypeZ, but got {unpacked_type}"
+    assert unpacked_type == TestTypeZ, (
+        f"Expected field type to be TestTypeZ, but got {unpacked_type}"
+    )
 
     # also verify for regular single inheritance child class
     child_field_info = TestChildClass.get_field_info_for_ogm("has")
@@ -3111,6 +3113,6 @@ def test_field_type_override_owl_export():
         max_card_single,
         constraint_metadata_single,
     ) = child_field_info
-    assert (
-        unpacked_type_single == TestTypeZ
-    ), f"Expected field type to be TestTypeZ for single inheritance, but got {unpacked_type_single}"
+    assert unpacked_type_single == TestTypeZ, (
+        f"Expected field type to be TestTypeZ for single inheritance, but got {unpacked_type_single}"
+    )

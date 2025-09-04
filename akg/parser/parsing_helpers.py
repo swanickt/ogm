@@ -578,7 +578,7 @@ def parse_restriction_dict(
         return None
 
     # check that the node is actually typed as a restriction
-    if not (node, RDF.type, OWL.Restriction) in graph:
+    if (node, RDF.type, OWL.Restriction) not in graph:
         return None
 
     restriction = {
@@ -802,13 +802,13 @@ def parse_type_info(
             one_of = graph.value(node, OWL.oneOf)
             if one_of is not None:
                 if is_rdf_list(one_of, graph):
-                    lits = parse_rdf_list(one_of, graph)
+                    list = parse_rdf_list(one_of, graph)
                 elif isinstance(one_of, Literal):
-                    lits = [one_of]
+                    list = [one_of]
                 else:
-                    lits = []
+                    list = []
                 enum_vals = [
-                    normalize_literal(l) for l in lits if isinstance(l, Literal)
+                    normalize_literal(l) for l in list if isinstance(l, Literal)
                 ]
                 return {
                     "name": ctx.iri2name_cls.get(iri, iri_to_python_name(iri)),
@@ -2194,7 +2194,7 @@ def extract_classes(
                     elif parsed["type"] == "Restriction":
                         # Build and add RestrictionNode
                         rn = restriction_dict_to_kwargs(parsed)
-                        # see if there's any “real” data in rn beyond the two metadata fields
+                        # see if there's any "real" data in rn beyond the two metadata fields
                         real_fields = {
                             k: v
                             for k, v in rn.items()
@@ -2216,7 +2216,7 @@ def extract_classes(
                         # Add any property restrictions in the intersection
                         for rest in parsed.get("restrictions", []):
                             rn = restriction_dict_to_kwargs(rest)
-                            # see if there's any “real” data in rn beyond the two metadata fields
+                            # see if there's any "real" data in rn beyond the two metadata fields
                             real_fields = {
                                 k: v
                                 for k, v in rn.items()
@@ -2251,7 +2251,7 @@ def extract_classes(
                 if parsed["type"] == "Restriction":
                     # Build and add RestrictionNode
                     rn = restriction_dict_to_kwargs(parsed)
-                    # see if there's any “real” data in rn beyond the two metadata fields
+                    # see if there's any "real" data in rn beyond the two metadata fields
                     real_fields = {
                         k: v
                         for k, v in rn.items()
@@ -2263,7 +2263,7 @@ def extract_classes(
                     # Add any property restrictions in the intersection
                     for rest in parsed.get("restrictions", []):
                         rn = restriction_dict_to_kwargs(rest)
-                        # see if there's any “real” data in rn beyond the two metadata fields
+                        # see if there's any "real" data in rn beyond the two metadata fields
                         real_fields = {
                             k: v
                             for k, v in rn.items()
