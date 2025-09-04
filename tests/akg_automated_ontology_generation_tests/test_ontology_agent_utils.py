@@ -2078,16 +2078,16 @@ def test_format_class_constraints_exact_min_max_and_range_variants():
     assert any(line.strip() == "- Constraints:" for line in out)
 
     # Find constraint bullet lines (those starting with the bullet after stripping)
-    lines = [line for line in out if l.strip().startswith("• ")]
+    lines = [line for line in out if line.strip().startswith("• ")]
 
     # p1: exactly + scalar range
     assert any(
-        ("p1:" in line and "exactly 1" in line and "range: TypeA" in l)
+        ("p1:" in line and "exactly 1" in line and "range: TypeA" in line)
         for line in lines
     )
 
     # p2: min + max + list range (accept any minor spacing/order differences)
-    p2_lines = [line for line in lines if "p2:" in l]
+    p2_lines = [line for line in lines if "p2:" in line]
     assert p2_lines, "p2 constraint line missing"
     pl = p2_lines[0]
     assert "min 1" in pl and "max 2" in pl and "[X, Y]" in pl
@@ -2155,7 +2155,7 @@ def test_format_datatype_property_string_facets_all_present():
 
     assert out[1] == "• code -> xsd:string"
     # Single combined line in stable order used by the code
-    line = next(line for line in out if l.startswith("    - String constraints: "))
+    line = next(line for line in out if line.startswith("    - String constraints: "))
     # Order enforced by the implementation (pattern, length, minLength, maxLength)
     assert "pattern: ^A.*" in line
     assert "length: 5" in line
@@ -2168,7 +2168,7 @@ def test_format_datatype_property_string_facets_partial_and_empty_object_no_line
     sf = SimpleNamespace(pattern=None, length=None, minLength=1, maxLength=None)
     p = _dt_prop(name="shortName", string_facets=sf)
     out = utils._format_datatype_property(p)
-    line = [line for line in out if l.startswith("    - String constraints: ")]
+    line = [line for line in out if line.startswith("    - String constraints: ")]
     assert len(line) == 1
     assert "minLength: 1" in line[0]
     assert (
@@ -2183,7 +2183,7 @@ def test_format_datatype_property_string_facets_partial_and_empty_object_no_line
     )
     p2 = _dt_prop(name="alias", string_facets=empty_sf)
     out2 = utils._format_datatype_property(p2)
-    assert not any(l.startswith("    - String constraints: ") for line in out2)
+    assert not any(line.startswith("    - String constraints: ") for line in out2)
 
 
 def test_format_datatype_property_numeric_facets_mixed():
@@ -2194,7 +2194,7 @@ def test_format_datatype_property_numeric_facets_mixed():
     out = utils._format_datatype_property(p)
 
     assert out[1] == "• score -> xsd:int"
-    line = next(line for line in out if l.startswith("    - Numeric constraints: "))
+    line = next(line for line in out if line.startswith("    - Numeric constraints: "))
     # Only the set fields appear
     assert "min value (inclusive): 0" in line
     assert "max value (exclusive): 10" in line
@@ -2209,7 +2209,7 @@ def test_format_datatype_property_numeric_facets_all_and_empty_object_no_line():
     )
     p = _dt_prop(name="range", datatype_range="xsd:int", numeric_facets=nf_all)
     out = utils._format_datatype_property(p)
-    line = next(line for line in out if l.startswith("    - Numeric constraints: "))
+    line = next(line for line in out if line.startswith("    - Numeric constraints: "))
     assert "min value (inclusive): 1" in line
     assert "max value (inclusive): 5" in line
     assert "min value (exclusive): 2" in line
@@ -2221,7 +2221,7 @@ def test_format_datatype_property_numeric_facets_all_and_empty_object_no_line():
     )
     p2 = _dt_prop(name="none", datatype_range="xsd:int", numeric_facets=nf_empty)
     out2 = utils._format_datatype_property(p2)
-    assert not any(l.startswith("    - Numeric constraints: ") for line in out2)
+    assert not any(line.startswith("    - Numeric constraints: ") for line in out2)
 
 
 def test_format_schema_minimal_no_optional_sections():

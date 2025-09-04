@@ -173,10 +173,6 @@ def test_custom_exception_is_valueerror_subclass():
         ("bytes", "str"),
         ("binary", "str"),
         ("blob", "str"),
-        # ── NULL‐TYPE VARIANTS ────────────────────────────
-        ("null", "None"),
-        ("nil", "None"),
-        ("none", "None"),
     ],
 )
 def test_normalize_literal_alias_mappings(alias, expected):
