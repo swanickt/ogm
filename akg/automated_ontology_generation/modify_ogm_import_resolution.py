@@ -16,7 +16,7 @@ Why this exists:
 LibCST gives you a full concrete syntax tree for Python code (i.e., it preserves
 formatting), which is perfect for source-to-source transformations. When we want
 to reconcile imports coming from two different sources (e.g., an existing OGM
-module and a generated patch), we need a stable “signature” for each import so
+module and a generated patch), we need a stable "signature" for each import so
 we can compare/merge them safely.
 
 Key LibCST references:
