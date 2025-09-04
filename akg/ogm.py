@@ -7,8 +7,6 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
-    ForwardRef,
-    Generic,
     List,
     Optional,
     Set,
@@ -22,7 +20,6 @@ from typing import (
     _UnionGenericAlias,
     get_args,
     get_origin,
-    overload,
 )
 
 # =====================================================================================================================================================================
@@ -53,8 +50,6 @@ from typing import (
 try:
     from typing_extensions import ParamSpec, Self
 except ImportError:
-    from typing import Self
-
     ParamSpec = TypeVar
 import collections
 import types
@@ -80,24 +75,18 @@ import rdflib
 from pydantic import (
     BaseModel,
     Field,
-    GetCoreSchemaHandler,
     PrivateAttr,
     ValidationInfo,
     create_model,
-    field_validator,
-    model_validator,
 )
 from pydantic.errors import PydanticUndefinedAnnotation
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import SkipJsonSchema
-from pydantic_core import CoreSchema, core_schema
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
 
 from akg.exceptions import (
-    CircularReferenceError,
     FieldProcessingError,
-    RegistrationConflictError,
     ShallowObjectError,
     UnsupportedFieldTypeError,
 )
@@ -668,8 +657,9 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
             # NOTE as we throw error for tuple with more than 2 elements or with second element not being Ellipsis
             # we can safely assume that the tuple has a single type argument, # e.g. Tuple[int] or Tuple[str, ...]
             if len(get_args(unwrapped_annotation)) == 1:
-                min_card, max_card = len(get_args(unwrapped_annotation)), len(
-                    get_args(unwrapped_annotation)
+                min_card, max_card = (
+                    len(get_args(unwrapped_annotation)),
+                    len(get_args(unwrapped_annotation)),
                 )
             elif (
                 len(get_args(unwrapped_annotation)) == 2
@@ -1874,7 +1864,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
             cls.__doc__ = f"""
 {cls.__name__}: A semantic model class defined in {ontology_name} ontology.
 
-IRI: {getattr(cls, 'rdf_type', 'Not yet determined')}
+IRI: {getattr(cls, "rdf_type", "Not yet determined")}
 
 Inherits from: GraphBaseModel
             """.strip()
@@ -1983,11 +1973,11 @@ Inherits from: GraphBaseModel
                                 max_card,
                                 constraint_metadata,
                             )
-                        except Exception as e:
+                        except Exception:
                             # log the error but don't fail class creation
                             # some fields might have forward references that aren't resolved yet
                             pass
-            except Exception as e:
+            except Exception:
                 # if processing fails, we'll try again later in get_field_info_for_ogm
                 pass
         else:
@@ -2703,7 +2693,7 @@ Inherits from: GraphBaseModel
                             recursive_depth,
                             force_overwrite_local,
                         )
-                # now collect all featched values
+                # now collect all fetched values
                 try:
                     fetched = {
                         # k: _to_set([o.instance_iri for o in v] if not isinstance(v, GraphBaseModel) else v)
@@ -2850,7 +2840,7 @@ Inherits from: GraphBaseModel
         Returns:
             Graph: The rdflib.Graph object with the added triples
         """
-        # rebuild model to resovle any ForwardRef
+        # rebuild model to resolve any ForwardRef
         try:
             # force=True is used to ensure that the model is rebuilt to accommodate inherited ForwardRefs
             # see https://github.com/pydantic/pydantic/issues/12075
@@ -2989,7 +2979,6 @@ Inherits from: GraphBaseModel
                     and hasattr(parent_cls, "model_fields")
                     and field_name in parent_cls.model_fields
                 ):
-
                     try:
                         parent_type, _, _, _ = parent_cls.get_field_info_for_ogm(
                             field_name
@@ -3004,7 +2993,6 @@ Inherits from: GraphBaseModel
                 and current_type != parent_type
                 and hasattr(current_type, "rdf_type")
             ):
-
                 prop_cls = KnowledgeGraph.property_lookup.get(prop_iri)
                 if prop_cls and issubclass(prop_cls, ObjectProperty):
                     # create owl:allValuesFrom restriction for object properties
@@ -3360,7 +3348,7 @@ Inherits from: GraphBaseModel
             prop = KnowledgeGraph.property_lookup[prop_iri]
             # # TODO optimise the below codes
             # behaviour of recursive_depth: 0 means no recursion, -1 means infinite recursion, n means n-level recursion
-            # NOTE this is only revelant for object properties
+            # NOTE this is only relevant for object properties
             flag_collect = abs(recursive_depth) > 0
             recursive_depth = (
                 max(recursive_depth - 1, 0)

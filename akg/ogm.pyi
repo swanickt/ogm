@@ -5,12 +5,10 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
-    List,
     Optional,
     Set,
     Type,
     TypeVar,
-    Union,
 )
 
 from pydantic import BaseModel

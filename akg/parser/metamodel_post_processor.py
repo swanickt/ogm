@@ -70,7 +70,7 @@ class CircularReferenceError(Exception):
 
 
 def find_strongly_connected_components(
-    dependencies: Dict[str, Set[str]]
+    dependencies: Dict[str, Set[str]],
 ) -> List[Set[str]]:
     """
     Find strongly connected components (cycles) in a dependency graph using Tarjan's algorithm.
@@ -226,7 +226,7 @@ def topological_sort_by_dependency(dependencies: Dict[str, Set[str]]) -> List[st
 
         raise CircularReferenceError(error_msg)
 
-    # Make a copy of dependencies to avoid mutating caller’s dict
+    # Make a copy of dependencies to avoid mutating caller's dict
     dependencies = {node: set(deps) for node, deps in dependencies.items()}
 
     # Build reverse dependency map: node -> nodes that depend on it
@@ -353,7 +353,7 @@ def topological_sort_classes_and_instances_combined(
     Build a single dependency graph over both classes and instances.
 
     - Every class depends on its superclasses.
-    - Every class also depends on any instances it “uses” as default fillers
+    - Every class also depends on any instances it "uses" as default fillers
       (owl:hasValue restrictions) or enumeration members.
     - Every instance depends on:
       1. its (primary) class,
@@ -705,9 +705,9 @@ def clean_class_properties_and_restrictions(metamodel: Metamodel) -> None:
                 )
                 unsupported_restrictions[prop_name].append(restriction_desc)
 
-            class_info.owl_metadata[
-                "unsupported_restrictions"
-            ] = unsupported_restrictions
+            class_info.owl_metadata["unsupported_restrictions"] = (
+                unsupported_restrictions
+            )
 
         class_info.properties = properties_to_keep
         class_info.restrictions = cleaned_restrictions

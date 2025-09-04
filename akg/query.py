@@ -63,8 +63,8 @@ class QueryClient(ABC):
         pass
 
     def delete_and_insert_graphs(self, g_to_delete: Graph, g_to_insert: Graph):
-        update = f"""DELETE {{ {g_to_delete.serialize(format='nt')} }}
-                     INSERT {{ {g_to_insert.serialize(format='nt')} }}
+        update = f"""DELETE {{ {g_to_delete.serialize(format="nt")} }}
+                     INSERT {{ {g_to_insert.serialize(format="nt")} }}
                      WHERE {{}}"""
         self.update(update)
 
@@ -78,7 +78,7 @@ class QueryClient(ABC):
             node_iris = set(node_iris)
         if not node_iris:
             return result
-        query = f"""SELECT ?s ?p ?o WHERE {{VALUES ?s {{ {' '.join([f'<{_trim_iri(iri)}>' for iri in node_iris])} }} ?s ?p ?o.}}"""
+        query = f"""SELECT ?s ?p ?o WHERE {{VALUES ?s {{ {" ".join([f"<{_trim_iri(iri)}>" for iri in node_iris])} }} ?s ?p ?o.}}"""
         response = self.query(query)
         try:
             for r in response:
@@ -191,7 +191,7 @@ class SparqlClient(QueryClient):
         self.sparql.query()
 
     def upload(self, g: Graph):
-        update = f"""INSERT DATA {{ {g.serialize(format='nt')} }}"""
+        update = f"""INSERT DATA {{ {g.serialize(format="nt")} }}"""
         self.update(update)
 
 

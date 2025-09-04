@@ -26,13 +26,12 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import get_type_hints
 
 import pytest
 import requests
 from rdflib import XSD, Graph, Literal, URIRef
 
-from akg.query import RdflibClient, SparqlClient
+from akg.query import RdflibClient
 
 # ----------------------------------------------------------------------------------
 # Constant and configuration

@@ -9,7 +9,7 @@ Key Features of Generated Scripts:
 - **Conditional Imports:** Only imports the modules and libraries actually needed by the produced Python script.
 - **Metadata Preservation:** Propagates rich OWL/RDF metadata—including titles, creators, annotations, comments, and custom properties—into Python docstrings and class attributes.
 - **Topological Ordering:** Classes and properties are emitted in an order that respects all inheritance and dependency constraints, ensuring valid Python and OGM code.
-- **Cardinality & Facets:** Properly encodes OWL cardinality (min/max/exact), functional characteristics, and datatype facet restrictions using Pydantic’s Annotated/Field system.
+- **Cardinality & Facets:** Properly encodes OWL cardinality (min/max/exact), functional characteristics, and datatype facet restrictions using Pydantic's Annotated/Field system.
 - **Ontology Class Generation:** Each ontology is represented as a Python class with static metadata attributes, reflecting IRIs, labels, version info, and more.
 - **Robust Python Identifier Handling:** Ensures all generated class/property/instance names are valid Python identifiers.
 - **Instance Instantiation:** Emits code to construct each named instance in the ontology, initializing with datatype and object property values where appropriate.
@@ -90,7 +90,7 @@ def generate_script_docstring(
     """
     Generate file header with metadata.
     """
-    # UTC‐aware “now” time
+    # UTC‐aware "now" time
     now_utc = datetime.now(tz=timezone.utc)
     # ISO8601 timestamp with +00:00 UTC offset
     timestamp = now_utc.isoformat()
@@ -119,7 +119,7 @@ def generate_script_docstring(
         if ont.title:
             lines.append(f"    Title: {ont.title!r}")
         if ont.creators:
-            lines.append(f'    Creators: {", ".join(ont.creators)!r}')
+            lines.append(f"    Creators: {', '.join(ont.creators)!r}")
 
     lines.append('"""')
     lines.append("")
@@ -140,15 +140,15 @@ def format_extra_metadata_for_docstring(
                 f"{IND}Unsupported OWL Restrictions (documented for reference):"
             )
             for prop_name, restrictions in value.items():
-                lines.append(f"{IND*2}Property '{prop_name}':")
+                lines.append(f"{IND * 2}Property '{prop_name}':")
                 for restriction in restrictions:
                     if "someValuesFrom" in restriction:
                         lines.append(
-                            f"{IND*3}- owl:someValuesFrom: {restriction['someValuesFrom']}"
+                            f"{IND * 3}- owl:someValuesFrom: {restriction['someValuesFrom']}"
                         )
                     elif "allValuesFrom" in restriction:
                         lines.append(
-                            f"{IND*3}- owl:allValuesFrom: {restriction['allValuesFrom']}"
+                            f"{IND * 3}- owl:allValuesFrom: {restriction['allValuesFrom']}"
                         )
                     # Add other restriction types as needed
                     for k, v in restriction.items():
@@ -157,27 +157,27 @@ def format_extra_metadata_for_docstring(
                             "someValuesFrom",
                             "allValuesFrom",
                         ]:
-                            lines.append(f"{IND*3}- {k}: {v}")
+                            lines.append(f"{IND * 3}- {k}: {v}")
 
         # Title-case and pretty print the key
         elif key == "custom_annotations" and isinstance(value, list):
             # lines.append("")
             lines.append(f"{IND}Custom Annotations:")
             for annotation in value:
-                lines.append(f"{IND*2}- annotation: {annotation.get('annotation')!r}")
+                lines.append(f"{IND * 2}- annotation: {annotation.get('annotation')!r}")
                 if "label" in annotation:
-                    lines.append(f"{IND*3}annotation label: {annotation['label']!r}")
+                    lines.append(f"{IND * 3}annotation label: {annotation['label']!r}")
                 if "description" in annotation:
                     lines.append(
-                        f"{IND*3}annotation description: {annotation['description']!r}"
+                        f"{IND * 3}annotation description: {annotation['description']!r}"
                     )
                 if "comment" in annotation:
                     lines.append(
-                        f"{IND*3}annotation comment: {annotation['comment']!r}"
+                        f"{IND * 3}annotation comment: {annotation['comment']!r}"
                     )
                 if "values" in annotation:
                     lines.append(
-                        f"{IND*3}value(s): {', '.join(map(str, annotation['values']))!r}"
+                        f"{IND * 3}value(s): {', '.join(map(str, annotation['values']))!r}"
                     )
         elif isinstance(value, list):
             joined = ", ".join(str(v) for v in value)
@@ -308,7 +308,7 @@ def generate_object_properties(
     """
     Supports two styles for property generation:
     - explicit (default): Each property as a Python class with metadata.
-    - compact: Properties registered via the ontology object’s factory method for conciseness.
+    - compact: Properties registered via the ontology object's factory method for conciseness.
     """
     lines = [
         "",
@@ -765,9 +765,9 @@ def create_annotated_field(
             qualified_types.append(r.qualified_cardinality_on_class)
             # Check if this qualified type has datatype restrictions
             if r.datatype_restriction:
-                datatype_restrictions_map[
-                    r.qualified_cardinality_on_class
-                ] = r.datatype_restriction
+                datatype_restrictions_map[r.qualified_cardinality_on_class] = (
+                    r.datatype_restriction
+                )
 
         # allValuesFrom types
         if r.all_values_from:
