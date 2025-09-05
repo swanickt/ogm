@@ -111,7 +111,7 @@ MODEL_NAME = "gpt-5"
 load_dotenv()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
-logfire_token = os.getenv("LOGFIRE_WRITE_TOKEN")
+logfire_token = os.getenv("LOGFIRE_TOKEN")
 if logfire_token:
     logfire.configure(token=logfire_token, console=False)
     # We can also instrument a specific agent with logfire.instrument_pydantic_ai(agent)

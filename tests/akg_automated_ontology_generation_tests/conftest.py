@@ -864,9 +864,9 @@ def _reload_with_env(monkeypatch, tmp_path):
     ):
         # ----- environment -----
         if token is None:
-            monkeypatch.delenv("LOGFIRE_WRITE_TOKEN", raising=False)
+            monkeypatch.delenv("LOGFIRE_TOKEN", raising=False)
         else:
-            monkeypatch.setenv("LOGFIRE_WRITE_TOKEN", token)
+            monkeypatch.setenv("LOGFIRE_TOKEN", token)
 
         if api_key is None:
             monkeypatch.delenv("OPENAI_API_KEY", raising=False)
