@@ -33,6 +33,16 @@ class BaseOntology:
     def _register_class(cls, model_class: Type[GraphBaseModel]) -> None: ...
     @classmethod
     def export_to_graph(cls, g: Graph = None) -> Graph: ...
+    @classmethod
+    def create_datatype_property(
+        cls, property_name: str
+    ) -> Type["DatatypeProperty"]: ...
+    @classmethod
+    def create_object_property(cls, property_name: str) -> Type["ObjectProperty"]: ...
+    @classmethod
+    def create_transitive_property(
+        cls, property_name: str
+    ) -> Type["TransitiveProperty"]: ...
 
 class GraphBaseProperty(BaseModel):
     """Base class for all property definitions."""
