@@ -5,15 +5,19 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
+    List,
     Optional,
     Set,
+    Tuple,
     Type,
     TypeVar,
+    Union,
 )
 
 from pydantic import BaseModel
 from rdflib import Graph
 from typing_extensions import Self
+from akg.query import QueryClient
 
 GraphBaseModelT = TypeVar("GraphBaseModelT", bound="GraphBaseModel")
 PropertyT = TypeVar("PropertyT", bound="GraphBaseProperty")
@@ -95,3 +99,19 @@ class GraphBaseModel(BaseModel):
     def __init_subclass__(cls, **kwargs: Any) -> None: ...
     @classmethod
     def shallow_construct(cls, instance_iri: str) -> Type["GraphBaseModel"]: ...
+    @classmethod
+    def pull_from_kg(
+        cls,
+        iris: Union[str, List[str]],
+        query_client: QueryClient,
+        recursive_depth: int = ...,
+        force_overwrite_local: bool = ...,
+    ) -> List["GraphBaseModel"]: ...
+    def push_to_kg(
+        self,
+        query_client: QueryClient,
+        recursive_depth: int = ...,
+        pull_first: bool = ...,
+        maximum_retry: int = ...,
+        force_overwrite_if_pull_first: bool = ...,
+    ) -> Tuple[Graph, Graph]: ...
