@@ -163,9 +163,9 @@ def _trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
 
 def _to_set(p):
     if bool(p):
-        if isinstance(p, set):
+        if isinstance(p, (set, frozenset)):
             p_set = set(p)
-        elif isinstance(p, list):
+        elif isinstance(p, (list, tuple)):
             p_set = set(p)
         else:
             p_set = set([p])
@@ -615,12 +615,28 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
             if get_origin(unwrapped_ann) in (dict, collections.abc.Mapping):
                 raise UnsupportedFieldTypeError(field_name, unwrapped_ann, "dict type")
             elif get_origin(unwrapped_ann) is tuple:
-                if len(get_args(unwrapped_ann)) > 2 or (
-                    len(get_args(unwrapped_ann)) == 2
-                    and get_args(unwrapped_ann)[1] is not Ellipsis
-                ):
+                args = get_args(unwrapped_ann)
+                # Allow Tuple[T, ...] (variable length) and Tuple[T] (singleton)
+                if len(args) == 2 and args[1] is Ellipsis:
+                    pass  # supported
+                elif len(args) >= 1:
+                    # Support fixed-length homogeneous tuples like Tuple[T, T, T]
+                    # Ensure all element annotations unify to the same processed base type
+                    processed_first = process_annotation(args[0])
+                    for a in args[1:]:
+                        if process_annotation(a) is not processed_first:
+                            raise UnsupportedFieldTypeError(
+                                field_name,
+                                unwrapped_ann,
+                                "heterogeneous fixed-length tuple not supported; use homogeneous types",
+                            )
+                    # supported homogeneous fixed-length tuple
+                else:
+                    # No args implies bare 'tuple' which should have been caught earlier
                     raise UnsupportedFieldTypeError(
-                        field_name, unwrapped_ann, "complex tuple type"
+                        field_name,
+                        unwrapped_ann,
+                        "bare tuple type",
                     )
             # if no exceptions are raised, we can assume this is a container type that only has one type argument
             return process_annotation(get_args(unwrapped_ann)[0])
@@ -756,21 +772,16 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
         # this is a container type, so we need to process the metadata and the type hint
         # the default cardinality for container types is [0, infinity]
         if get_origin(unwrapped_annotation) is tuple:
-            # NOTE as we throw error for tuple with more than 2 elements or with second element not being Ellipsis
-            # we can safely assume that the tuple has a single type argument, # e.g. Tuple[int] or Tuple[str, ...]
-            if len(get_args(unwrapped_annotation)) == 1:
-                min_card, max_card = (
-                    len(get_args(unwrapped_annotation)),
-                    len(get_args(unwrapped_annotation)),
-                )
-            elif (
-                len(get_args(unwrapped_annotation)) == 2
-                and get_args(unwrapped_annotation)[1] is Ellipsis
-            ):
+            args = get_args(unwrapped_annotation)
+            if len(args) == 2 and args[1] is Ellipsis:
+                # Tuple[T, ...]: variable length, use container constraints if any (default 1..inf)
                 min_card, max_card = 1, float("inf")
+            elif len(args) >= 1:
+                # Fixed-length tuple: exact length
+                min_card = max_card = len(args)
             else:
                 raise FieldProcessingError(
-                    f"This is a bug, the code should not reach this point. Please create an issue at GitHub if you see this error. Field (name: {field_name}, annotation: {unwrapped_annotation}) in OGM."
+                    f"Unsupported bare tuple for field (name: {field_name}, annotation: {unwrapped_annotation}). Provide type arguments, e.g. tuple[int, ...] or tuple[int, int]."
                 )
         elif get_origin(unwrapped_annotation) is dict:
             # TODO handle dict
