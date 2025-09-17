@@ -4,6 +4,7 @@ import json
 import uuid
 import warnings
 from typing import Annotated, ClassVar, ForwardRef, List, Optional, Set
+from typing import Literal as TypingLiteral
 
 import pytest
 from pydantic import Field, create_model
@@ -149,6 +150,65 @@ HasPart = TransitiveProperty.create_from_base("HasPart", ExampleOntology)
 class Component(GraphBaseModel):
     # rdfs_isDefinedBy = ExampleOntology
     hasPart: Optional[list[Component]] = None
+
+
+# --------------------------------------------------------------------------------------
+# Literal-typed fields (str, int, bool) with push/pull round-trip
+
+# Define data properties for the Literal-bearing class
+LitStr = DatatypeProperty.create_from_base("LitStr", ExampleOntology)
+LitInt = DatatypeProperty.create_from_base("LitInt", ExampleOntology)
+LitBool = DatatypeProperty.create_from_base("LitBool", ExampleOntology)
+
+
+@ExampleOntology.irirefs(
+    lit_str=LitStr,
+    lit_int=LitInt,
+    lit_bool=LitBool,
+)
+class LiteralCarrier(GraphBaseModel):
+    # rdfs_isDefinedBy = ExampleOntology
+    lit_str: Optional[TypingLiteral["alpha", "beta"]] = None
+    lit_int: Optional[TypingLiteral[1, 2, 3]] = None
+    lit_bool: Optional[TypingLiteral[True, False]] = None
+
+
+def test_literal_fields_push_pull(initialise_sparql_client):
+    # Arrange
+    sparql_client = initialise_sparql_client
+    KnowledgeGraph.clear_object_lookup()
+
+    inst = LiteralCarrier(
+        lit_str="alpha",
+        lit_int=2,
+        lit_bool=True,
+        rdfs_label={"literal carrier"},
+    )
+
+    # Act: push to KG
+    inst.push_to_kg(sparql_client)
+
+    # Assert: triples exist with expected typing policy
+    # Strings are emitted untyped; others have explicit XSD datatypes
+    assert sparql_client.query(
+        f"ASK {{<{inst.instance_iri}> <{LitStr.predicate_iri}> 'alpha'}}",
+        ask=True,
+    )
+    assert sparql_client.check_if_triple_exist(
+        inst.instance_iri, LitInt.predicate_iri, 2, XSD.integer.toPython()
+    )
+    assert sparql_client.check_if_triple_exist(
+        inst.instance_iri, LitBool.predicate_iri, True, XSD.boolean.toPython()
+    )
+
+    # Act: clear local registry and pull back from KG
+    KnowledgeGraph.clear_object_lookup()
+    pulled = LiteralCarrier.pull_from_kg(inst.instance_iri, sparql_client)[0]
+
+    # Assert: reconstructed values match and types preserved
+    assert pulled.lit_str == "alpha"
+    assert pulled.lit_int == 2
+    assert pulled.lit_bool is True
 
 
 def init():
