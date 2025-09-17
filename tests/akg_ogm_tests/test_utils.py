@@ -29,6 +29,7 @@ from akg.ogm import (
     DatatypeProperty,
     FieldProcessingError,
     GraphBaseModel,
+    EnumConstraint,
     UnsupportedFieldTypeError,
     unpack_field_info,
 )
@@ -137,9 +138,10 @@ class PydanticTestModel(GraphBaseModel):
     collections_abc_mapping_str_int: collections.abc.Mapping[str, int]
     complex_dict: Annotated[Optional[List[Dict[str, Union[int, str]]]], "complex"]
 
-    # literal types that won't work yet
+    # literal types
     literal_int: Literal[1, 2, 3]
     literal_str: Literal["example", "another"]
+    literal_bool: Literal[True, False]
 
     # Any type (not supported yet)
     any_type: Any
@@ -457,19 +459,17 @@ def test_union_with_only_none(union_annotation):
 
 @pytest.mark.xfail(
     raises=UnsupportedFieldTypeError,
-    reason="TODO: add support for special types like Literal, Any, Self",
+    reason="TODO: add support for special types like Any, Self",
 )
 @pytest.mark.parametrize(
     "field_name, expected_type, expected_card",
     [
-        ("literal_int", Literal[1, 2, 3], (1, 1)),
-        ("literal_str", Literal["example", "another"], (1, 1)),
         ("any_type", Any, (0, math.inf)),
         ("self_type", Self, (1, 1)),
     ],
 )
 def test_special_types(field_name, expected_type, expected_card):
-    """Test special types."""
+    """Test special non-Literal special types."""
     model = PydanticTestModel
     field_info = model.model_fields[field_name]
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
@@ -482,6 +482,130 @@ def test_special_types(field_name, expected_type, expected_card):
         assert math.isinf(max_card)
     else:
         assert max_card == expected_card[1]
+
+
+def test_literal_field_processing_integration():
+    """Ensure Literal[...] fields resolve to base type and carry EnumConstraint values."""
+    model = PydanticTestModel
+    for field_name, expected_type, expected_values in [
+        ("literal_int", int, (1, 2, 3)),
+        ("literal_str", str, ("example", "another")),
+        ("literal_bool", bool, (True, False)),
+    ]:
+        fi = model.model_fields[field_name]
+        resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
+            field_name, fi
+        )
+        assert resolved_type is expected_type
+        assert (min_card, max_card) == (1, 1)
+        # find EnumConstraint and verify values
+        enums = [c for c in constraint_metadata if isinstance(c, EnumConstraint)]
+        assert enums, f"Expected EnumConstraint in metadata for {field_name}"
+        assert tuple(enums[0].values) == tuple(expected_values)
+
+
+def test_literal_bool_owl_export_and_instance_normalization():
+    """Boolean Literal should export owl:oneOf with xsd:boolean and instances use xsd:boolean."""
+
+    class BoolOnt(BaseOntology):
+        base_url = "https://example.org/"
+        namespace = "boolont"
+
+    class HasFlag(DatatypeProperty):
+        rdfs_isDefinedBy = BoolOnt
+
+    @BoolOnt.irirefs(flag=HasFlag)
+    class Flagged(GraphBaseModel):
+        flag: Literal[True, False]
+
+    # TBox: owl:oneOf with boolean typed literals
+    g = BoolOnt.export_to_graph()
+    # example:
+    # <https://example.org/boolont/Flagged> a owl:Class ;
+    #     rdfs:isDefinedBy <https://example.org/boolont> ;
+    #     rdfs:subClassOf [ a owl:Restriction ;
+    #             owl:onClass xsd:boolean ;
+    #             owl:onProperty <https://example.org/boolont/hasFlag> ;
+    #             owl:qualifiedCardinality "1"^^xsd:nonNegativeInteger ] .
+    # <https://example.org/boolont/hasFlag> a owl:DatatypeProperty ;
+    #     rdfs:domain <https://example.org/boolont/Flagged> ;
+    #     rdfs:isDefinedBy <https://example.org/boolont> ;
+    #     rdfs:range [ a rdfs:Datatype ;
+    #             owl:oneOf ( true false ) ] .
+    # <https://example.org/boolont> a owl:Ontology ;
+    #     dc:date "2025-09-16T21:51:47.603808" .
+    ranges = list(g.triples((URIRef(HasFlag.predicate_iri), RDFS.range, None)))
+    assert len(ranges) == 1
+    data_range = ranges[0][2]
+    assert (data_range, OWL.oneOf, None) in g
+    one_of_list = g.value(data_range, OWL.oneOf)
+    # Collect all members of the list
+    lst = []
+    node = one_of_list
+    while node and node != RDF.nil:
+        lit = g.value(node, RDF.first)
+        lst.append(lit)
+        node = g.value(node, RDF.rest)
+    assert set(lst) == {
+        rdflib.Literal(True, datatype=XSD.boolean),
+        rdflib.Literal(False, datatype=XSD.boolean),
+    }
+
+    # ABox: instance graph should carry xsd:boolean for booleans
+    f = Flagged(flag=True)
+    ig = f.graph()
+    triples = list(
+        ig.triples((URIRef(f.instance_iri), URIRef(HasFlag.predicate_iri), None))
+    )
+    assert len(triples) == 1
+    lit = triples[0][2]
+    assert isinstance(lit, rdflib.Literal)
+    assert lit.datatype == XSD.boolean
+
+
+def test_literal_owl_export_and_instance_normalization():
+    """Define a minimal ontology with a Literal field and validate owl:oneOf and instance literal datatypes."""
+
+    class LitOnt(BaseOntology):
+        base_url = "https://example.org/"
+        namespace = "litont"
+
+    class HasStatus(DatatypeProperty):
+        rdfs_isDefinedBy = LitOnt
+
+    @LitOnt.irirefs(status=HasStatus)
+    class Task(GraphBaseModel):
+        rdfs_isDefinedBy = LitOnt
+        status: Literal["pending", "done"]
+
+    # TBox: expect owl:oneOf for HasStatus range
+    g = LitOnt.export_to_graph()
+    ranges = list(g.triples((URIRef(HasStatus.predicate_iri), RDFS.range, None)))
+    assert len(ranges) == 1
+    data_range = ranges[0][2]
+    # Should be a data range with owl:oneOf list
+    assert (data_range, OWL.oneOf, None) in g
+    one_of_list = g.value(data_range, OWL.oneOf)
+    # First element should be a typed literal of string, and list terminates at RDF.nil
+    first_lit = g.value(one_of_list, RDF.first)
+    assert isinstance(first_lit, rdflib.Literal)
+    assert first_lit.datatype == XSD.string
+    assert g.value(g.value(one_of_list, RDF.rest), RDF.first) in {
+        rdflib.Literal("pending", datatype=XSD.string),
+        rdflib.Literal("done", datatype=XSD.string),
+    }
+
+    # ABox: instance graph should carry explicit XSD datatypes for literals
+    t = Task(status="pending")
+    ig = t.graph()
+    triples = list(
+        ig.triples((URIRef(t.instance_iri), URIRef(HasStatus.predicate_iri), None))
+    )
+    assert len(triples) == 1
+    lit = triples[0][2]
+    assert isinstance(lit, rdflib.Literal)
+    assert lit.datatype is None  # str is untyped in rdflib
+    assert lit.value == "pending"
 
 
 # ----------------------------------------------------------------------------------

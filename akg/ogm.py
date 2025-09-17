@@ -93,6 +93,19 @@ from akg.exceptions import (
 from akg.query import QueryClient
 
 
+class EnumConstraint:
+    """Lightweight constraint to represent typing.Literal enumerations.
+
+    Stored in constraint metadata so that OWL export can emit owl:oneOf for datatypes.
+    """
+
+    __slots__ = ("values",)
+
+    def __init__(self, values: List[Any]):
+        # store as tuple for immutability during export/aggregation
+        self.values = tuple(values)
+
+
 class ObjectState(enum.Enum):
     """Enum representing the state of a GraphBaseModel object."""
 
@@ -271,6 +284,48 @@ def create_owl_datatype_restriction(
     return restriction
 
 
+def create_owl_data_one_of(g: Graph, values: List[Any]) -> URIRef:
+    """Create an OWL data range using owl:oneOf with the given literal values.
+
+    Returns a blank node representing the data range that can be used as rdfs:range.
+    """
+    # blank node for data range
+    data_range = BNode()
+    g.add((data_range, RDF.type, RDFS.Datatype))
+
+    # create rdf:List of literals
+    one_of_list = BNode()
+    g.add((data_range, OWL.oneOf, one_of_list))
+
+    # ensure uniqueness while preserving order
+    seen = set()
+    literal_nodes = []
+    for v in values:
+        key = (type(v), v)
+        if key in seen:
+            continue
+        seen.add(key)
+        dtype = _castPythonToXSD(type(v))
+        literal_nodes.append(Literal(v, datatype=dtype))
+
+    # build RDF list
+    if literal_nodes:
+        current = one_of_list
+        for i, lit in enumerate(literal_nodes):
+            g.add((current, RDF.first, lit))
+            if i < len(literal_nodes) - 1:
+                nxt = BNode()
+                g.add((current, RDF.rest, nxt))
+                current = nxt
+            else:
+                g.add((current, RDF.rest, RDF.nil))
+    else:
+        # empty enumeration should not happen; still close the list properly
+        g.add((one_of_list, RDF.rest, RDF.nil))
+
+    return data_range
+
+
 def unpack_field_info(field_name: str, field_info: FieldInfo):
     # TODO handle:
     # [] default values
@@ -436,6 +491,29 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
                 element_metadata,
             )
 
+        # Literal type, e.g. Literal[1,2], Literal['a','b']
+        elif typing_objects.is_literal(origin):
+            allowed = list(get_args(ann))
+            if not allowed:
+                raise UnsupportedFieldTypeError("<unknown>", ann, "Empty Literal")
+            base_types = {type(v) for v in allowed}
+            if base_types <= {bool}:
+                base_type = bool
+            elif base_types <= {str}:
+                base_type = str
+            elif base_types <= {int} or base_types <= {bool, int}:
+                base_type = int
+            elif base_types <= {float}:
+                base_type = float
+            else:
+                raise UnsupportedFieldTypeError(
+                    "<unknown>",
+                    ann,
+                    "Literal must be homogeneous of str/int/float/bool",
+                )
+            element_metadata.append(EnumConstraint(allowed))
+            return base_type, container_metadata, element_metadata
+
         # not an Annotated type or container with Annotated
         return ann, container_metadata, element_metadata
 
@@ -499,9 +577,33 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
                     # this is a union of multiple types, e.g. Union[int, str]
                     return Union[non_none_args]
 
-        # TODO Literal type, e.g. Literal[1, 2, 3], Literal['a', 'b', 'c'], etc.
+        # Literal type, e.g. Literal[1, 2, 3], Literal['a', 'b', 'c'], etc.
         if typing_objects.is_literal(origin):
-            raise UnsupportedFieldTypeError(field_name, unwrapped_ann, "Literal type")
+            # Extract allowed values and ensure homogeneous base type
+            allowed = list(get_args(unwrapped_ann))
+            if not allowed:
+                raise UnsupportedFieldTypeError(
+                    field_name, unwrapped_ann, "Empty Literal"
+                )
+            base_types = {type(v) for v in allowed}
+            # Allow bool/int/float/str; note bool is subclass of int, so check bool first
+            if base_types <= {bool}:
+                base_type = bool
+            elif base_types <= {str}:
+                base_type = str
+            elif base_types <= {int} or base_types <= {bool, int}:
+                base_type = int
+            elif base_types <= {float}:
+                base_type = float
+            else:
+                raise UnsupportedFieldTypeError(
+                    field_name,
+                    unwrapped_ann,
+                    "Literal must be homogeneous of str/int/float/bool",
+                )
+            # Attach enumeration constraint to element metadata; caller will merge this upward
+            element_metadata.append(EnumConstraint(allowed))
+            return base_type
 
         # supposedly, we have a container type here
         # types.GenericAlias: list[...], set[...], tuple[...], dict[...], collections.abc.Sequence[...], collections.abc.Set[...]
@@ -1549,22 +1651,38 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
             for r in rdfs_range:
                 # check if this is a data property with constraints
                 if not is_object_property and constraint_metadata:
-                    # for data properties, check if any domain has constraints for this range
-                    has_constraints = any(
+                    # for data properties, check constraints across domains
+                    domain_constraints = [
                         constraint_metadata.get(domain, []) for domain in rdfs_domain
-                    )
+                    ]
+                    has_constraints = any(domain_constraints)
 
                     if has_constraints:
-                        # collect all constraints from all domains
+                        # flatten constraints and detect enumeration constraints
                         all_constraints = []
+                        enum_values = []
                         for domain in rdfs_domain:
-                            all_constraints.extend(constraint_metadata.get(domain, []))
+                            cons = constraint_metadata.get(domain, [])
+                            if cons:
+                                for c in cons:
+                                    if isinstance(c, EnumConstraint):
+                                        enum_values.extend(list(c.values))
+                                    else:
+                                        all_constraints.append(c)
 
-                        # create a datatype restriction
-                        restriction = create_owl_datatype_restriction(
-                            g, URIRef(r), all_constraints
-                        )
-                        g.add((URIRef(property_iri), RDFS.range, restriction))
+                        if enum_values:
+                            # enumeration takes precedence and is represented via owl:oneOf
+                            data_range = create_owl_data_one_of(g, enum_values)
+                            g.add((URIRef(property_iri), RDFS.range, data_range))
+                        elif all_constraints:
+                            # numeric/string facets via restriction
+                            restriction = create_owl_datatype_restriction(
+                                g, URIRef(r), all_constraints
+                            )
+                            g.add((URIRef(property_iri), RDFS.range, restriction))
+                        else:
+                            # constraints were present but only enums got filtered out and none left
+                            g.add((URIRef(property_iri), RDFS.range, URIRef(r)))
                     else:
                         g.add((URIRef(property_iri), RDFS.range, URIRef(r)))
                 else:
@@ -2622,30 +2740,64 @@ Inherits from: GraphBaseModel
                 if dp_iri in props:
                     # here we need to convert the data property to the correct type
                     _dp_tp = target_clz.get_field_info_for_ogm(dp_dct["field"])[0]
+                    # Cast RDF literal values to appropriate Python types.
+                    # Some annotations (e.g., typing.Literal) are not directly callable; fallback to str in such cases.
+                    cast_type = _dp_tp
+                    try:
+                        # If cast_type is not a plain type (e.g., typing.Literal), prefer str casting
+                        from typing import Literal as _TypingLiteral  # type: ignore
+
+                        if (
+                            not isinstance(cast_type, type)
+                            or cast_type is _TypingLiteral
+                        ):
+                            cast_type = str
+                    except Exception:
+                        cast_type = str
+
                     # TODO NOTE optimise below, it's very ugly now...
-                    _dp_field = [_dp_tp(_) for _ in props[dp_iri]]
+                    _dp_field = [cast_type(_) for _ in props[dp_iri]]
                     if bool(
                         get_origin(target_clz.model_fields[dp_dct["field"]].annotation)
                     ):
-                        # meaning that the field is a complex type, e.g. list[MyClass], set[MyClass], Union[str]
-                        if (
-                            get_origin(
-                                target_clz.model_fields[dp_dct["field"]].annotation
-                            )
-                            is not Union
-                        ):
-                            # we need to further check the inner type as both would be possible: Union[List[str]] or Union[str]
-                            _dp_field = get_origin(
-                                target_clz.model_fields[dp_dct["field"]].annotation
-                            )(_dp_field)
-                        else:
-                            _inner_type = get_args(
-                                target_clz.model_fields[dp_dct["field"]].annotation
-                            )[0]
-                            if bool(get_origin(_inner_type)):
-                                # the inner type is a complex type, e.g. list[str], set[str]
-                                _dp_field = get_origin(_inner_type)(_dp_field)
+                        # Field is annotated with a typing construct (e.g., List[str], Union[str, ...], Literal['a','b']).
+                        _ann = target_clz.model_fields[dp_dct["field"]].annotation
+                        _ann_origin = get_origin(_ann)
+                        # Import locally to compare identity with typing.Literal
+                        try:
+                            from typing import Literal as _TypingLiteral  # type: ignore
+                        except Exception:
+                            _TypingLiteral = None  # type: ignore
+
+                        if _ann_origin == _TypingLiteral:
+                            # Literal[...] → treat as scalar, not a container
+                            if len(_dp_field) == 1:
+                                _dp_field = _dp_field[0]
                             else:
+                                raise ValueError(
+                                    f"Error: the data property {dp_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[dp_dct['field']]}."
+                                )
+                        elif _ann_origin is not Union:
+                            # Container type like list[str], set[str] — cast list to container
+                            _dp_field = _ann_origin(_dp_field)
+                        else:
+                            # Union[...] — inspect the first inner type
+                            _inner_type = get_args(_ann)[0]
+                            _inner_origin = get_origin(_inner_type)
+                            if bool(_inner_origin):
+                                if _inner_origin == _TypingLiteral:
+                                    # Union[Literal[...], T] — treat as scalar
+                                    if len(_dp_field) == 1:
+                                        _dp_field = _dp_field[0]
+                                    else:
+                                        raise ValueError(
+                                            f"Error: the data property {dp_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[dp_dct['field']]}."
+                                        )
+                                else:
+                                    # Inner type is a container (e.g., list[str])
+                                    _dp_field = _inner_origin(_dp_field)
+                            else:
+                                # Inner type is scalar — expect single value
                                 if len(_dp_field) == 1:
                                     _dp_field = _dp_field[0]
                                 else:
@@ -3446,11 +3598,17 @@ Inherits from: GraphBaseModel
                     _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
                 )
                 for o in prop_field:
+                    # emit explicit XSD datatypes for non-strings (e.g., numbers, booleans)
+                    if isinstance(o, str):
+                        lit = Literal(o)
+                    else:
+                        dtype = _castPythonToXSD(type(o))
+                        lit = Literal(o, datatype=dtype) if dtype else Literal(o)
                     g.add(
                         (
                             URIRef(self.instance_iri),
                             URIRef(prop.predicate_iri),
-                            Literal(o),
+                            lit,
                         )
                     )
         if bool(self.rdfs_comment):
@@ -3755,7 +3913,13 @@ class DatatypeProperty(GraphBaseProperty):
             Graph: The rdflib.Graph object with the added property
         """
         try:
-            g.add((URIRef(s), URIRef(cls.predicate_iri), Literal(o)))
+            # type non-strings explicitly
+            if isinstance(o, str):
+                lit = Literal(o)
+            else:
+                dtype = _castPythonToXSD(type(o))
+                lit = Literal(o, datatype=dtype) if dtype else Literal(o)
+            g.add((URIRef(s), URIRef(cls.predicate_iri), lit))
         except Exception as e:
             raise TypeError(
                 f"Type of {o} {type(o)} is not supported by rdflib as a data property for {cls.predicate_iri}.",
