@@ -4,6 +4,7 @@ import json
 import uuid
 import warnings
 from typing import Annotated, ClassVar, ForwardRef, List, Optional, Set
+from typing import get_origin, get_args, Union
 from typing import Literal as TypingLiteral
 
 import pytest
@@ -1438,10 +1439,20 @@ def test_forward_references_comprehensive():
     assert isinstance(
         OwlTestClassA.model_fields["references_later"].annotation, ForwardRef
     )
-    assert isinstance(
-        OwlTestClassASub.model_fields["references_later"].annotation,
-        ForwardRef,
-    )
+    # For subclasses defined after the target class (OwlTestClassB) is in scope,
+    # Pydantic may resolve the forward reference eagerly at class creation time.
+    # Accept either a ForwardRef or a fully resolved Optional[List[OwlTestClassB]].
+    ann_sub = OwlTestClassASub.model_fields["references_later"].annotation
+    if isinstance(ann_sub, ForwardRef):
+        pass
+    else:
+        assert get_origin(ann_sub) is Union
+        args = get_args(ann_sub)
+        non_none = [a for a in args if a is not type(None)]
+        assert len(non_none) == 1
+        inner = non_none[0]
+        assert get_origin(inner) in (list, List)
+        assert get_args(inner)[0] is OwlTestClassB
     g_triple = OwlTestClassA._export_to_owl(g_triple)
     g_triple = OwlTestClassB._export_to_owl(g_triple)
     g_triple = OwlTestClassASub._export_to_owl(g_triple)
