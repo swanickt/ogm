@@ -3187,3 +3187,142 @@ def test_field_type_override_owl_export():
     assert unpacked_type_single == TestTypeZ, (
         f"Expected field type to be TestTypeZ for single inheritance, but got {unpacked_type_single}"
     )
+
+
+# --------------------------------------------------------------------------------------
+# Tuple-typed fields (variable-length and fixed-length homogeneous) with push/pull and OWL cardinality
+
+TupleVarBoolProp = DatatypeProperty.create_from_base(
+    "TupleVarBoolProp", ExampleOntology
+)
+TupleFixedBoolProp = DatatypeProperty.create_from_base(
+    "TupleFixedBoolProp", ExampleOntology
+)
+
+
+@ExampleOntology.irirefs(
+    tuple_var_bools=TupleVarBoolProp, tuple_fixed_bools=TupleFixedBoolProp
+)
+class TupleCarrier(GraphBaseModel):
+    # variable-length homogeneous tuple
+    tuple_var_bools: tuple[bool, ...]
+    # fixed-length homogeneous tuple (length 3)
+    # Note: RDF graphs cannot represent duplicate literal values for the same predicate.
+    # Use length-2 here so both boolean values can be represented without duplicates.
+    tuple_fixed_bools: tuple[bool, bool]
+
+
+def test_tuple_fields_push_pull(initialise_sparql_client):
+    # Arrange
+    sparql_client = initialise_sparql_client
+    KnowledgeGraph.clear_object_lookup()
+
+    inst = TupleCarrier(
+        tuple_var_bools=(True, False),
+        tuple_fixed_bools=(True, False),
+        rdfs_label={"tuple carrier"},
+    )
+
+    # Act: push to KG
+    inst.push_to_kg(sparql_client)
+
+    # Assert: triples exist for each element
+    # variable-length tuple elements
+    assert sparql_client.check_if_triple_exist(
+        inst.instance_iri,
+        TupleVarBoolProp.predicate_iri,
+        True,
+        XSD.boolean.toPython(),
+    )
+    assert sparql_client.check_if_triple_exist(
+        inst.instance_iri,
+        TupleVarBoolProp.predicate_iri,
+        False,
+        XSD.boolean.toPython(),
+    )
+    # fixed-length tuple elements (2 values)
+    for v in (True, False):
+        assert sparql_client.check_if_triple_exist(
+            inst.instance_iri,
+            TupleFixedBoolProp.predicate_iri,
+            v,
+            XSD.boolean.toPython(),
+        )
+
+    # Act: clear and pull back
+    KnowledgeGraph.clear_object_lookup()
+    pulled = TupleCarrier.pull_from_kg(inst.instance_iri, sparql_client)[0]
+
+    # Assert: reconstructed values match (order not guaranteed when pulling from RDF sets)
+    assert isinstance(pulled.tuple_var_bools, tuple)
+    assert set(pulled.tuple_var_bools) == {True, False}
+    # fixed-length: duplicates cannot be represented in RDF; expect two distinct values
+    assert isinstance(pulled.tuple_fixed_bools, tuple)
+    assert set(pulled.tuple_fixed_bools) == {True, False}
+    assert len(pulled.tuple_fixed_bools) == 2
+
+
+def test_tuple_cardinality_in_owl_export():
+    # Export ontology TBox - TupleCarrier would look like:
+    # <https://example.org/example/TupleCarrier> a owl:Class ;
+    #     rdfs:isDefinedBy <https://example.org/example> ;
+    #     rdfs:subClassOf [ a owl:Restriction ;
+    #             owl:onClass xsd:boolean ;
+    #             owl:onProperty <https://example.org/example/tupleFixedBoolProp> ;
+    #             owl:qualifiedCardinality "2"^^xsd:nonNegativeInteger ],
+    #         [ a owl:Restriction ;
+    #             owl:minQualifiedCardinality "1"^^xsd:nonNegativeInteger ;
+    #             owl:onClass xsd:boolean ;
+    #             owl:onProperty <https://example.org/example/tupleVarBoolProp> ] .
+    # <https://example.org/example/tupleFixedBoolProp> a owl:DatatypeProperty ;
+    #     rdfs:domain <https://example.org/example/TupleCarrier> ;
+    #     rdfs:isDefinedBy <https://example.org/example> ;
+    #     rdfs:range xsd:boolean .
+    # <https://example.org/example/tupleVarBoolProp> a owl:DatatypeProperty ;
+    #     rdfs:domain <https://example.org/example/TupleCarrier> ;
+    #     rdfs:isDefinedBy <https://example.org/example> ;
+    #     rdfs:range xsd:boolean .
+    g = ExampleOntology.export_to_graph()
+
+    # Helper to get restriction nodes for a class/property
+    def get_restrictions_for(prop_iri: str):
+        cls_iri = URIRef(TupleCarrier.rdf_type)
+        results = []
+        for restr in g.objects(cls_iri, RDFS.subClassOf):
+            if (restr, RDF.type, OWL.Restriction) in g:
+                on_prop = g.value(restr, OWL.onProperty)
+                if on_prop == URIRef(prop_iri):
+                    results.append(restr)
+        return results
+
+    # Fixed-length tuple should yield exact qualified cardinality = 2
+    fixed_restrs = get_restrictions_for(TupleFixedBoolProp.predicate_iri)
+    assert fixed_restrs, "No restriction found for fixed-length tuple property"
+    found_exact = False
+    for r in fixed_restrs:
+        exact = g.value(r, OWL.qualifiedCardinality)
+        if exact == Literal("2", datatype=XSD.nonNegativeInteger):
+            found_exact = True
+            break
+    assert found_exact, (
+        "Expected owl:qualifiedCardinality 2 for fixed-length homogeneous tuple"
+    )
+
+    # Variable-length tuple should have minQualifiedCardinality >= 1 and no finite max
+    var_restrs = get_restrictions_for(TupleVarBoolProp.predicate_iri)
+    assert var_restrs, "No restriction found for variable-length tuple property"
+
+    found_min = False
+    found_max = False
+    for r in var_restrs:
+        min_c = g.value(r, OWL.minQualifiedCardinality)
+        max_c = g.value(r, OWL.maxQualifiedCardinality)
+        if min_c == Literal("1", datatype=XSD.nonNegativeInteger):
+            found_min = True
+        if max_c is not None:
+            # any finite max would be encoded here; ensure it's absent
+            found_max = True
+    assert found_min, "Expected owl:minQualifiedCardinality 1 for variable-length tuple"
+    assert not found_max, (
+        "Did not expect owl:maxQualifiedCardinality for variable-length tuple"
+    )

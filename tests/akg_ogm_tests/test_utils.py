@@ -433,7 +433,10 @@ def test_complex_tuple_not_implemented(complex_tuple_annotation):
     """Test that complex tuple types raise UnsupportedFieldTypeError."""
     fi = make_fieldinfo(complex_tuple_annotation)
 
-    with pytest.raises(UnsupportedFieldTypeError, match="complex tuple type"):
+    with pytest.raises(
+        UnsupportedFieldTypeError,
+        match="heterogeneous fixed-length tuple not supported; use homogeneous types",
+    ):
         unpack_field_info("complex_tuple_field", fi)
 
 
@@ -819,12 +822,12 @@ def test_comprehensive_field_processing(
         (
             Tuple[int, str, float],
             UnsupportedFieldTypeError,
-            "complex tuple type",
+            "heterogeneous fixed-length tuple not supported; use homogeneous types",
         ),
         (
             Tuple[Foo, str, int, Colour],
             UnsupportedFieldTypeError,
-            "complex tuple type",
+            "heterogeneous fixed-length tuple not supported; use homogeneous types",
         ),
         # Unsupported types
         (NotAModel, FieldProcessingError, "Unsupported type"),
