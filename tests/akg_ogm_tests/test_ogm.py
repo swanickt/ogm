@@ -852,9 +852,12 @@ def test_pull_from_kg_force_overwrite_local(initialise_sparql_client, recwarn):
     assert e_info.match(
         f"""Objects intended to be kept in the local: {set([c_remote])}"""
     )
-    assert e_info.match(
-        f"""Objects cached in the local: {set([c_local, c_remote])}"""
-    ) or e_info.match(f"""Objects cached in the local: {set([c_remote, c_local])}""")
+    # Accept either ordering of set string representation; use substring checks to avoid regex pitfalls
+    exc_msg = str(e_info.value)
+    assert (
+        f"Objects cached in the local: {set([c_local, c_remote])}" in exc_msg
+        or f"Objects cached in the local: {set([c_remote, c_local])}" in exc_msg
+    )
 
     # fifthly, pull the object from the KG with force_overwrite_local set to True
     # this should be executed without issue
@@ -877,10 +880,11 @@ def test_pull_from_kg_force_overwrite_local(initialise_sparql_client, recwarn):
         f"""Objects appeared in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {set([c_remote])}"""
         in warning_message
     )
+    # Accept either ordering; avoid trailing punctuation sensitivity
     assert (
-        f"""Objects cached in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {set([c_local, c_remote])}"""
+        f"Objects cached in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {set([c_local, c_remote])}"
         in warning_message
-        or f"""Objects cached in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {set([c_remote, c_local])}. """
+        or f"Objects cached in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {set([c_remote, c_local])}"
         in warning_message
     )
     # also the local values should be overwritten
