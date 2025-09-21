@@ -2744,6 +2744,16 @@ Inherits from: GraphBaseModel
                                     raise ValueError(
                                         f"Error: the object property {op_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[op_dct['field']]}."
                                     )
+                    else:
+                        # Non-container annotation: treat as scalar, collapse list
+                        if len(_op_field) == 1:
+                            _op_field = _op_field[0]
+                        elif len(_op_field) == 0:
+                            _op_field = None
+                        else:
+                            raise ValueError(
+                                f"Error: the object property {op_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[op_dct['field']]} ."
+                            )
                     object_properties_dict[op_dct["field"]] = _op_field
             # here we handle data properties (data_properties_dict is a fetch of the remote KG)
             data_properties_dict = {}
