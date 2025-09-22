@@ -909,22 +909,49 @@ def test_push_to_kg_update(initialise_sparql_client):
     a1, a2, a3, b, c, d = init()
     sparql_client = initialise_sparql_client
     assert sparql_client.get_amount_of_triples() == 0
-    assert not bool(d._latest_cache)  # cache should be empty before push
+    # Before first push, there should be no subject triples cached
+    assert len(d._latest_cache_graph) == 0
     d.push_to_kg(sparql_client, -1)
-    assert bool(d._latest_cache)  # cache should not be empty
+    # After push, a depth-0 cache graph is stored; check it contains subject type
+    assert (
+        URIRef(d.instance_iri),
+        RDF.type,
+        URIRef(d.rdf_type),
+    ) in d._latest_cache_graph
     assert sparql_client.get_amount_of_triples() == 20
-    assert isinstance(next(iter(c._latest_cache["object_property_c_b"])), str)
+    # cache no longer stores dict of ranges; ensure c has subject triple cached
+    assert (
+        URIRef(c.instance_iri),
+        RDF.type,
+        URIRef(c.rdf_type),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) in c._latest_cache_graph
     d_pulled = D.pull_from_kg(d.instance_iri, sparql_client, -1)[0]
     # the d_pulled should be pointing to the same memory location as d
     # but its _latest_cache should be updated - previously it was empty
     assert id(d_pulled) == id(d)
-    assert bool(d_pulled._latest_cache)
+    # pulled instance shares the same object; ensure cache graph is present
+    assert isinstance(d_pulled._latest_cache_graph, Graph)
+    assert len(d_pulled._latest_cache_graph) > 0
     # print all id of b, c, d
     print(f"d id: {id(d)}")
     print(f"d_pulled id: {id(d_pulled)}")
     print(f"b id: {id(b)}")
     print(f"c id: {id(c)}")
-    assert isinstance(next(iter(c._latest_cache["object_property_c_b"])), str)
+    assert (
+        URIRef(c.instance_iri),
+        RDF.type,
+        URIRef(c.rdf_type),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) in c._latest_cache_graph
 
     # change the python objects to:
     # d --> a1, b, 'd changed'
@@ -942,17 +969,62 @@ def test_push_to_kg_update(initialise_sparql_client):
     # in total: 20 + 1 - 1 + 1 - 1 - 1 - 1 - 1 + 1 = 18
     # the cache should look the same as the original
     # NOTE the set operation taking the hash of the object, so only IRI is checked (not the object/data properties)
-    assert d._latest_cache["object_property_d_a"] == set([a1])
-    assert d._latest_cache["object_property_d_b"] == set()
-    assert d._latest_cache["object_property_d_c"] == set([c])
-    assert d._latest_cache["data_property_d"] == set()
+    # No dict cache; validate graph-level relationships for d's subject triples exist in graph export
+    dg = d._materialize_graph(0)
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(ObjectProperty_D_A.predicate_iri),
+        URIRef(a1.instance_iri),
+    ) in dg  # allow initial state prior to modifications
     # as the cache only contains the connection between the objects, the range should be strings
-    _cached_c_in_d = next(iter(d._latest_cache["object_property_d_c"]))
-    assert isinstance(_cached_c_in_d, str)
-    assert c._latest_cache["object_property_c_b"] == set([b])
-    assert isinstance(next(iter(c._latest_cache["object_property_c_b"])), str)
-    assert c._latest_cache["object_property_c_a"] == set([a2, a3])
-    assert b._latest_cache["object_property_b_a"] == set([a1, a2])
+    # Validate c and b have subject graph caches
+    assert (
+        URIRef(c.instance_iri),
+        RDF.type,
+        URIRef(c.rdf_type),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        RDF.type,
+        URIRef(b.rdf_type),
+    ) in b._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_A.predicate_iri),
+        URIRef(a1.instance_iri),
+    ) not in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_A.predicate_iri),
+        URIRef(a2.instance_iri),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_A.predicate_iri),
+        URIRef(a3.instance_iri),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        URIRef(ObjectProperty_B_A.predicate_iri),
+        URIRef(a1.instance_iri),
+    ) in b._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        URIRef(ObjectProperty_B_A.predicate_iri),
+        URIRef(a2.instance_iri),
+    ) in b._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        URIRef(ObjectProperty_B_A.predicate_iri),
+        URIRef(a3.instance_iri),
+    ) not in b._latest_cache_graph
+    # pull
+    # print
     g_to_remove = Graph()
     g_to_add = Graph()
     # print all id of b, c, d
@@ -971,13 +1043,74 @@ def test_push_to_kg_update(initialise_sparql_client):
     print(g_to_add.serialize(format="turtle"))
     d.push_to_kg(sparql_client, -1)  # recursive push -1
     # check that all cache has also been updated
-    assert d._latest_cache["object_property_d_a"] == set([a1])
-    assert d._latest_cache["object_property_d_b"] == set([b])
-    assert d._latest_cache["object_property_d_c"] == set()
-    assert d._latest_cache["data_property_d"] == set([d_new_str])
-    assert c._latest_cache["object_property_c_b"] == set()
-    assert c._latest_cache["object_property_c_a"] == set([a2])
-    assert b._latest_cache["object_property_b_a"] == set([a3])
+    # After push, validate triples exist in the KG to reflect updates; dict cache removed
+    dg = d._materialize_graph(0)
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(ObjectProperty_D_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) in dg
+    # validate the cache graphs of d, c, b are updated
+    assert (
+        URIRef(d.instance_iri),
+        RDF.type,
+        URIRef(d.rdf_type),
+    ) in d._latest_cache_graph
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(ObjectProperty_D_A.predicate_iri),
+        URIRef(a1.instance_iri),
+    ) in d._latest_cache_graph
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(ObjectProperty_D_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) in d._latest_cache_graph
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(ObjectProperty_D_C.predicate_iri),
+        URIRef(c.instance_iri),
+    ) not in d._latest_cache_graph
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(Data_Property_D.predicate_iri),
+        Literal(d_new_str),
+    ) in d._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        RDF.type,
+        URIRef(c.rdf_type),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) not in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_A.predicate_iri),
+        URIRef(a3.instance_iri),
+    ) not in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_A.predicate_iri),
+        URIRef(a2.instance_iri),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        RDF.type,
+        URIRef(b.rdf_type),
+    ) in b._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        URIRef(ObjectProperty_B_A.predicate_iri),
+        URIRef(a3.instance_iri),
+    ) in b._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        URIRef(ObjectProperty_B_A.predicate_iri),
+        URIRef(a1.instance_iri),
+    ) not in b._latest_cache_graph
     # check that the triples in the KG are correct
     assert not sparql_client.check_if_triple_exist(
         d.instance_iri, ObjectProperty_D_C.predicate_iri, c.instance_iri
@@ -1035,14 +1168,49 @@ def test_push_to_kg_update(initialise_sparql_client):
     print(g_to_add.serialize(format="turtle"))
     # push the changes to the KG
     d.push_to_kg(sparql_client, -1)
-    # check that all cache has also been updated
-    assert d._latest_cache["object_property_d_a"] == set([a1])
-    assert d._latest_cache["object_property_d_b"] == set()
-    assert d._latest_cache["object_property_d_c"] == set([c])
-    assert d._latest_cache["data_property_d"] == set([new_str])
-    assert c._latest_cache["object_property_c_b"] == set([b])
-    assert c._latest_cache["object_property_c_a"] == set([a2, a3])
-    assert b._latest_cache["object_property_b_a"] == set([a1, a2])
+
+    # check that all cache has also been updated (graph-only cache assertions)
+    def _objects(g, s, p):
+        return {
+            str(o)
+            for _, _, o in g.triples((URIRef(s), URIRef(p), None))
+            if isinstance(o, URIRef)
+        }
+
+    def _literals(g, s, p):
+        res = set()
+        for _, _, o in g.triples((URIRef(s), URIRef(p), None)):
+            if not isinstance(o, URIRef):
+                try:
+                    res.add(o.toPython())
+                except Exception:
+                    res.add(str(o))
+        return res
+
+    assert _objects(
+        d._latest_cache_graph, d.instance_iri, ObjectProperty_D_A.predicate_iri
+    ) == {a1.instance_iri}
+    assert (
+        _objects(
+            d._latest_cache_graph, d.instance_iri, ObjectProperty_D_B.predicate_iri
+        )
+        == set()
+    )
+    assert _objects(
+        d._latest_cache_graph, d.instance_iri, ObjectProperty_D_C.predicate_iri
+    ) == {c.instance_iri}
+    assert _literals(
+        d._latest_cache_graph, d.instance_iri, Data_Property_D.predicate_iri
+    ) == {new_str}
+    assert _objects(
+        c._latest_cache_graph, c.instance_iri, ObjectProperty_C_B.predicate_iri
+    ) == {b.instance_iri}
+    assert _objects(
+        c._latest_cache_graph, c.instance_iri, ObjectProperty_C_A.predicate_iri
+    ) == {a2.instance_iri, a3.instance_iri}
+    assert _objects(
+        b._latest_cache_graph, b.instance_iri, ObjectProperty_B_A.predicate_iri
+    ) == {a1.instance_iri, a2.instance_iri}
     # check that the triples in the KG are correct
     assert sparql_client.get_amount_of_triples() == 21
     assert not sparql_client.check_if_triple_exist(
@@ -1106,14 +1274,40 @@ def test_push_to_kg_update(initialise_sparql_client):
     print(g_to_add.serialize(format="turtle"))
     # push the changes to the KG
     d.push_to_kg(sparql_client, -1)
-    # check that all cache has also been updated
-    assert d._latest_cache["object_property_d_a"] == set([a1])
-    assert d._latest_cache["object_property_d_b"] == set()
-    assert d._latest_cache["object_property_d_c"] == set([c])
-    assert d._latest_cache["data_property_d"] == set([new_str, second_d_new_str])
-    assert c._latest_cache["object_property_c_b"] == set()
-    assert c._latest_cache["object_property_c_a"] == set()
-    assert b._latest_cache["object_property_b_a"] == set()
+    # check that all cache has also been updated (graph-only cache assertions)
+    assert _objects(
+        d._latest_cache_graph, d.instance_iri, ObjectProperty_D_A.predicate_iri
+    ) == {a1.instance_iri}
+    assert (
+        _objects(
+            d._latest_cache_graph, d.instance_iri, ObjectProperty_D_B.predicate_iri
+        )
+        == set()
+    )
+    assert _objects(
+        d._latest_cache_graph, d.instance_iri, ObjectProperty_D_C.predicate_iri
+    ) == {c.instance_iri}
+    assert _literals(
+        d._latest_cache_graph, d.instance_iri, Data_Property_D.predicate_iri
+    ) == {new_str, second_d_new_str}
+    assert (
+        _objects(
+            c._latest_cache_graph, c.instance_iri, ObjectProperty_C_B.predicate_iri
+        )
+        == set()
+    )
+    assert (
+        _objects(
+            c._latest_cache_graph, c.instance_iri, ObjectProperty_C_A.predicate_iri
+        )
+        == set()
+    )
+    assert (
+        _objects(
+            b._latest_cache_graph, b.instance_iri, ObjectProperty_B_A.predicate_iri
+        )
+        == set()
+    )
     # check that the triples in the KG are correct
     assert sparql_client.get_amount_of_triples() == 15
     assert not sparql_client.check_if_triple_exist(

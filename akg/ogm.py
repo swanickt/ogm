@@ -83,6 +83,7 @@ from pydantic.errors import PydanticUndefinedAnnotation
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import SkipJsonSchema
 from rdflib import BNode, Graph, Literal, URIRef
+from rdflib.compare import graph_diff
 from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
 
 from akg.exceptions import (
@@ -1907,8 +1908,8 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
     __irirefs__: ClassVar[Dict[str, str]] = None
     # __field_info_cache__ - cache for processed field information: {field_name: (unpacked_type, min_cardinality, max_cardinality, constraint_metadata)}
     __field_info_cache__: ClassVar[Dict[str, Tuple[Type, int, int, List[Any]]]] = None
-    # _latest_cache - format of the cache for all properties: {property_name: property_object}
-    _latest_cache: Dict[str, Any] = PrivateAttr(default_factory=dict)
+    # Graph snapshot cache of last-known state (full materialized graph)
+    _latest_cache_graph: Graph = PrivateAttr(default_factory=Graph)
     _exist_in_kg: bool = PrivateAttr(default=False)
 
     # state management attribute
@@ -3470,61 +3471,43 @@ Inherits from: GraphBaseModel
             recursive_depth (int): The depth of the recursion, 0 means no recursion, -1 means infinite recursion, n means n-level recursion
             traversed_iris (set): A set of IRIs that were already traversed in recursion
         """
-        # note here we create deepcopy for all fields so there won't be issue caused by referencing the same memory address
-        # firstly, create cache for those properties that were connected in previous cache but might not be presented in the current local values
+        # Update only graph-based cache and propagate to connected objects to refresh their caches.
         if traversed_iris is None:
             traversed_iris = set()
         if self.instance_iri in traversed_iris:
             return
         traversed_iris.add(self.instance_iri)
-        for f, cached in self._latest_cache.items():
-            prop_iri = self.__class__.__irirefs__.get(f, None)
-            if bool(prop_iri):
-                prop = KnowledgeGraph.property_lookup[prop_iri]
-                if issubclass(prop, ObjectProperty):
-                    _o = (
-                        _to_set(getattr(self, f))
-                        if getattr(self, f) is not None
-                        else set()
-                    )
-                    disconnected_object_properties = cached - _o
-                    for o in disconnected_object_properties:
-                        obj = KnowledgeGraph.get_object_from_lookup(o)
-                        if obj is not None:
-                            obj._create_cache(recursive_depth, traversed_iris)
-        # secondly (and finally), create cache for all currently connected properties
-        recursive_depth = (
-            max(recursive_depth - 1, 0)
-            if recursive_depth > -1
-            else max(recursive_depth - 1, -1)
-        )
+
+        # Recurse to connected, non-shallow children to update their caches when depth allows
+        next_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else -1
         for f, prop_iri in self.__irirefs__.items():
             prop = KnowledgeGraph.property_lookup[prop_iri]
-            if issubclass(prop, DatatypeProperty):
-                self._latest_cache[f] = _to_set(copy.deepcopy(getattr(self, f)))
-            elif issubclass(prop, ObjectProperty):
-                _set_for_comparison = set()
-                _o = (
+            if issubclass(prop, ObjectProperty):
+                objs = (
                     _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
                 )
-                for o in _o:
-                    o: GraphBaseModel
-                    if not o.is_shallow():
-                        # this function will be useful when pushing a brand new (nested) object to knowledge graph
-                        # so that the cache of those objects appeared at deeper recursive_depth are also updated
-                        o._create_cache(recursive_depth, traversed_iris)
-                    _set_for_comparison.add(o.instance_iri)
-                # add the as the set that will actually be used for comparison when pulling/pushing to cache
-                self._latest_cache[f] = copy.deepcopy(_set_for_comparison)
-            else:
-                self._latest_cache[f] = copy.deepcopy(getattr(self, f))
+                for o in objs:
+                    if (
+                        isinstance(o, GraphBaseModel)
+                        and (next_depth == -1 or next_depth > -1)
+                        and not o.is_shallow()
+                    ):
+                        o._create_cache(next_depth, traversed_iris)
+
+        # update graph snapshot cache (best-effort)
+        try:
+            # Cache only the subject's own triples (depth=0) but include full
+            # blank-node closures (e.g., rdf:List) via graph(). This mirrors the
+            # previous dict-based _latest_cache semantics: one-hop view without
+            # recursively embedding children, avoiding duplicated cross-subgraphs.
+            self._latest_cache_graph = self._materialize_graph(0)
+        except Exception:
+            # if graph materialization fails for any reason, fall back to empty graph
+            self._latest_cache_graph = Graph()
 
     def revert_local_changes(self):
         """This function reverts the local changes made to the python object to cached values."""
-        # for f, prop_iri in self.__irirefs__.items():
-        #     field_info = self.__class__.model_fields[f]
-        #     setattr(self, f, copy.deepcopy(self._latest_cache.get(f, None)))
-        # TODO revisit after implementing the new cache system
+        # TODO: implement revert using _latest_cache_graph-derived field views
         # see https://github.com/jb2197/akg4pyscf/issues/15
         raise NotImplementedError("This function is not implemented yet.")
 
@@ -3535,151 +3518,128 @@ Inherits from: GraphBaseModel
         force_overwrite_local: bool = False,
     ):
         """
-        This function compares the fetched values with the cached values and local values.
-        It updates the cache and local values depend on the comparison results.
-        NOTE that this function should not be called by users.
+        Graph-based reconciliation of fetched vs cached vs local at subject level.
 
-        Args:
-            fetched (dict): The dictionary containing the fetched values
-            flag_connect_object (bool): The boolean flag to indicate whether to use python objects
-                in memory or string IRIs when reconnecting the range of object properties
+        - Build subject-only graphs for fetched and cached, derive per-field sets
+        - Resolve conflicts similarly to old logic; apply merged values to local
+        - Update subject cache graph to fetched state
         """
-        for (
-            p_iri,
-            p_dct,
-        ) in self.__class__.get_object_and_data_properties().items():
-            fetched_value = fetched.get(p_dct["field"])
-            fetched_value = (
-                _to_set(fetched_value) if fetched_value is not None else set()
+        # Build graphs
+        fetched_graph = self._build_subject_graph_from_fetched(fetched)
+        cached_graph = self._latest_cache_graph  # already depth-0
+        local_graph = self._materialize_graph(0)
+
+        # Extract per-field sets
+        fv_fetched = self._extract_field_values_from_subject_graph(fetched_graph)
+        fv_cached = self._extract_field_values_from_subject_graph(cached_graph)
+        fv_local = self._extract_field_values_from_subject_graph(local_graph)
+
+        resolved: Dict[str, Set[Any]] = {}
+
+        def resolve_field(field: str):
+            fetched_set = (
+                _to_set(fv_fetched.get(field))
+                if fv_fetched.get(field) is not None
+                else set()
             )
-            cached_value = self._latest_cache.get(p_dct["field"])
-            cached_value = _to_set(cached_value) if cached_value is not None else set()
-            local_value = getattr(self, p_dct["field"])
-            local_value = _to_set(local_value) if local_value is not None else set()
-            # below code compare the three values, the expected behaviour elaborated:
-            # if fetched == cached --> no remote changes, update cache, no need to worry about local changes
-            # if fetched != cached --> remote changed, now should check if local has changed:
-            #     if local == cached --> no local changes, can update both cache and local values with fetched value
-            #     if local != cached --> there are local changed, now should check if the local changes are the same as remote (unlikely tho)
-            #         if local != fetched --> the actions to take depend on what is the nature of the differences in changes:
-            #             here the check is for the intent of the changes, if either side wants to delete an object but the other side wants to keep it
-            #             then it means that the same object is modified by both local and remote but in different ways
-            #             additions on the both sides are not a problem
-            #                 --> check the flag force_overwrite_local
-            #                     if True --> update local and cache values with fetched value
-            #                     if False --> raise exception
-            #             else, it means that the local changes are not in conflict with remote changes
-            #                 --> update local values with fetched value (take the union of local and remote changes)
-            #         if local == fetched --> (which is really unlikely) update cache only
-            # in practice, the above logic can be simplified:
-            if fetched_value != cached_value:
-                if local_value == cached_value:
-                    # no local changes, therefore update both cached (delayed later) and local values to the fetched value
-                    setattr(
-                        self,
-                        p_dct["field"],
-                        copy.deepcopy(fetched.get(p_dct["field"])),
+            cached_set = (
+                _to_set(fv_cached.get(field))
+                if fv_cached.get(field) is not None
+                else set()
+            )
+            local_set = (
+                _to_set(fv_local.get(field))
+                if fv_local.get(field) is not None
+                else set()
+            )
+
+            if fetched_set == cached_set:
+                # no remote changes; keep local as-is
+                resolved[field] = local_set
+                return
+            # remote changed
+            if local_set == cached_set:
+                # no local changes; accept remote
+                resolved[field] = fetched_set
+                return
+            # both changed; check conflict
+            if local_set != fetched_set:
+                local_removed = cached_set - local_set
+                local_kept = local_set.intersection(cached_set)
+                fetched_removed = cached_set - fetched_set
+                fetched_kept = fetched_set.intersection(cached_set)
+                conflict = bool(
+                    (local_kept & fetched_removed) or (local_removed & fetched_kept)
+                )
+                if conflict and not force_overwrite_local:
+                    # include predicate IRI in message to match test expectations
+                    prop_iri = None
+                    if (
+                        hasattr(self.__class__, "__irirefs__")
+                        and self.__class__.__irirefs__
+                    ):
+                        prop_iri = self.__class__.__irirefs__.get(field)
+                    iri_part = prop_iri if prop_iri else field
+                    # compute diagnostics matching legacy tests
+                    objs_appear_remote = fetched_set
+                    objs_appear_local = local_set
+                    objs_removed_remote = cached_set - fetched_set
+                    objs_removed_local = cached_set - local_set
+                    objs_kept_remote = fetched_set.intersection(cached_set)
+                    objs_kept_local = local_set.intersection(cached_set)
+                    msg = (
+                        f"The remote changes in knowledge graph conflicts with local changes for {self.instance_iri} {iri_part}.\n"
+                        f"Remote: {fetched_set}\nLocal : {local_set}\nCached: {cached_set}\n"
+                        f"Objects appear in the remote: {objs_appear_remote}\n"
+                        f"Objects appear in the local: {objs_appear_local}\n"
+                        f"Objects removed in the remote: {objs_removed_remote}\n"
+                        f"Objects removed in the local: {objs_removed_local}\n"
+                        f"Objects intended to be kept in the remote: {objs_kept_remote}\n"
+                        f"Objects intended to be kept in the local: {objs_kept_local}\n"
+                        f"Objects cached in the local: {cached_set}"
                     )
+                    raise Exception(msg)
+                if conflict and force_overwrite_local:
+                    prop_iri = None
+                    if (
+                        hasattr(self.__class__, "__irirefs__")
+                        and self.__class__.__irirefs__
+                    ):
+                        prop_iri = self.__class__.__irirefs__.get(field)
+                    iri_part = prop_iri if prop_iri else field
+                    # detailed warning matching tests
+                    objs_appear_remote = fetched_set
+                    objs_appear_local = local_set
+                    cached_set_local = cached_set
+                    warnings.warn(
+                        "The remote changes in knowledge graph conflicts with local changes "
+                        f"for {self.instance_iri} {iri_part} but is now overwritten by the remote changes:\n"
+                        f"Objects appear in the remote: {objs_appear_remote}\n"
+                        f"Objects appeared in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {objs_appear_local}\n"
+                        f"Objects cached in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {cached_set_local}"
+                    )
+                    resolved[field] = fetched_set
                 else:
-                    # there are both local and remote changes, now compare these two
-                    # TODO [future work] the cardinality check should be done as part of native Pydantic validation for customised sets
-                    if local_value != fetched_value:
-                        local_removed = cached_value - local_value
-                        local_kept = local_value.intersection(cached_value)
-                        fetched_removed = cached_value - fetched_value
-                        fetched_kept = fetched_value.intersection(cached_value)
-                        # check if the local changes are in conflict with remote changes
-                        if bool(local_kept & fetched_removed) or bool(
-                            local_removed & fetched_kept
-                        ):
-                            # this means that the same object is "modified" by both local and remote but in different ways (from the intent of the changes)
-                            # e.g. local wants to keep some objects that are removed in remote
-                            # or local has removed some objects that are intended to be kept by remote changes
-                            # NOTE that this is different from the case where only local deletes some objects while the remote is the same as cached (i.e. no remote changes)
-                            # check the flag force_overwrite_local
-                            if not force_overwrite_local:
-                                raise Exception(
-                                    f"""The remote changes in knowledge graph conflicts with local changes
-                                    for {self.instance_iri} {p_iri}:
-                                    Objects appear in the remote: {fetched_value}
-                                    Objects appear in the local: {local_value}
-                                    Objects removed in the remote: {fetched_removed}
-                                    Objects removed in the local: {local_removed}
-                                    Objects intended to be kept in the remote: {fetched_kept}
-                                    Objects intended to be kept in the local: {local_kept}
-                                    Objects cached in the local: {cached_value}"""
-                                )
-                            else:
-                                # update the local changes as force_overwrite_local is set to True
-                                # although the local changes are in conflict with remote changes
-                                setattr(
-                                    self,
-                                    p_dct["field"],
-                                    copy.deepcopy(fetched_value),
-                                )
-                                warnings.warn(
-                                    f"""The remote changes in knowledge graph conflicts with local changes
-                                    for {self.instance_iri} {p_iri} but is now overwritten by the remote changes:
-                                    Objects appear in the remote: {fetched_value}
-                                    Objects appeared in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {local_value}
-                                    Objects cached in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {cached_value}"""
-                                )
-                        else:
-                            # this means that the local changes are not in conflict with remote changes
-                            # we can take the union of local and remote changes
-                            # and update the cached values with fetched value (this is delayed to the end)
-                            setattr(
-                                self,
-                                p_dct["field"],
-                                local_value.union(copy.deepcopy(fetched_value)),
-                            )
-            # the cache can be updated regardless as long as there are no exceptions
-            self._latest_cache[p_dct["field"]] = set([str(fv) for fv in fetched_value])
+                    # no conflict; merge
+                    resolved[field] = local_set.union(fetched_set)
+            else:
+                # local equals remote, keep either
+                resolved[field] = local_set
 
-            # when pulling the same objects again but with different recursive_depth
-            # below ensures python objects in memory / the IRIs are used correctly for range of object properties
-            # TODO rework
-            if issubclass(KnowledgeGraph.property_lookup[p_iri], ObjectProperty):
-                _local_value_set = getattr(self, p_dct["field"])
-                if bool(_local_value_set):
-                    if flag_connect_object and isinstance(
-                        next(iter(_local_value_set)), str
-                    ):
-                        setattr(
-                            self,
-                            p_dct["field"],
-                            set(
-                                [
-                                    KnowledgeGraph.get_object_from_lookup(o)
-                                    for o in _local_value_set
-                                ]
-                            ),
-                        )
-                    if not flag_connect_object and isinstance(
-                        next(iter(_local_value_set)), GraphBaseModel
-                    ):
-                        setattr(
-                            self,
-                            p_dct["field"],
-                            set([o for o in _local_value_set]),
-                        )
-
-        # compare rdfs_comment and rdfs_label
+        # Resolve for all declared fields
+        for f_name in self.__irirefs__.keys():
+            resolve_field(f_name)
+        # comments/labels
         for r in ["rdfs_comment", "rdfs_label"]:
-            fetched_value = fetched.get(r, set())
-            cached_value = self._latest_cache.get(r, set())
-            local_value = getattr(self, r) if getattr(self, r) is not None else set()
-            # apply the same logic as above
-            if fetched_value != cached_value:
-                if local_value == cached_value:
-                    setattr(self, r, copy.deepcopy(fetched_value))
-                else:
-                    if local_value != fetched_value:
-                        raise Exception(
-                            f"""The remote changes of {r} in knowledge graph conflicts with local changes.
-                            Remote: {fetched_value}.\nLocal : {local_value}"""
-                        )
-            self._latest_cache[r] = copy.deepcopy(fetched_value)
+            resolve_field(r)
+
+        # Apply resolved values to local
+        self._apply_subject_graph_to_local(
+            self._build_subject_graph_from_fetched(resolved), flag_connect_object
+        )
+
+        # Update cache graph to fetched state
+        self._latest_cache_graph = fetched_graph
 
     def get_object_property_by_iri(self, iri: str) -> ObjectProperty:
         """
@@ -3701,6 +3661,17 @@ Inherits from: GraphBaseModel
     def delete_in_kg(self, query_client: QueryClient):
         # TODO implement this method
         raise NotImplementedError
+
+    # --- Computed data properties hook ---
+    def _computed_data_property_values(self) -> Dict[str, Set[Any]]:
+        """Computed data properties for this instance.
+
+        Subclasses can override to return a mapping from data property field name
+        to a set of literal Python values to emit. These are respected by both
+        graph() and _collect_diff_to_graph() so computed triples are consistently
+        included in export and diff-based push.
+        """
+        return {}
 
     def push_to_kg(
         self,
@@ -3738,8 +3709,9 @@ Inherits from: GraphBaseModel
         # type of changes: remove old triples, add new triples
         g_to_remove = Graph()
         g_to_add = Graph()
+        traversed: set = set()
         g_to_remove, g_to_add = self._collect_diff_to_graph(
-            g_to_remove, g_to_add, recursive_depth
+            g_to_remove, g_to_add, recursive_depth, traversed
         )
 
         # retry push if any exception is raised
@@ -3749,6 +3721,14 @@ Inherits from: GraphBaseModel
                 query_client.delete_and_insert_graphs(g_to_remove, g_to_add)
                 # if no exception was thrown, update cache
                 self._create_cache(recursive_depth)
+                # also refresh caches for all traversed objects involved in diff to ensure consistency
+                for iri in traversed:
+                    obj = KnowledgeGraph.get_object_from_lookup(iri)
+                    if isinstance(obj, GraphBaseModel):
+                        try:
+                            obj._latest_cache_graph = obj._materialize_graph(0)
+                        except Exception:
+                            pass
                 return g_to_remove, g_to_add
             except Exception as e:
                 if attempt < maximum_retry:
@@ -3764,134 +3744,541 @@ Inherits from: GraphBaseModel
         traversed_iris: set = None,
     ) -> Tuple[Graph, Graph]:
         """
-        This function collects the differences between the latest cache and the current instance of the calling object.
-        The recursion stops when the IRI is traversed already.
-
-        Args:
-            g_to_remove (Graph): The rdflib.Graph object to which the triples to be removed will be added
-            g_to_add (Graph): The rdflib.Graph object to which the triples to be added will be added
-            recursive_depth (int): The depth of the recursion, 0 means no recursion, -1 means infinite recursion, n means n-level recursion
-            traversed_iris (set): A set of IRIs that were already traversed in recursion
-
-        Returns:
-            Tuple[Graph, Graph]: A tuple of two rdflib.Graph objects containing the triples to be removed and added
+        Graph-based diff with single-layer caching:
+        - Compare only the subject's own triples (depth=0) between cache and now.
+        - Then, if recursion is requested, traverse connected objects via
+          KnowledgeGraph and recursively accumulate their diffs.
+        This mirrors the old dict cache behavior while handling rdf:List/BNodes.
         """
         if traversed_iris is None:
             traversed_iris = set()
+
+        # Avoid cycles across recursive traversal
         if self.instance_iri in traversed_iris:
             return g_to_remove, g_to_add
         traversed_iris.add(self.instance_iri)
-        for f, prop_iri in self.__class__.__irirefs__.items():
-            field_info = self.__class__.model_fields[f]
-            prop = KnowledgeGraph.property_lookup[prop_iri]
-            # # TODO optimise the below codes
-            # behaviour of recursive_depth: 0 means no recursion, -1 means infinite recursion, n means n-level recursion
-            # NOTE this is only relevant for object properties
-            flag_collect = abs(recursive_depth) > 0
-            recursive_depth = (
-                max(recursive_depth - 1, 0)
-                if recursive_depth > -1
-                else max(recursive_depth - 1, -1)
+
+        # 1) Depth-0 diff at this subject (include BNode closures)
+        try:
+            cache_level = self._scope_graph_for_depth(
+                self._latest_cache_graph, self.instance_iri, 0
             )
+            now_level = self._materialize_graph(0)
 
-            p_cache = self._latest_cache.get(f, set())
-            p_cache = _to_set(p_cache)
-            p_now = getattr(self, f)
-            p_now = _to_set(p_now)
+            _both, only_in_cache, only_in_now = graph_diff(cache_level, now_level)
+        except Exception:
+            # Fallback: simple set subtraction
+            cache_set = set(
+                self._scope_graph_for_depth(
+                    self._latest_cache_graph, self.instance_iri, 0
+                )
+            )
+            now_set = set(self._materialize_graph(0))
+            only_in_cache = Graph()
+            only_in_now = Graph()
+            for t in cache_set - now_set:
+                only_in_cache.add(t)
+            for t in now_set - cache_set:
+                only_in_now.add(t)
 
-            # compare the range and its cache to find out what to remove and what to add
-            # remove the objects that are in cache but not in local values
-            diff_to_remove = p_cache - p_now
-            for d in diff_to_remove:
-                g_to_remove = prop._add_to_graph(g_to_remove, self.instance_iri, d)
+        for t in only_in_cache:
+            g_to_remove.add(t)
+        for t in only_in_now:
+            g_to_add.add(t)
 
-            # add the objects that are in local values but not in cache
-            diff_to_add = p_now - p_cache
-            for d in diff_to_add:
-                g_to_add = prop._add_to_graph(g_to_add, self.instance_iri, d)
-
-            # besides the differences between the local values and cache
-            # also need to consider the intersection of the local values and cache when recursive for object property
-            # so here we just take the union and recursively collect the diff
-            _all = set.union(p_now, p_cache)
-            if flag_collect and issubclass(prop, ObjectProperty):
-                for d in _all:
-                    # only collect the diff if the object exists in the memory, otherwise it's not necessary
-                    if isinstance(d, str):
-                        d_py = KnowledgeGraph.get_object_from_lookup(d)
-                    else:
-                        d_py = d
-                    if d_py is not None and not d_py.is_shallow():
-                        g_to_remove, g_to_add = d_py._collect_diff_to_graph(
-                            g_to_remove,
-                            g_to_add,
-                            recursive_depth,
-                            traversed_iris,
+        # 2) Recurse into connected objects if requested
+        if recursive_depth != 0:
+            next_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else -1
+            for f, prop_iri in self.__irirefs__.items():
+                prop = KnowledgeGraph.property_lookup.get(prop_iri)
+                if not prop or not issubclass(prop, ObjectProperty):
+                    continue
+                # union of current and cached child IRIs
+                current_vals = (
+                    _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
+                )
+                current_iris: Set[str] = set()
+                for v in current_vals:
+                    if isinstance(v, GraphBaseModel):
+                        current_iris.add(v.instance_iri)
+                    elif isinstance(v, str):
+                        current_iris.add(_trim_iri(v))
+                # cached edges from subject graph
+                cached_iris: Set[str] = set()
+                try:
+                    subj = URIRef(self.instance_iri)
+                    pred = URIRef(prop_iri)
+                    for _, _, o in self._latest_cache_graph.triples((subj, pred, None)):
+                        if isinstance(o, URIRef):
+                            cached_iris.add(str(o))
+                except Exception:
+                    pass
+                all_iris = current_iris | cached_iris
+                # get declared target class for this field
+                try:
+                    target_cls, _, _, _ = self.__class__.get_field_info_for_ogm(f)
+                except Exception:
+                    target_cls = None
+                for iri in all_iris:
+                    child = KnowledgeGraph.get_object_from_lookup(iri)
+                    if (
+                        child is None
+                        and isinstance(target_cls, type)
+                        and issubclass(target_cls, GraphBaseModel)
+                    ):
+                        child = target_cls.shallow_construct(iri)
+                    if isinstance(child, GraphBaseModel):
+                        g_to_remove, g_to_add = child._collect_diff_to_graph(
+                            g_to_remove, g_to_add, next_depth, traversed_iris
                         )
 
-        # handle rdfs:comment and rdfs:label
-        rdfs_comment_cache = self._latest_cache.get("rdfs_comment", set())
-        rdfs_comment_now = self.rdfs_comment if self.rdfs_comment is not None else set()
-        for comment in rdfs_comment_cache - rdfs_comment_now:
-            g_to_remove.add((URIRef(self.instance_iri), RDFS.comment, Literal(comment)))
-        for comment in rdfs_comment_now - rdfs_comment_cache:
-            g_to_add.add((URIRef(self.instance_iri), RDFS.comment, Literal(comment)))
-
-        rdfs_label_cache = self._latest_cache.get("rdfs_label", set())
-        rdfs_label_now = self.rdfs_label if self.rdfs_label is not None else set()
-        for label in rdfs_label_cache - rdfs_label_now:
-            g_to_remove.add((URIRef(self.instance_iri), RDFS.label, Literal(label)))
-        for label in rdfs_label_now - rdfs_label_cache:
-            g_to_add.add((URIRef(self.instance_iri), RDFS.label, Literal(label)))
-
-        # if not self._exist_in_kg:
-        g_to_add.add((URIRef(self.instance_iri), RDF.type, URIRef(self.rdf_type)))
-        # assume that the instance is in KG once the triples are added
-        # TODO [future] or need to a better way to represent this?
-        # self._exist_in_kg = True
-
-        # After base diff, if a data property is tuple-annotated, emit as rdf:List and suppress scalar literals
-        subj = URIRef(self.instance_iri)
-        dprops = self.__class__.get_data_properties()
-        for dp_iri, dp_dct in dprops.items():
-            field = dp_dct["field"]
-            ann = self.__class__.model_fields[field].annotation
-            is_tuple_ann, tuple_args = _is_tuple_annotation(ann)
-            if is_tuple_ann:
-                pred = URIRef(dp_iri)
-                # remove any literal additions for this predicate in g_to_add
-                for t in list(g_to_add.triples((subj, pred, None))):
-                    # if object is a Literal, remove; if it's an existing list head we keep and will overwrite
-                    try:
-                        if isinstance(t[2], Literal):
-                            g_to_add.remove(t)
-                    except Exception:
-                        pass
-                val = getattr(self, field)
-                if isinstance(val, (list, tuple)) and len(val) > 0:
-                    head = BNode()
-                    g_to_add.add((subj, pred, head))
-                    # determine element datatype if possible
-                    elem_type = _tuple_element_type_from_args(tuple_args or ())
-                    nodes = []
-                    # build nodes list (chain length == len(val))
-                    for _ in range(len(val) - 1):
-                        nodes.append(BNode())
-                    nodes.append(RDF.nil)
-                    cur = head
-                    for i, item in enumerate(val):
-                        if isinstance(elem_type, type):
-                            try:
-                                item = elem_type(item)
-                            except Exception:
-                                pass
-                        dtype = _castPythonToXSD(type(item))
-                        lit = Literal(item, datatype=dtype) if dtype else Literal(item)
-                        g_to_add.add((cur, RDF.first, lit))
-                        nxt = nodes[i]
-                        g_to_add.add((cur, RDF.rest, nxt))
-                        cur = nxt
         return g_to_remove, g_to_add
+
+    def _materialize_graph(
+        self, recursive_depth: int = 0, traversed_iris: Optional[Set[str]] = None
+    ) -> Graph:
+        """
+        Build an RDF graph of this instance and, optionally, its reachable objects
+        according to the given recursive_depth.
+
+        Depth semantics:
+        - 0: only include triples where subject is this instance (plus BNode closures)
+        - n>0: include subjects up to n hops away (only for loaded child objects)
+        - -1: unlimited depth (but only traverses loaded objects)
+        """
+        g = Graph()
+        if traversed_iris is None:
+            traversed_iris = set()
+
+        # prevent cycles
+        if self.instance_iri in traversed_iris:
+            return g
+        traversed_iris.add(self.instance_iri)
+
+        # always add this subject's triples
+        self.graph(g)
+
+        # manage depth for recursion
+        if recursive_depth == 0:
+            return g
+        next_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else -1
+
+        # recurse into object properties when allowed and available in memory
+        for f, prop_iri in self.__irirefs__.items():
+            prop = KnowledgeGraph.property_lookup.get(prop_iri)
+            if not prop or not issubclass(prop, ObjectProperty):
+                continue
+            objs = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
+            for o in objs:
+                if isinstance(o, GraphBaseModel):
+                    # only traverse into non-shallow children
+                    if recursive_depth == -1 or (
+                        recursive_depth > 0 and not o.is_shallow()
+                    ):
+                        child_g = o._materialize_graph(next_depth, traversed_iris)
+                        for t in child_g:
+                            g.add(t)
+                # if it's a string IRI or shallow object, the edge from parent was already added by self.graph()
+
+        return g
+
+    def _scope_graph_for_depth(
+        self, g: Graph, root_iri: str, recursive_depth: int
+    ) -> Graph:
+        """
+        Return a subgraph scoped to the root_iri up to the given depth, including
+        closures of any blank nodes (e.g., rdf:List) reachable from included triples.
+
+        - Depth 0: only triples with subject=root_iri (plus blank node closures)
+        - Depth n>0: include subjects up to n hops away
+        - Depth -1: unlimited hops
+        """
+        scoped = Graph()
+
+        # helper to include full closure for a bnode
+        visited_bnodes: Set[BNode] = set()
+
+        def include_bnode_closure(node: Any):
+            stack = [node]
+            while stack:
+                bn = stack.pop()
+                if not isinstance(bn, BNode) or bn in visited_bnodes:
+                    continue
+                visited_bnodes.add(bn)
+                for s, p, o in g.triples((bn, None, None)):
+                    scoped.add((s, p, o))
+                    if isinstance(o, BNode):
+                        stack.append(o)
+
+        # BFS over URI subjects with depth control
+        current_level: Set[URIRef] = {URIRef(root_iri)}
+        visited_uris: Set[URIRef] = set(current_level)
+        depth = recursive_depth
+
+        while current_level:
+            next_level: Set[URIRef] = set()
+            for s in current_level:
+                for _s, p, o in g.triples((s, None, None)):
+                    scoped.add((_s, p, o))
+                    if isinstance(o, BNode):
+                        include_bnode_closure(o)
+                    elif isinstance(o, URIRef):
+                        # follow to next level if permitted
+                        if depth != 0 and o not in visited_uris:
+                            next_level.add(o)
+                            visited_uris.add(o)
+
+            if depth == 0:
+                break
+            if depth > 0:
+                depth -= 1
+            # depth == -1: do not decrement; traverse entire reachable component
+            current_level = next_level
+
+        return scoped
+
+    # --- Helpers for graph-only cache reconciliation ---
+    def _is_tuple_field(self, field_name: str) -> bool:
+        """Check if a data property field is annotated as a tuple (possibly Optional/Union/Annotated).
+
+        Returns True if the original field annotation denotes a tuple container.
+        """
+        try:
+            field_info = self.__class__.model_fields.get(field_name)
+            if field_info is None:
+                return False
+            ann = field_info.annotation
+            origin = get_origin(ann)
+            if origin is Annotated:
+                args = get_args(ann)
+                if args:
+                    ann = args[0]
+            is_tuple, _ = _is_tuple_annotation(ann)
+            return is_tuple
+        except Exception:
+            return False
+
+    def _parse_rdf_list_to_tuple(self, g: Graph, head: Any) -> Tuple[Any, ...]:
+        """Parse an rdf:List starting at head node into a Python tuple of values.
+
+        Attempts to preserve order by following RDF.first/rest until RDF.nil.
+        """
+        values: List[Any] = []
+        node = head
+        seen: Set[Any] = set()
+        while node and node != RDF.nil and node not in seen:
+            seen.add(node)
+            first = g.value(node, RDF.first)
+            if first is not None:
+                try:
+                    values.append(first.toPython())
+                except Exception:
+                    values.append(first)
+            node = g.value(node, RDF.rest)
+            if node is None:
+                break
+        return tuple(values)
+
+    def _extract_field_values_from_subject_graph(self, g: Graph) -> Dict[str, Any]:
+        """Extract per-field Python values from a subject-scoped graph.
+
+        For object properties: returns set of object IRIs (strings).
+        For data properties: returns set of literal values; for tuple-annotated fields, returns a tuple.
+        Also extracts rdfs_label and rdfs_comment as sets of strings.
+        """
+        result: Dict[str, Any] = {}
+        s = URIRef(self.instance_iri)
+        # object and data properties
+        for f, prop_iri in (self.__irirefs__ or {}).items():
+            pred = URIRef(prop_iri)
+            # object or data is determined by the registered property class
+            prop = KnowledgeGraph.property_lookup.get(prop_iri)
+            if prop is None:
+                continue
+            if issubclass(prop, ObjectProperty):
+                iris: Set[str] = set()
+                for _, _, o in g.triples((s, pred, None)):
+                    if isinstance(o, URIRef):
+                        iris.add(str(o))
+                result[f] = iris
+            else:
+                # data property
+                if self._is_tuple_field(f):
+                    # expect a single head node for the list
+                    heads = [o for _, _, o in g.triples((s, pred, None))]
+                    if heads:
+                        head = heads[0]
+                        if isinstance(head, BNode) or head == RDF.nil:
+                            result[f] = self._parse_rdf_list_to_tuple(g, head)
+                        else:
+                            # Unexpected literal/object, fallback to single-element tuple
+                            try:
+                                result[f] = (head.toPython(),)
+                            except Exception:
+                                result[f] = (head,)
+                else:
+                    vals: Set[Any] = set()
+                    for _, _, o in g.triples((s, pred, None)):
+                        try:
+                            vals.add(o.toPython())
+                        except Exception:
+                            vals.add(o)
+                    result[f] = vals
+
+        # rdfs:label and rdfs:comment
+        labels: Set[str] = set()
+        for _, _, o in g.triples((s, RDFS.label, None)):
+            try:
+                labels.add(o.toPython())
+            except Exception:
+                labels.add(str(o))
+        if labels:
+            result["rdfs_label"] = labels
+
+        comments: Set[str] = set()
+        for _, _, o in g.triples((s, RDFS.comment, None)):
+            try:
+                comments.add(o.toPython())
+            except Exception:
+                comments.add(str(o))
+        if comments:
+            result["rdfs_comment"] = comments
+
+        return result
+
+    def _build_subject_graph_from_fetched(self, fetched: Dict[str, Any]) -> Graph:
+        """Construct a subject-only graph from a fetched-per-field mapping.
+
+        Handles object properties, normal literals, and tuple-annotated fields (rdf:List).
+        """
+        g = Graph()
+        s = URIRef(self.instance_iri)
+        # always type triple
+        g.add((s, RDF.type, URIRef(self.rdf_type)))
+
+        # object/data properties
+        for f, prop_iri in (self.__irirefs__ or {}).items():
+            if f not in fetched:
+                continue
+            pred = URIRef(prop_iri)
+            prop = KnowledgeGraph.property_lookup.get(prop_iri)
+            val = fetched.get(f)
+            # normalise to a set for iteration (except tuple-annotated fields)
+            if prop and issubclass(prop, ObjectProperty):
+                objs = _to_set(val)
+                for o in objs:
+                    iri = o.instance_iri if isinstance(o, GraphBaseModel) else str(o)
+                    g.add((s, pred, URIRef(_trim_iri(iri))))
+            elif prop and issubclass(prop, DatatypeProperty):
+                if self._is_tuple_field(f):
+                    # Build rdf:List from tuple/list; if a set was passed, order is arbitrary
+                    seq = None
+                    if isinstance(val, tuple):
+                        seq = list(val)
+                    elif isinstance(val, list):
+                        seq = val
+                    elif isinstance(val, set):
+                        seq = list(val)
+                    else:
+                        # scalar -> single-element tuple
+                        seq = [val]
+                    if seq is None:
+                        continue
+                    head = BNode()
+                    g.add((s, pred, head))
+                    current = head
+                    for i, item in enumerate(seq):
+                        lit = self._make_literal(item)
+                        g.add((current, RDF.first, lit))
+                        if i < len(seq) - 1:
+                            nxt = BNode()
+                            g.add((current, RDF.rest, nxt))
+                            current = nxt
+                        else:
+                            g.add((current, RDF.rest, RDF.nil))
+                else:
+                    for item in _to_set(val):
+                        lit = self._make_literal(item)
+                        g.add((s, pred, lit))
+
+        # rdfs fields
+        labels = fetched.get("rdfs_label")
+        if labels is not None:
+            for lab in _to_set(labels):
+                g.add((s, RDFS.label, Literal(lab)))
+        comments = fetched.get("rdfs_comment")
+        if comments is not None:
+            for com in _to_set(comments):
+                g.add((s, RDFS.comment, Literal(com)))
+
+        return g
+
+    def _apply_subject_graph_to_local(self, g: Graph, flag_connect_object: bool):
+        """Apply subject-scoped graph values back to local fields.
+
+        Respects container vs scalar annotations and tuple-annotated data properties.
+        """
+        s = URIRef(self.instance_iri)
+
+        # object and data properties
+        for f, prop_iri in (self.__irirefs__ or {}).items():
+            pred = URIRef(prop_iri)
+            prop = KnowledgeGraph.property_lookup.get(prop_iri)
+            if prop is None:
+                continue
+
+            if issubclass(prop, ObjectProperty):
+                iris = [
+                    str(o)
+                    for _, _, o in g.triples((s, pred, None))
+                    if isinstance(o, URIRef)
+                ]
+                # determine target container/scalar shape from annotation
+                ann = self.__class__.model_fields[f].annotation
+                origin = get_origin(ann)
+                # resolve the target class type for this field
+                try:
+                    target_cls, _, _, _ = self.__class__.get_field_info_for_ogm(f)
+                except Exception:
+                    target_cls = GraphBaseModel  # fallback
+                objs: List[Any] = []
+                for iri in iris:
+                    obj = KnowledgeGraph.get_object_from_lookup(iri)
+                    if (
+                        obj is None
+                        and isinstance(target_cls, type)
+                        and issubclass(target_cls, GraphBaseModel)
+                    ):
+                        obj = target_cls.shallow_construct(iri)
+                    if obj is None:
+                        # last resort: keep IRI string (should not happen for validated fields)
+                        obj = iri
+                    objs.append(obj)
+                # cast to appropriate container/scalar
+                value = self._shape_from_annotation(objs, ann)
+                setattr(self, f, value)
+            else:
+                # DatatypeProperty
+                if self._is_tuple_field(f):
+                    heads = [o for _, _, o in g.triples((s, pred, None))]
+                    if not heads:
+                        setattr(self, f, None)
+                    else:
+                        tup = self._parse_rdf_list_to_tuple(g, heads[0])
+                        # cast elements to base type if known
+                        try:
+                            tuple_ann = self.__class__.model_fields[f].annotation
+                            is_tuple, args = _is_tuple_annotation(tuple_ann)
+                            elem_type = (
+                                _tuple_element_type_from_args(args or ())
+                                if is_tuple
+                                else None
+                            )
+                        except Exception:
+                            elem_type = None
+                        if elem_type is not None and isinstance(elem_type, type):
+                            coerced = [self._coerce_scalar(v, elem_type) for v in tup]
+                            tup = tuple(coerced)
+                        setattr(self, f, tup)
+                else:
+                    vals: List[Any] = []
+                    for _, _, o in g.triples((s, pred, None)):
+                        try:
+                            vals.append(o.toPython())
+                        except Exception:
+                            vals.append(o)
+                    # cast to base type
+                    try:
+                        base_tp = self.__class__.get_field_info_for_ogm(f)[0]
+                    except Exception:
+                        base_tp = str
+                    casted = [self._coerce_scalar(v, base_tp) for v in vals]
+                    # shape according to annotation
+                    ann = self.__class__.model_fields[f].annotation
+                    value = self._shape_from_annotation(casted, ann)
+                    setattr(self, f, value)
+
+        # rdfs fields
+        labels = set()
+        for _, _, o in g.triples((s, RDFS.label, None)):
+            try:
+                labels.add(o.toPython())
+            except Exception:
+                labels.add(str(o))
+        if labels:
+            self.rdfs_label = labels
+        else:
+            self.rdfs_label = set()
+
+        comments = set()
+        for _, _, o in g.triples((s, RDFS.comment, None)):
+            try:
+                comments.add(o.toPython())
+            except Exception:
+                comments.add(str(o))
+        if comments:
+            self.rdfs_comment = comments
+        else:
+            self.rdfs_comment = set()
+
+    # --- small reusable helpers to reduce duplication ---
+    def _make_literal(self, item: Any) -> Literal:
+        """Create an rdflib Literal with an appropriate datatype when possible.
+
+        Strings are emitted without explicit xsd datatype; non-strings try to map to XSD via
+        _castPythonToXSD; fallback to string representation on failure.
+        """
+        try:
+            if isinstance(item, str):
+                return Literal(item)
+            dt = _castPythonToXSD(type(item))
+            return Literal(item, datatype=dt) if dt else Literal(item)
+        except Exception:
+            return Literal(str(item))
+
+    def _coerce_scalar(self, v: Any, tp: Any) -> Any:
+        """Coerce a single scalar value v to type tp, with boolean-friendly handling.
+
+        If tp is not a type, returns v or str(v) as best effort.
+        """
+        try:
+            if tp is bool:
+                if isinstance(v, bool):
+                    return v
+                return str(v).strip().lower() in ("true", "1")
+            if isinstance(tp, type):
+                return tp(v)
+            # unknown target type shape
+            return str(v)
+        except Exception:
+            return v
+
+    def _shape_from_annotation(self, values: List[Any], ann: Any) -> Any:
+        """Shape a list of values into the correct container/scalar according to the annotation.
+
+        - If annotation is List/Set/etc., construct that container from values.
+        - If Union[T, ...], shape using the first alternative's container when it has one.
+        - Otherwise, reduce to single value or keep list when multiple.
+        """
+        origin = get_origin(ann)
+        if origin is not None and origin is not Union:
+            try:
+                return origin(values)
+            except Exception:
+                # best effort when origin is not directly callable
+                return values
+        if origin is Union:
+            args = get_args(ann)
+            inner = args[0] if args else Any
+            inner_origin = get_origin(inner)
+            if inner_origin is not None:
+                try:
+                    return inner_origin(values)
+                except Exception:
+                    return values
+            return values[0] if len(values) == 1 else None
+        # no container hint
+        return values[0] if len(values) == 1 else (None if not values else values)
 
     def graph(self, g: Graph = None) -> Graph:
         """
@@ -3906,6 +4293,7 @@ Inherits from: GraphBaseModel
         if g is None:
             g = Graph()
         g.add((URIRef(self.instance_iri), RDF.type, URIRef(self.rdf_type)))
+        computed_map = self._computed_data_property_values() or {}
         for f, prop_iri in self.__class__.__irirefs__.items():
             prop = KnowledgeGraph.property_lookup.get(prop_iri)
             if issubclass(prop, ObjectProperty):
@@ -3921,23 +4309,84 @@ Inherits from: GraphBaseModel
                         )
                     )
             elif issubclass(prop, DatatypeProperty):
-                prop_field = (
-                    _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
+                # Determine if this data property is annotated as a tuple (rdf:List)
+                # Inspect original annotation (unwrap Annotated) to detect tuple containers
+                ann_to_check = None
+                try:
+                    field_info = self.__class__.model_fields.get(f)
+                    if field_info is not None:
+                        ann = field_info.annotation
+                        origin = get_origin(ann)
+                        if origin is Annotated:
+                            args = get_args(ann)
+                            if args:
+                                ann_to_check = args[0]
+                        else:
+                            ann_to_check = ann
+                except Exception:
+                    ann_to_check = None
+
+                is_tuple, _tuple_args = (
+                    _is_tuple_annotation(ann_to_check)
+                    if ann_to_check is not None
+                    else (False, None)
                 )
-                for o in prop_field:
-                    # emit explicit XSD datatypes for non-strings (e.g., numbers, booleans)
-                    if isinstance(o, str):
-                        lit = Literal(o)
-                    else:
-                        dtype = _castPythonToXSD(type(o))
-                        lit = Literal(o, datatype=dtype) if dtype else Literal(o)
-                    g.add(
-                        (
-                            URIRef(self.instance_iri),
-                            URIRef(prop.predicate_iri),
-                            lit,
+
+                if is_tuple:
+                    # Emit a single rdf:List node connected via the predicate
+                    val = getattr(self, f)
+                    if val is not None:
+                        items = list(val) if isinstance(val, (tuple, list)) else [val]
+                        head = BNode()
+                        g.add(
+                            (
+                                URIRef(self.instance_iri),
+                                URIRef(prop.predicate_iri),
+                                head,
+                            )
                         )
+                        current = head
+                        for i, item in enumerate(items):
+                            if isinstance(item, str):
+                                lit = Literal(item)
+                            else:
+                                dtype = _castPythonToXSD(type(item))
+                                lit = (
+                                    Literal(item, datatype=dtype)
+                                    if dtype
+                                    else Literal(item)
+                                )
+                            g.add((current, RDF.first, lit))
+                            if i < len(items) - 1:
+                                nxt = BNode()
+                                g.add((current, RDF.rest, nxt))
+                                current = nxt
+                            else:
+                                g.add((current, RDF.rest, RDF.nil))
+                    # no computed values for tuple-annotated fields
+                else:
+                    # Merge explicit values (if any) with computed ones for this field
+                    prop_field = (
+                        _to_set(getattr(self, f))
+                        if getattr(self, f) is not None
+                        else set()
                     )
+                    if f in computed_map:
+                        prop_field = prop_field.union(_to_set(computed_map.get(f)))
+                    for o in prop_field:
+                        # emit explicit XSD datatypes for non-strings (e.g., numbers, booleans)
+                        if isinstance(o, str):
+                            lit = Literal(o)
+                        else:
+                            dtype = _castPythonToXSD(type(o))
+                            lit = Literal(o, datatype=dtype) if dtype else Literal(o)
+                        g.add(
+                            (
+                                URIRef(self.instance_iri),
+                                URIRef(prop.predicate_iri),
+                                lit,
+                            )
+                        )
         if bool(self.rdfs_comment):
             for comment in self.rdfs_comment:
                 g.add((URIRef(self.instance_iri), RDFS.comment, Literal(comment)))
