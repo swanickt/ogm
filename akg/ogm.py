@@ -2807,7 +2807,11 @@ Inherits from: GraphBaseModel
                                     values_local: List[Any] = []
                                     node = head
                                     seen_nodes = set()
-                                    while node and node != RDF.nil and node not in seen_nodes:
+                                    while (
+                                        node
+                                        and node != RDF.nil
+                                        and node not in seen_nodes
+                                    ):
                                         seen_nodes.add(node)
                                         first = g.value(node, RDF.first)
                                         if first is not None:
@@ -2816,7 +2820,14 @@ Inherits from: GraphBaseModel
                                             if isinstance(elem_type, type):
                                                 try:
                                                     if elem_type is bool:
-                                                        v = v if isinstance(v, bool) else (str(v).strip().lower() in ("true", "1"))
+                                                        v = (
+                                                            v
+                                                            if isinstance(v, bool)
+                                                            else (
+                                                                str(v).strip().lower()
+                                                                in ("true", "1")
+                                                            )
+                                                        )
                                                     else:
                                                         v = elem_type(v)
                                                 except Exception:
@@ -2825,7 +2836,9 @@ Inherits from: GraphBaseModel
                                         node = g.value(node, RDF.rest)
                                         if node is None:
                                             break
-                                    data_properties_dict[dp_dct["field"]] = tuple(values_local)
+                                    data_properties_dict[dp_dct["field"]] = tuple(
+                                        values_local
+                                    )
                                     continue
 
                             # Prepare a placeholder to satisfy validation (especially for fixed-length tuples)
@@ -2842,10 +2855,16 @@ Inherits from: GraphBaseModel
                                 except Exception:
                                     pass
                                 return None
-                            if len(tuple_args or ()) == 2 and (tuple_args or ())[1] is Ellipsis:
+
+                            if (
+                                len(tuple_args or ()) == 2
+                                and (tuple_args or ())[1] is Ellipsis
+                            ):
                                 placeholder: Tuple[Any, ...] = tuple()
                             elif tuple_args:
-                                base_t = elem_type if isinstance(elem_type, type) else Any
+                                base_t = (
+                                    elem_type if isinstance(elem_type, type) else Any
+                                )
                                 dv = _default_for(base_t)
                                 if dv is None:
                                     dv = False
@@ -2899,7 +2918,9 @@ Inherits from: GraphBaseModel
                                 if g is not None:
                                     subj = URIRef(_trim_iri(s_iri))
                                     pred = URIRef(_trim_iri(p_iri))
-                                    heads = [o for _, _, o in g.triples((subj, pred, None))]
+                                    heads = [
+                                        o for _, _, o in g.triples((subj, pred, None))
+                                    ]
                                     if not heads:
                                         continue
                                     head = heads[0]
@@ -2910,15 +2931,23 @@ Inherits from: GraphBaseModel
                                     values_fallback: List[Any] = []
                                     node = head
                                     seen_nodes = set()
-                                    while node and node != RDF.nil and node not in seen_nodes:
+                                    while (
+                                        node
+                                        and node != RDF.nil
+                                        and node not in seen_nodes
+                                    ):
                                         seen_nodes.add(node)
                                         first = g.value(node, RDF.first)
                                         if first is not None:
-                                            values_fallback.append(_coerce_elem(first.toPython()))
+                                            values_fallback.append(
+                                                _coerce_elem(first.toPython())
+                                            )
                                         node = g.value(node, RDF.rest)
                                         if node is None:
                                             break
-                                    data_properties_dict[dp_dct["field"]] = tuple(values_fallback)
+                                    data_properties_dict[dp_dct["field"]] = tuple(
+                                        values_fallback
+                                    )
                                 # Otherwise, leave placeholder as-is (empty or fixed-length defaults)
                                 continue
                             cell_first: Dict[Any, Any] = {}
@@ -2957,7 +2986,9 @@ Inherits from: GraphBaseModel
                                 current = nxt
                             # Fallback: if we couldn't reconstruct via property-path rows, iteratively follow rest
                             expected_len = None
-                            if tuple_args and not (len(tuple_args) == 2 and tuple_args[1] is Ellipsis):
+                            if tuple_args and not (
+                                len(tuple_args) == 2 and tuple_args[1] is Ellipsis
+                            ):
                                 expected_len = len(tuple_args)
                             if (expected_len is None and len(items) == 0) or (
                                 expected_len is not None and len(items) < expected_len

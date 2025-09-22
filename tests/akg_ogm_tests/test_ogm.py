@@ -3237,7 +3237,9 @@ def test_tuple_fields_push_pull(initialise_sparql_client):
     pred_fixed = URIRef(TupleFixedBoolProp.predicate_iri)
 
     heads_var = [o for _, _, o in sparql_client.store.triples((subj, pred_var, None))]
-    heads_fixed = [o for _, _, o in sparql_client.store.triples((subj, pred_fixed, None))]
+    heads_fixed = [
+        o for _, _, o in sparql_client.store.triples((subj, pred_fixed, None))
+    ]
     assert len(heads_var) == 1
     assert len(heads_fixed) == 1
 
@@ -3347,6 +3349,7 @@ def test_generic_tuple_non_boolean_push_and_pull():
     Validate that tuple[int, int] and tuple[float, float, float] data properties are encoded as rdf:List on push
     and correctly parsed back into Python tuples on pull.
     """
+
     class TupleTestOntology(BaseOntology):
         base_url = "https://example.org/"
         namespace = "tupletest"
