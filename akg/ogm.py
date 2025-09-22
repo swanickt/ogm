@@ -187,6 +187,39 @@ def _castPythonToXSD(python_clz):
             return dType
 
 
+def _is_tuple_annotation(ann: Any) -> Tuple[bool, Optional[Tuple[Any, ...]]]:
+    """Detect whether a type annotation denotes a tuple (possibly wrapped in Optional/Union).
+
+    Returns (True, tuple_args) where tuple_args are the args of the tuple annotation when detected,
+    otherwise (False, None).
+    """
+    try:
+        origin = get_origin(ann)
+        if origin is tuple:
+            return True, get_args(ann)
+        if introspection.is_union_origin(origin):
+            for arg in get_args(ann):
+                if get_origin(arg) is tuple:
+                    return True, get_args(arg)
+        return False, None
+    except Exception:
+        return False, None
+
+
+def _tuple_element_type_from_args(tuple_args: Tuple[Any, ...]) -> Optional[Any]:
+    """Given typing.get_args() of a tuple annotation, infer a single element type for coercion.
+
+    For Tuple[T, ...] or Tuple[T, T, ...] we return the first element type; for empty, None.
+    """
+    if not tuple_args:
+        return None
+    # Variable-length tuple like Tuple[T, ...]
+    if len(tuple_args) == 2 and tuple_args[1] is Ellipsis:
+        return tuple_args[0]
+    # Fixed-length: assume homogeneous and use first
+    return tuple_args[0]
+
+
 def create_owl_datatype_restriction(
     g: Graph, base_datatype: URIRef, constraints: List[Any]
 ) -> URIRef:
@@ -2696,18 +2729,21 @@ Inherits from: GraphBaseModel
             object_properties_dict = {}
             for op_iri, op_dct in ops.items():
                 # TODO NOTE optimise below, it's very ugly now...
+                # fetch object property values from props if present
                 if op_iri in props:
                     c_tp: GraphBaseModel = target_clz.get_field_info_for_ogm(
                         op_dct["field"]
                     )[0]
                     if flag_pull:
+                        # recursively pull connected objects
                         _op_field = c_tp.pull_from_kg(
                             props[op_iri],
                             query_client,
                             recursive_depth,
                             force_overwrite_local,
-                        )  # list of objects
+                        )
                     else:
+                        # create shallow objects or use cached ones
                         _op_field = [
                             (
                                 KnowledgeGraph.get_object_from_lookup(_o_i)
@@ -2715,29 +2751,21 @@ Inherits from: GraphBaseModel
                                 else c_tp.shallow_construct(instance_iri=_o_i)
                             )
                             for _o_i in props[op_iri]
-                        ]  # list of IRIs of objects
-                    if bool(
-                        get_origin(target_clz.model_fields[op_dct["field"]].annotation)
-                    ):
-                        if (
-                            get_origin(
-                                target_clz.model_fields[op_dct["field"]].annotation
-                            )
-                            is not Union
-                        ):
-                            # meaning that the field is a complex type, e.g. list[MyClass], set[MyClass]
-                            # so we need to cast the list to the correct type
-                            _op_field = get_origin(
-                                target_clz.model_fields[op_dct["field"]].annotation
-                            )(_op_field)
+                        ]
+
+                    # cast to appropriate container or scalar based on annotation
+                    annotation = target_clz.model_fields[op_dct["field"]].annotation
+                    if bool(get_origin(annotation)):
+                        if get_origin(annotation) is not Union:
+                            # container type, e.g. list[MyClass], set[MyClass]
+                            _op_field = get_origin(annotation)(_op_field)
                         else:
-                            _inner_type = get_args(
-                                target_clz.model_fields[op_dct["field"]].annotation
-                            )[0]
+                            _inner_type = get_args(annotation)[0]
                             if bool(get_origin(_inner_type)):
-                                # the inner type is a complex type, e.g. list[str], set[str]
+                                # inner container type, e.g. list[MyClass]
                                 _op_field = get_origin(_inner_type)(_op_field)
                             else:
+                                # inner scalar, expect single value
                                 if len(_op_field) == 1:
                                     _op_field = _op_field[0]
                                 else:
@@ -2756,9 +2784,215 @@ Inherits from: GraphBaseModel
                             )
                     object_properties_dict[op_dct["field"]] = _op_field
             # here we handle data properties (data_properties_dict is a fetch of the remote KG)
+            # TODO NOTE optimise below, it's very ugly now...
             data_properties_dict = {}
             for dp_iri, dp_dct in dps.items():
                 if dp_iri in props:
+                    # If this field is a tuple-annotated data property, directly query rdf:List via a single
+                    # property-path SPARQL to retrieve ordered elements (works for local and remote clients).
+                    try:
+                        _ann_check = target_clz.model_fields[dp_dct["field"]].annotation
+                        is_tuple_ann, tuple_args = _is_tuple_annotation(_ann_check)
+                        if is_tuple_ann:
+                            elem_type = _tuple_element_type_from_args(tuple_args or ())
+
+                            # If a local rdflib Graph store is available, traverse directly (fast path)
+                            g = getattr(query_client, "store", None)
+                            if g is not None:
+                                subj = URIRef(_trim_iri(iri))
+                                pred = URIRef(_trim_iri(dp_iri))
+                                heads = [o for _, _, o in g.triples((subj, pred, None))]
+                                if heads:
+                                    head = heads[0]
+                                    values_local: List[Any] = []
+                                    node = head
+                                    seen_nodes = set()
+                                    while node and node != RDF.nil and node not in seen_nodes:
+                                        seen_nodes.add(node)
+                                        first = g.value(node, RDF.first)
+                                        if first is not None:
+                                            v = first.toPython()
+                                            # coerce
+                                            if isinstance(elem_type, type):
+                                                try:
+                                                    if elem_type is bool:
+                                                        v = v if isinstance(v, bool) else (str(v).strip().lower() in ("true", "1"))
+                                                    else:
+                                                        v = elem_type(v)
+                                                except Exception:
+                                                    pass
+                                            values_local.append(v)
+                                        node = g.value(node, RDF.rest)
+                                        if node is None:
+                                            break
+                                    data_properties_dict[dp_dct["field"]] = tuple(values_local)
+                                    continue
+
+                            # Prepare a placeholder to satisfy validation (especially for fixed-length tuples)
+                            def _default_for(t):
+                                try:
+                                    if t is bool:
+                                        return False
+                                    if t is int:
+                                        return 0
+                                    if t is float:
+                                        return 0.0
+                                    if t is str:
+                                        return ""
+                                except Exception:
+                                    pass
+                                return None
+                            if len(tuple_args or ()) == 2 and (tuple_args or ())[1] is Ellipsis:
+                                placeholder: Tuple[Any, ...] = tuple()
+                            elif tuple_args:
+                                base_t = elem_type if isinstance(elem_type, type) else Any
+                                dv = _default_for(base_t)
+                                if dv is None:
+                                    dv = False
+                                placeholder = tuple(dv for _ in range(len(tuple_args)))
+                            else:
+                                placeholder = tuple()
+                            data_properties_dict[dp_dct["field"]] = placeholder
+
+                            def _coerce_elem(v: Any):
+                                try:
+                                    if elem_type is bool:
+                                        if isinstance(v, bool):
+                                            return v
+                                        if v is None:
+                                            return False
+                                        s = str(v).strip().lower()
+                                        if s in ("true", "1", "yes", "y", "t"):
+                                            return True
+                                        if s in ("false", "0", "no", "n", "f"):
+                                            return False
+                                        return bool(v)
+                                    if elem_type is int:
+                                        return int(v)
+                                    if elem_type is float:
+                                        return float(v)
+                                    if elem_type is str or elem_type is None:
+                                        return str(v)
+                                except Exception:
+                                    return v
+                                return v
+
+                            s_iri = iri
+                            p_iri = dp_iri
+                            rdf_first = RDF.first.toPython()
+                            rdf_rest = RDF.rest.toPython()
+                            rdf_nil = RDF.nil.toPython()
+                            # Single property-path query anchored at subject/predicate to reach all list cells
+                            q_list = (
+                                "SELECT ?cell ?first ?rest WHERE { "
+                                f"VALUES (?s ?p) {{ (<{_trim_iri(s_iri)}> <{_trim_iri(p_iri)}>) }} "
+                                f"?s ?p ?x . FILTER(?x != <{rdf_nil}>) "
+                                f"?x (<{rdf_rest}>)* ?cell . "
+                                f"OPTIONAL {{ ?cell <{rdf_first}> ?first }} "
+                                f"OPTIONAL {{ ?cell <{rdf_rest}> ?rest }} "
+                                "}"
+                            )
+                            rows = query_client.query(q_list)
+                            if not rows:
+                                # Try a direct rdflib traversal fallback when available
+                                g = getattr(query_client, "store", None)
+                                if g is not None:
+                                    subj = URIRef(_trim_iri(s_iri))
+                                    pred = URIRef(_trim_iri(p_iri))
+                                    heads = [o for _, _, o in g.triples((subj, pred, None))]
+                                    if not heads:
+                                        continue
+                                    head = heads[0]
+                                    if head == RDF.nil:
+                                        # explicit empty list
+                                        data_properties_dict[dp_dct["field"]] = tuple()
+                                        continue
+                                    values_fallback: List[Any] = []
+                                    node = head
+                                    seen_nodes = set()
+                                    while node and node != RDF.nil and node not in seen_nodes:
+                                        seen_nodes.add(node)
+                                        first = g.value(node, RDF.first)
+                                        if first is not None:
+                                            values_fallback.append(_coerce_elem(first.toPython()))
+                                        node = g.value(node, RDF.rest)
+                                        if node is None:
+                                            break
+                                    data_properties_dict[dp_dct["field"]] = tuple(values_fallback)
+                                # Otherwise, leave placeholder as-is (empty or fixed-length defaults)
+                                continue
+                            cell_first: Dict[Any, Any] = {}
+                            cell_rest: Dict[Any, Any] = {}
+                            for r in rows:
+                                if not isinstance(r, dict):
+                                    continue
+                                c = r.get("cell")
+                                if c is None:
+                                    continue
+                                if r.get("first") is not None:
+                                    cell_first[c] = r["first"]
+                                if r.get("rest") is not None:
+                                    cell_rest[c] = r["rest"]
+
+                            # Determine head cell: a cell that is not referenced by any other cell's rest
+                            cells = set(cell_first.keys()) | set(cell_rest.keys())
+                            rest_targets = set(cell_rest.values())
+                            head_cell = None
+                            for c in cells:
+                                if c not in rest_targets:
+                                    head_cell = c
+                                    break
+
+                            items: List[Any] = []
+                            current = head_cell
+                            # Safety guard against malformed cycles
+                            for _ in range(len(cell_first) + 2):
+                                if current is None:
+                                    break
+                                if current in cell_first:
+                                    items.append(_coerce_elem(cell_first[current]))
+                                nxt = cell_rest.get(current)
+                                if nxt is None or str(nxt) == rdf_nil:
+                                    break
+                                current = nxt
+                            # Fallback: if we couldn't reconstruct via property-path rows, iteratively follow rest
+                            expected_len = None
+                            if tuple_args and not (len(tuple_args) == 2 and tuple_args[1] is Ellipsis):
+                                expected_len = len(tuple_args)
+                            if (expected_len is None and len(items) == 0) or (
+                                expected_len is not None and len(items) < expected_len
+                            ):
+                                items = []
+                                node = head_cell
+                                seen = set()
+                                while node and node not in seen:
+                                    seen.add(node)
+                                    q_step = (
+                                        "SELECT ?first ?rest WHERE { "
+                                        f"VALUES ?n {{ <{_trim_iri(node)}> }} "
+                                        f"OPTIONAL {{ ?n <{rdf_first}> ?first }} "
+                                        f"OPTIONAL {{ ?n <{rdf_rest}> ?rest }} "
+                                        "} LIMIT 1"
+                                    )
+                                    step = query_client.query(q_step)
+                                    if not step:
+                                        break
+                                    r = step[0] if isinstance(step[0], dict) else {}
+                                    f_val = r.get("first")
+                                    r_val = r.get("rest")
+                                    if f_val is None and r_val is None:
+                                        break
+                                    if f_val is not None:
+                                        items.append(_coerce_elem(f_val))
+                                    if r_val is None or str(r_val) == rdf_nil:
+                                        break
+                                    node = r_val
+
+                            data_properties_dict[dp_dct["field"]] = tuple(items)
+                            continue
+                    except Exception:
+                        # Keep placeholder; skip generic literal handling for tuple fields
+                        continue
                     # here we need to convert the data property to the correct type
                     _dp_tp = target_clz.get_field_info_for_ogm(dp_dct["field"])[0]
                     # Cast RDF literal values to appropriate Python types.
@@ -2799,15 +3033,15 @@ Inherits from: GraphBaseModel
                                     f"Error: the data property {dp_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[dp_dct['field']]}."
                                 )
                         elif _ann_origin is not Union:
-                            # Container type like list[str], set[str] — cast list to container
+                            # Container type like list[str], set[str] - cast list to container
                             _dp_field = _ann_origin(_dp_field)
                         else:
-                            # Union[...] — inspect the first inner type
+                            # Union[...] - inspect the first inner type
                             _inner_type = get_args(_ann)[0]
                             _inner_origin = get_origin(_inner_type)
                             if bool(_inner_origin):
                                 if _inner_origin == _TypingLiteral:
-                                    # Union[Literal[...], T] — treat as scalar
+                                    # Union[Literal[...], T] - treat as scalar
                                     if len(_dp_field) == 1:
                                         _dp_field = _dp_field[0]
                                     else:
@@ -2818,7 +3052,7 @@ Inherits from: GraphBaseModel
                                     # Inner type is a container (e.g., list[str])
                                     _dp_field = _inner_origin(_dp_field)
                             else:
-                                # Inner type is scalar — expect single value
+                                # Inner type is scalar - expect single value
                                 if len(_dp_field) == 1:
                                     _dp_field = _dp_field[0]
                                 else:
@@ -3585,6 +3819,47 @@ Inherits from: GraphBaseModel
         # TODO [future] or need to a better way to represent this?
         # self._exist_in_kg = True
 
+        # After base diff, if a data property is tuple-annotated, emit as rdf:List and suppress scalar literals
+        subj = URIRef(self.instance_iri)
+        dprops = self.__class__.get_data_properties()
+        for dp_iri, dp_dct in dprops.items():
+            field = dp_dct["field"]
+            ann = self.__class__.model_fields[field].annotation
+            is_tuple_ann, tuple_args = _is_tuple_annotation(ann)
+            if is_tuple_ann:
+                pred = URIRef(dp_iri)
+                # remove any literal additions for this predicate in g_to_add
+                for t in list(g_to_add.triples((subj, pred, None))):
+                    # if object is a Literal, remove; if it's an existing list head we keep and will overwrite
+                    try:
+                        if isinstance(t[2], Literal):
+                            g_to_add.remove(t)
+                    except Exception:
+                        pass
+                val = getattr(self, field)
+                if isinstance(val, (list, tuple)) and len(val) > 0:
+                    head = BNode()
+                    g_to_add.add((subj, pred, head))
+                    # determine element datatype if possible
+                    elem_type = _tuple_element_type_from_args(tuple_args or ())
+                    nodes = []
+                    # build nodes list (chain length == len(val))
+                    for _ in range(len(val) - 1):
+                        nodes.append(BNode())
+                    nodes.append(RDF.nil)
+                    cur = head
+                    for i, item in enumerate(val):
+                        if isinstance(elem_type, type):
+                            try:
+                                item = elem_type(item)
+                            except Exception:
+                                pass
+                        dtype = _castPythonToXSD(type(item))
+                        lit = Literal(item, datatype=dtype) if dtype else Literal(item)
+                        g_to_add.add((cur, RDF.first, lit))
+                        nxt = nodes[i]
+                        g_to_add.add((cur, RDF.rest, nxt))
+                        cur = nxt
         return g_to_remove, g_to_add
 
     def graph(self, g: Graph = None) -> Graph:

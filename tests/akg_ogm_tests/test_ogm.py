@@ -23,6 +23,7 @@ from akg.ogm import (
     ObjectState,
     TransitiveProperty,
 )
+from akg.query import RdflibClient
 
 # =====================================================================================================================================================================
 # The content of this file is modified from the following repository (twa - The World Avatar, see https://github.com/TheWorldAvatar/baselib):
@@ -3230,40 +3231,49 @@ def test_tuple_fields_push_pull(initialise_sparql_client):
     # Act: push to KG
     inst.push_to_kg(sparql_client)
 
-    # Assert: triples exist for each element
-    # variable-length tuple elements
-    assert sparql_client.check_if_triple_exist(
-        inst.instance_iri,
-        TupleVarBoolProp.predicate_iri,
-        True,
-        XSD.boolean.toPython(),
-    )
-    assert sparql_client.check_if_triple_exist(
-        inst.instance_iri,
-        TupleVarBoolProp.predicate_iri,
-        False,
-        XSD.boolean.toPython(),
-    )
-    # fixed-length tuple elements (2 values)
-    for v in (True, False):
-        assert sparql_client.check_if_triple_exist(
-            inst.instance_iri,
-            TupleFixedBoolProp.predicate_iri,
-            v,
-            XSD.boolean.toPython(),
-        )
+    # Assert: rdf:List exists under each tuple predicate and preserves order
+    subj = URIRef(inst.instance_iri)
+    pred_var = URIRef(TupleVarBoolProp.predicate_iri)
+    pred_fixed = URIRef(TupleFixedBoolProp.predicate_iri)
+
+    heads_var = [o for _, _, o in sparql_client.store.triples((subj, pred_var, None))]
+    heads_fixed = [o for _, _, o in sparql_client.store.triples((subj, pred_fixed, None))]
+    assert len(heads_var) == 1
+    assert len(heads_fixed) == 1
+
+    # Traverse rdf:List for variable-length tuple
+    vals_var = []
+    node = heads_var[0]
+    while node and node != RDF.nil:
+        first = sparql_client.store.value(node, RDF.first)
+        assert first is not None
+        vals_var.append(bool(first.toPython()))
+        node = sparql_client.store.value(node, RDF.rest)
+        if node is None:
+            break
+    assert tuple(vals_var) == inst.tuple_var_bools
+
+    # Traverse rdf:List for fixed-length tuple
+    vals_fixed = []
+    node = heads_fixed[0]
+    while node and node != RDF.nil:
+        first = sparql_client.store.value(node, RDF.first)
+        assert first is not None
+        vals_fixed.append(bool(first.toPython()))
+        node = sparql_client.store.value(node, RDF.rest)
+        if node is None:
+            break
+    assert tuple(vals_fixed) == inst.tuple_fixed_bools
 
     # Act: clear and pull back
     KnowledgeGraph.clear_object_lookup()
     pulled = TupleCarrier.pull_from_kg(inst.instance_iri, sparql_client)[0]
 
-    # Assert: reconstructed values match (order not guaranteed when pulling from RDF sets)
+    # Assert: reconstructed values match exactly in order via rdf:List
     assert isinstance(pulled.tuple_var_bools, tuple)
-    assert set(pulled.tuple_var_bools) == {True, False}
-    # fixed-length: duplicates cannot be represented in RDF; expect two distinct values
+    assert pulled.tuple_var_bools == inst.tuple_var_bools
     assert isinstance(pulled.tuple_fixed_bools, tuple)
-    assert set(pulled.tuple_fixed_bools) == {True, False}
-    assert len(pulled.tuple_fixed_bools) == 2
+    assert pulled.tuple_fixed_bools == inst.tuple_fixed_bools
 
 
 def test_tuple_cardinality_in_owl_export():
@@ -3330,3 +3340,94 @@ def test_tuple_cardinality_in_owl_export():
     assert not found_max, (
         "Did not expect owl:maxQualifiedCardinality for variable-length tuple"
     )
+
+
+def test_generic_tuple_non_boolean_push_and_pull():
+    """
+    Validate that tuple[int, int] and tuple[float, float, float] data properties are encoded as rdf:List on push
+    and correctly parsed back into Python tuples on pull.
+    """
+    class TupleTestOntology(BaseOntology):
+        base_url = "https://example.org/"
+        namespace = "tupletest"
+
+    class IntPair(DatatypeProperty):
+        rdfs_isDefinedBy = TupleTestOntology
+
+    class FloatTriple(DatatypeProperty):
+        rdfs_isDefinedBy = TupleTestOntology
+
+    @TupleTestOntology.irirefs(int_pair=IntPair, float_triple=FloatTriple)
+    class SimpleTupleModel(GraphBaseModel):
+        # Optional to allow instantiation before rdf:List post-processing fills values
+        int_pair: tuple[int, int] | None = None
+        float_triple: tuple[float, float, float] | None = None
+
+    # Clear any prior instances in memory to avoid interference
+    KnowledgeGraph.clear_object_lookup()
+
+    # Instantiate and push
+    m = SimpleTupleModel(int_pair=(1, 2), float_triple=(1.5, 2.5, 3.5))
+    client = RdflibClient()
+    _grm, _gadd = m.push_to_kg(client, recursive_depth=0)
+
+    # Verify push produced rdf:List under both predicates preserving order and datatypes
+    subj = URIRef(m.instance_iri)
+    pred_int = URIRef(IntPair.predicate_iri)
+    pred_float = URIRef(FloatTriple.predicate_iri)
+    heads_int = [o for _, _, o in client.store.triples((subj, pred_int, None))]
+    heads_float = [o for _, _, o in client.store.triples((subj, pred_float, None))]
+    assert len(heads_int) == 1 and len(heads_float) == 1
+
+    # Traverse int pair
+    vals = []
+    node = heads_int[0]
+    while node and node != RDF.nil:
+        first = client.store.value(node, RDF.first)
+        assert first is not None
+        vals.append(int(first.toPython()))
+        node = client.store.value(node, RDF.rest)
+        if node is None:
+            break
+    assert vals == [1, 2]
+
+    # Traverse float triple
+    fvals = []
+    node = heads_float[0]
+    while node and node != RDF.nil:
+        first = client.store.value(node, RDF.first)
+        assert first is not None
+        fvals.append(float(first.toPython()))
+        node = client.store.value(node, RDF.rest)
+        if node is None:
+            break
+    assert fvals == [1.5, 2.5, 3.5]
+
+    # Now build a new graph manually with rdf:List for both predicates and test pull
+    g = Graph()
+    s2 = URIRef("https://example.org/tupletest/SimpleTupleModel_12345")
+    g.add((s2, RDF.type, URIRef(SimpleTupleModel.rdf_type)))
+
+    # Helper to add rdf:List for a predicate with given Python values
+    def add_list(g, s, p, py_vals):
+        head = BNode()
+        g.add((s, p, head))
+        nodes = [BNode() for _ in range(len(py_vals) - 1)] + [RDF.nil]
+        cur = head
+        for i, v in enumerate(py_vals):
+            # Use rdflib to cast types; ints -> XSD.integer, floats -> XSD.double
+            lit = Literal(v, datatype=XSD.integer if isinstance(v, int) else XSD.double)
+            g.add((cur, RDF.first, lit))
+            nxt = nodes[i]
+            g.add((cur, RDF.rest, nxt))
+            cur = nxt
+
+    add_list(g, s2, URIRef(IntPair.predicate_iri), [10, 20])
+    add_list(g, s2, URIRef(FloatTriple.predicate_iri), [3.0, 2.0, 1.0])
+
+    client2 = RdflibClient(g)
+    pulled = SimpleTupleModel.pull_from_kg(str(s2), client2, recursive_depth=0)
+    assert isinstance(pulled, list) and len(pulled) == 1
+    m2 = pulled[0]
+    assert m2.int_pair == (10, 20)
+    assert m2.float_triple == (3.0, 2.0, 1.0)
