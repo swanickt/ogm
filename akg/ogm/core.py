@@ -7,6 +7,7 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
+    Iterable,
     List,
     Optional,
     Set,
@@ -14,6 +15,7 @@ from typing import (
     Type,
     TypeVar,
     Union,
+    cast,
     get_args,
     get_origin,
 )
@@ -1871,12 +1873,12 @@ Inherits from: GraphBaseModel
 
     @classmethod
     def pull_from_kg(
-        cls,
-        iris: List[str],
+        cls: type[GraphBaseModelT],
+        iris: Union[str, Iterable[str]],
         query_client: QueryClient,
         recursive_depth: int = 0,
         force_overwrite_local: bool = False,
-    ) -> List[GraphBaseModel]:
+    ) -> List[GraphBaseModelT]:
         """
         This function pulls the objects from the KG based on the given IRIs.
 
@@ -1899,14 +1901,16 @@ Inherits from: GraphBaseModel
         if not bool(iris):
             return []
         # prepare the list to be returned
-        instance_lst = []
+        instance_lst: List[GraphBaseModelT] = []
 
         # check if any of the iris are loading
         i_loading = set()
         for i in iris:
             if KnowledgeGraph._is_iri_been_loading(i):
                 # for those that are loading, use string here and remove it from query
-                instance_lst.append(KnowledgeGraph.iri_loading_in_progress[i])
+                instance_lst.append(
+                    cast(GraphBaseModelT, KnowledgeGraph.iri_loading_in_progress[i])
+                )
                 i_loading.add(i)
             # else:
             #     # for those that are not loading, indicate they are to be loaded now
@@ -2473,18 +2477,18 @@ Inherits from: GraphBaseModel
 
             inst._exist_in_kg = True
             # update cache here
-            instance_lst.append(inst)
+            instance_lst.append(cast(GraphBaseModelT, inst))
             # remote inst from the loading status
             KnowledgeGraph._remove_iri_from_loading(inst.instance_iri)
         return instance_lst
 
     @classmethod
     def pull_all_instances_from_kg(
-        cls,
+        cls: type[GraphBaseModelT],
         query_client: QueryClient,
         recursive_depth: int = 0,
         force_overwrite_local: bool = False,
-    ) -> Set[GraphBaseModel]:
+    ) -> List[GraphBaseModelT]:
         """
         This function pulls all instances of the calling class from the knowledge graph (triplestore).
         It calls the pull_from_kg function with the IRIs of all instances of the calling class.
@@ -2496,7 +2500,7 @@ Inherits from: GraphBaseModel
             force_overwrite_local (bool): Whether to force overwrite the local values with the remote values
 
         Returns:
-            Set[GraphBaseModel]: A set of objects that are pulled from the KG
+            List[GraphBaseModelT]: A list of objects that are pulled from the KG
         """
         iris = query_client.get_all_instances_of_class(cls.rdf_type)
         return cls.pull_from_kg(

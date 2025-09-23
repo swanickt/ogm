@@ -3,6 +3,7 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
+    Iterable,
     List,
     Optional,
     Set,
@@ -155,13 +156,20 @@ class GraphBaseModel(BaseModel):
     @classmethod
     def shallow_construct(cls, instance_iri: str) -> Type["GraphBaseModel"]: ...
     @classmethod
-    def pull_from_kg(
-        cls,
-        iris: Union[str, List[str]],
+    def pull_all_instances_from_kg(
+        cls: Type[GraphBaseModelT],
         query_client: QueryClient,
         recursive_depth: int = ...,
         force_overwrite_local: bool = ...,
-    ) -> List["GraphBaseModel"]: ...
+    ) -> List[GraphBaseModelT]: ...
+    @classmethod
+    def pull_from_kg(
+        cls: Type[GraphBaseModelT],
+        iris: Union[str, Iterable[str]],
+        query_client: QueryClient,
+        recursive_depth: int = ...,
+        force_overwrite_local: bool = ...,
+    ) -> List[GraphBaseModelT]: ...
     def push_to_kg(
         self,
         query_client: QueryClient,
