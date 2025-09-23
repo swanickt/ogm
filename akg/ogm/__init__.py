@@ -1,1 +1,10 @@
-from akg.ogm.core import *  # noqa: F403
+from .core import (
+    BaseOntology,
+    KnowledgeGraph,
+    GraphBaseModel,
+    GraphBaseProperty,
+    ObjectProperty,
+    DatatypeProperty,
+    TransitiveProperty,
+    ObjectState,
+)
