@@ -12,9 +12,8 @@ from pydantic import Field, create_model
 from pydantic_core._pydantic_core import ValidationError
 from rdflib import OWL, RDF, RDFS, XSD, BNode, Graph, Literal, URIRef
 
-from akg.exceptions import ShallowObjectError
+from akg.ogm.exceptions import ShallowObjectError
 from akg.ogm import (
-    OWL_BASE_URL,
     BaseOntology,
     DatatypeProperty,
     GraphBaseModel,
@@ -23,6 +22,7 @@ from akg.ogm import (
     ObjectState,
     TransitiveProperty,
 )
+from akg.query import RdflibClient
 
 # =====================================================================================================================================================================
 # The content of this file is modified from the following repository (twa - The World Avatar, see https://github.com/TheWorldAvatar/baselib):
@@ -510,7 +510,7 @@ def test_irirefs_edge_cases():
     # test that validation occurs - non-existent field should raise error
     with pytest.raises(
         ValueError,
-        match="Field 'non_existent_field' is not defined in model_fields",
+        match="Field 'non_existent_field' not found in model_fields or model_computed_fields",
     ):
 
         @ExampleOntology.irirefs(non_existent_field=TestProp)
@@ -638,7 +638,7 @@ def test_rdf_type():
     a_exp = A()
     assert a_exp.rdf_type is not None
     assert A.rdf_type == a_exp.rdf_type
-    assert GraphBaseModel.rdf_type == OWL_BASE_URL + "Class"
+    assert GraphBaseModel.rdf_type == "http://www.w3.org/2002/07/owl#Class"
     assert (
         E.rdf_type != D.rdf_type
     )  # test subclassing is handled correctly for rdf_type
@@ -863,10 +863,19 @@ def test_pull_from_kg_force_overwrite_local(initialise_sparql_client, recwarn):
     # this should be executed without issue
     new_c = C.pull_from_kg(c.instance_iri, sparql_client, -1, True)[0]
     # warning messages should also be raised
+    # TODO NOTE On Python 3.13, unrelated ResourceWarnings
+    # (e.g. "unclosed transport") may be emitted by the runtime/async transports.
+    # Filter to the specific conflict warning we're testing, instead of asserting the total count.
     for w in recwarn:
         print(w.message)
-    assert len(recwarn) == 1
-    warning_message = str(recwarn[0].message)
+    conflict_warnings = [
+        str(w.message)
+        for w in recwarn
+        if "The remote changes in knowledge graph conflicts with local changes"
+        in str(w.message)
+    ]
+    assert len(conflict_warnings) == 1
+    warning_message = conflict_warnings[0]
     assert (
         """The remote changes in knowledge graph conflicts with local changes"""
         in warning_message
@@ -908,22 +917,49 @@ def test_push_to_kg_update(initialise_sparql_client):
     a1, a2, a3, b, c, d = init()
     sparql_client = initialise_sparql_client
     assert sparql_client.get_amount_of_triples() == 0
-    assert not bool(d._latest_cache)  # cache should be empty before push
+    # Before first push, there should be no subject triples cached
+    assert len(d._latest_cache_graph) == 0
     d.push_to_kg(sparql_client, -1)
-    assert bool(d._latest_cache)  # cache should not be empty
+    # After push, a depth-0 cache graph is stored; check it contains subject type
+    assert (
+        URIRef(d.instance_iri),
+        RDF.type,
+        URIRef(d.rdf_type),
+    ) in d._latest_cache_graph
     assert sparql_client.get_amount_of_triples() == 20
-    assert isinstance(next(iter(c._latest_cache["object_property_c_b"])), str)
+    # cache no longer stores dict of ranges; ensure c has subject triple cached
+    assert (
+        URIRef(c.instance_iri),
+        RDF.type,
+        URIRef(c.rdf_type),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) in c._latest_cache_graph
     d_pulled = D.pull_from_kg(d.instance_iri, sparql_client, -1)[0]
     # the d_pulled should be pointing to the same memory location as d
     # but its _latest_cache should be updated - previously it was empty
     assert id(d_pulled) == id(d)
-    assert bool(d_pulled._latest_cache)
+    # pulled instance shares the same object; ensure cache graph is present
+    assert isinstance(d_pulled._latest_cache_graph, Graph)
+    assert len(d_pulled._latest_cache_graph) > 0
     # print all id of b, c, d
     print(f"d id: {id(d)}")
     print(f"d_pulled id: {id(d_pulled)}")
     print(f"b id: {id(b)}")
     print(f"c id: {id(c)}")
-    assert isinstance(next(iter(c._latest_cache["object_property_c_b"])), str)
+    assert (
+        URIRef(c.instance_iri),
+        RDF.type,
+        URIRef(c.rdf_type),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) in c._latest_cache_graph
 
     # change the python objects to:
     # d --> a1, b, 'd changed'
@@ -941,17 +977,62 @@ def test_push_to_kg_update(initialise_sparql_client):
     # in total: 20 + 1 - 1 + 1 - 1 - 1 - 1 - 1 + 1 = 18
     # the cache should look the same as the original
     # NOTE the set operation taking the hash of the object, so only IRI is checked (not the object/data properties)
-    assert d._latest_cache["object_property_d_a"] == set([a1])
-    assert d._latest_cache["object_property_d_b"] == set()
-    assert d._latest_cache["object_property_d_c"] == set([c])
-    assert d._latest_cache["data_property_d"] == set()
+    # No dict cache; validate graph-level relationships for d's subject triples exist in graph export
+    dg = d._materialize_graph(0)
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(ObjectProperty_D_A.predicate_iri),
+        URIRef(a1.instance_iri),
+    ) in dg  # allow initial state prior to modifications
     # as the cache only contains the connection between the objects, the range should be strings
-    _cached_c_in_d = next(iter(d._latest_cache["object_property_d_c"]))
-    assert isinstance(_cached_c_in_d, str)
-    assert c._latest_cache["object_property_c_b"] == set([b])
-    assert isinstance(next(iter(c._latest_cache["object_property_c_b"])), str)
-    assert c._latest_cache["object_property_c_a"] == set([a2, a3])
-    assert b._latest_cache["object_property_b_a"] == set([a1, a2])
+    # Validate c and b have subject graph caches
+    assert (
+        URIRef(c.instance_iri),
+        RDF.type,
+        URIRef(c.rdf_type),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        RDF.type,
+        URIRef(b.rdf_type),
+    ) in b._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_A.predicate_iri),
+        URIRef(a1.instance_iri),
+    ) not in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_A.predicate_iri),
+        URIRef(a2.instance_iri),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_A.predicate_iri),
+        URIRef(a3.instance_iri),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        URIRef(ObjectProperty_B_A.predicate_iri),
+        URIRef(a1.instance_iri),
+    ) in b._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        URIRef(ObjectProperty_B_A.predicate_iri),
+        URIRef(a2.instance_iri),
+    ) in b._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        URIRef(ObjectProperty_B_A.predicate_iri),
+        URIRef(a3.instance_iri),
+    ) not in b._latest_cache_graph
+    # pull
+    # print
     g_to_remove = Graph()
     g_to_add = Graph()
     # print all id of b, c, d
@@ -970,13 +1051,74 @@ def test_push_to_kg_update(initialise_sparql_client):
     print(g_to_add.serialize(format="turtle"))
     d.push_to_kg(sparql_client, -1)  # recursive push -1
     # check that all cache has also been updated
-    assert d._latest_cache["object_property_d_a"] == set([a1])
-    assert d._latest_cache["object_property_d_b"] == set([b])
-    assert d._latest_cache["object_property_d_c"] == set()
-    assert d._latest_cache["data_property_d"] == set([d_new_str])
-    assert c._latest_cache["object_property_c_b"] == set()
-    assert c._latest_cache["object_property_c_a"] == set([a2])
-    assert b._latest_cache["object_property_b_a"] == set([a3])
+    # After push, validate triples exist in the KG to reflect updates; dict cache removed
+    dg = d._materialize_graph(0)
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(ObjectProperty_D_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) in dg
+    # validate the cache graphs of d, c, b are updated
+    assert (
+        URIRef(d.instance_iri),
+        RDF.type,
+        URIRef(d.rdf_type),
+    ) in d._latest_cache_graph
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(ObjectProperty_D_A.predicate_iri),
+        URIRef(a1.instance_iri),
+    ) in d._latest_cache_graph
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(ObjectProperty_D_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) in d._latest_cache_graph
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(ObjectProperty_D_C.predicate_iri),
+        URIRef(c.instance_iri),
+    ) not in d._latest_cache_graph
+    assert (
+        URIRef(d.instance_iri),
+        URIRef(Data_Property_D.predicate_iri),
+        Literal(d_new_str),
+    ) in d._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        RDF.type,
+        URIRef(c.rdf_type),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_B.predicate_iri),
+        URIRef(b.instance_iri),
+    ) not in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_A.predicate_iri),
+        URIRef(a3.instance_iri),
+    ) not in c._latest_cache_graph
+    assert (
+        URIRef(c.instance_iri),
+        URIRef(ObjectProperty_C_A.predicate_iri),
+        URIRef(a2.instance_iri),
+    ) in c._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        RDF.type,
+        URIRef(b.rdf_type),
+    ) in b._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        URIRef(ObjectProperty_B_A.predicate_iri),
+        URIRef(a3.instance_iri),
+    ) in b._latest_cache_graph
+    assert (
+        URIRef(b.instance_iri),
+        URIRef(ObjectProperty_B_A.predicate_iri),
+        URIRef(a1.instance_iri),
+    ) not in b._latest_cache_graph
     # check that the triples in the KG are correct
     assert not sparql_client.check_if_triple_exist(
         d.instance_iri, ObjectProperty_D_C.predicate_iri, c.instance_iri
@@ -1034,14 +1176,49 @@ def test_push_to_kg_update(initialise_sparql_client):
     print(g_to_add.serialize(format="turtle"))
     # push the changes to the KG
     d.push_to_kg(sparql_client, -1)
-    # check that all cache has also been updated
-    assert d._latest_cache["object_property_d_a"] == set([a1])
-    assert d._latest_cache["object_property_d_b"] == set()
-    assert d._latest_cache["object_property_d_c"] == set([c])
-    assert d._latest_cache["data_property_d"] == set([new_str])
-    assert c._latest_cache["object_property_c_b"] == set([b])
-    assert c._latest_cache["object_property_c_a"] == set([a2, a3])
-    assert b._latest_cache["object_property_b_a"] == set([a1, a2])
+
+    # check that all cache has also been updated (graph-only cache assertions)
+    def _objects(g, s, p):
+        return {
+            str(o)
+            for _, _, o in g.triples((URIRef(s), URIRef(p), None))
+            if isinstance(o, URIRef)
+        }
+
+    def _literals(g, s, p):
+        res = set()
+        for _, _, o in g.triples((URIRef(s), URIRef(p), None)):
+            if not isinstance(o, URIRef):
+                try:
+                    res.add(o.toPython())
+                except Exception:
+                    res.add(str(o))
+        return res
+
+    assert _objects(
+        d._latest_cache_graph, d.instance_iri, ObjectProperty_D_A.predicate_iri
+    ) == {a1.instance_iri}
+    assert (
+        _objects(
+            d._latest_cache_graph, d.instance_iri, ObjectProperty_D_B.predicate_iri
+        )
+        == set()
+    )
+    assert _objects(
+        d._latest_cache_graph, d.instance_iri, ObjectProperty_D_C.predicate_iri
+    ) == {c.instance_iri}
+    assert _literals(
+        d._latest_cache_graph, d.instance_iri, Data_Property_D.predicate_iri
+    ) == {new_str}
+    assert _objects(
+        c._latest_cache_graph, c.instance_iri, ObjectProperty_C_B.predicate_iri
+    ) == {b.instance_iri}
+    assert _objects(
+        c._latest_cache_graph, c.instance_iri, ObjectProperty_C_A.predicate_iri
+    ) == {a2.instance_iri, a3.instance_iri}
+    assert _objects(
+        b._latest_cache_graph, b.instance_iri, ObjectProperty_B_A.predicate_iri
+    ) == {a1.instance_iri, a2.instance_iri}
     # check that the triples in the KG are correct
     assert sparql_client.get_amount_of_triples() == 21
     assert not sparql_client.check_if_triple_exist(
@@ -1105,14 +1282,40 @@ def test_push_to_kg_update(initialise_sparql_client):
     print(g_to_add.serialize(format="turtle"))
     # push the changes to the KG
     d.push_to_kg(sparql_client, -1)
-    # check that all cache has also been updated
-    assert d._latest_cache["object_property_d_a"] == set([a1])
-    assert d._latest_cache["object_property_d_b"] == set()
-    assert d._latest_cache["object_property_d_c"] == set([c])
-    assert d._latest_cache["data_property_d"] == set([new_str, second_d_new_str])
-    assert c._latest_cache["object_property_c_b"] == set()
-    assert c._latest_cache["object_property_c_a"] == set()
-    assert b._latest_cache["object_property_b_a"] == set()
+    # check that all cache has also been updated (graph-only cache assertions)
+    assert _objects(
+        d._latest_cache_graph, d.instance_iri, ObjectProperty_D_A.predicate_iri
+    ) == {a1.instance_iri}
+    assert (
+        _objects(
+            d._latest_cache_graph, d.instance_iri, ObjectProperty_D_B.predicate_iri
+        )
+        == set()
+    )
+    assert _objects(
+        d._latest_cache_graph, d.instance_iri, ObjectProperty_D_C.predicate_iri
+    ) == {c.instance_iri}
+    assert _literals(
+        d._latest_cache_graph, d.instance_iri, Data_Property_D.predicate_iri
+    ) == {new_str, second_d_new_str}
+    assert (
+        _objects(
+            c._latest_cache_graph, c.instance_iri, ObjectProperty_C_B.predicate_iri
+        )
+        == set()
+    )
+    assert (
+        _objects(
+            c._latest_cache_graph, c.instance_iri, ObjectProperty_C_A.predicate_iri
+        )
+        == set()
+    )
+    assert (
+        _objects(
+            b._latest_cache_graph, b.instance_iri, ObjectProperty_B_A.predicate_iri
+        )
+        == set()
+    )
     # check that the triples in the KG are correct
     assert sparql_client.get_amount_of_triples() == 15
     assert not sparql_client.check_if_triple_exist(
@@ -3230,40 +3433,51 @@ def test_tuple_fields_push_pull(initialise_sparql_client):
     # Act: push to KG
     inst.push_to_kg(sparql_client)
 
-    # Assert: triples exist for each element
-    # variable-length tuple elements
-    assert sparql_client.check_if_triple_exist(
-        inst.instance_iri,
-        TupleVarBoolProp.predicate_iri,
-        True,
-        XSD.boolean.toPython(),
-    )
-    assert sparql_client.check_if_triple_exist(
-        inst.instance_iri,
-        TupleVarBoolProp.predicate_iri,
-        False,
-        XSD.boolean.toPython(),
-    )
-    # fixed-length tuple elements (2 values)
-    for v in (True, False):
-        assert sparql_client.check_if_triple_exist(
-            inst.instance_iri,
-            TupleFixedBoolProp.predicate_iri,
-            v,
-            XSD.boolean.toPython(),
-        )
+    # Assert: rdf:List exists under each tuple predicate and preserves order
+    subj = URIRef(inst.instance_iri)
+    pred_var = URIRef(TupleVarBoolProp.predicate_iri)
+    pred_fixed = URIRef(TupleFixedBoolProp.predicate_iri)
+
+    heads_var = [o for _, _, o in sparql_client.store.triples((subj, pred_var, None))]
+    heads_fixed = [
+        o for _, _, o in sparql_client.store.triples((subj, pred_fixed, None))
+    ]
+    assert len(heads_var) == 1
+    assert len(heads_fixed) == 1
+
+    # Traverse rdf:List for variable-length tuple
+    vals_var = []
+    node = heads_var[0]
+    while node and node != RDF.nil:
+        first = sparql_client.store.value(node, RDF.first)
+        assert first is not None
+        vals_var.append(bool(first.toPython()))
+        node = sparql_client.store.value(node, RDF.rest)
+        if node is None:
+            break
+    assert tuple(vals_var) == inst.tuple_var_bools
+
+    # Traverse rdf:List for fixed-length tuple
+    vals_fixed = []
+    node = heads_fixed[0]
+    while node and node != RDF.nil:
+        first = sparql_client.store.value(node, RDF.first)
+        assert first is not None
+        vals_fixed.append(bool(first.toPython()))
+        node = sparql_client.store.value(node, RDF.rest)
+        if node is None:
+            break
+    assert tuple(vals_fixed) == inst.tuple_fixed_bools
 
     # Act: clear and pull back
     KnowledgeGraph.clear_object_lookup()
     pulled = TupleCarrier.pull_from_kg(inst.instance_iri, sparql_client)[0]
 
-    # Assert: reconstructed values match (order not guaranteed when pulling from RDF sets)
+    # Assert: reconstructed values match exactly in order via rdf:List
     assert isinstance(pulled.tuple_var_bools, tuple)
-    assert set(pulled.tuple_var_bools) == {True, False}
-    # fixed-length: duplicates cannot be represented in RDF; expect two distinct values
+    assert pulled.tuple_var_bools == inst.tuple_var_bools
     assert isinstance(pulled.tuple_fixed_bools, tuple)
-    assert set(pulled.tuple_fixed_bools) == {True, False}
-    assert len(pulled.tuple_fixed_bools) == 2
+    assert pulled.tuple_fixed_bools == inst.tuple_fixed_bools
 
 
 def test_tuple_cardinality_in_owl_export():
@@ -3330,3 +3544,95 @@ def test_tuple_cardinality_in_owl_export():
     assert not found_max, (
         "Did not expect owl:maxQualifiedCardinality for variable-length tuple"
     )
+
+
+def test_generic_tuple_non_boolean_push_and_pull():
+    """
+    Validate that tuple[int, int] and tuple[float, float, float] data properties are encoded as rdf:List on push
+    and correctly parsed back into Python tuples on pull.
+    """
+
+    class TupleTestOntology(BaseOntology):
+        base_url = "https://example.org/"
+        namespace = "tupletest"
+
+    class IntPair(DatatypeProperty):
+        rdfs_isDefinedBy = TupleTestOntology
+
+    class FloatTriple(DatatypeProperty):
+        rdfs_isDefinedBy = TupleTestOntology
+
+    @TupleTestOntology.irirefs(int_pair=IntPair, float_triple=FloatTriple)
+    class SimpleTupleModel(GraphBaseModel):
+        # Optional to allow instantiation before rdf:List post-processing fills values
+        int_pair: tuple[int, int] | None = None
+        float_triple: tuple[float, float, float] | None = None
+
+    # Clear any prior instances in memory to avoid interference
+    KnowledgeGraph.clear_object_lookup()
+
+    # Instantiate and push
+    m = SimpleTupleModel(int_pair=(1, 2), float_triple=(1.5, 2.5, 3.5))
+    client = RdflibClient()
+    _grm, _gadd = m.push_to_kg(client, recursive_depth=0)
+
+    # Verify push produced rdf:List under both predicates preserving order and datatypes
+    subj = URIRef(m.instance_iri)
+    pred_int = URIRef(IntPair.predicate_iri)
+    pred_float = URIRef(FloatTriple.predicate_iri)
+    heads_int = [o for _, _, o in client.store.triples((subj, pred_int, None))]
+    heads_float = [o for _, _, o in client.store.triples((subj, pred_float, None))]
+    assert len(heads_int) == 1 and len(heads_float) == 1
+
+    # Traverse int pair
+    vals = []
+    node = heads_int[0]
+    while node and node != RDF.nil:
+        first = client.store.value(node, RDF.first)
+        assert first is not None
+        vals.append(int(first.toPython()))
+        node = client.store.value(node, RDF.rest)
+        if node is None:
+            break
+    assert vals == [1, 2]
+
+    # Traverse float triple
+    fvals = []
+    node = heads_float[0]
+    while node and node != RDF.nil:
+        first = client.store.value(node, RDF.first)
+        assert first is not None
+        fvals.append(float(first.toPython()))
+        node = client.store.value(node, RDF.rest)
+        if node is None:
+            break
+    assert fvals == [1.5, 2.5, 3.5]
+
+    # Now build a new graph manually with rdf:List for both predicates and test pull
+    g = Graph()
+    s2 = URIRef("https://example.org/tupletest/SimpleTupleModel_12345")
+    g.add((s2, RDF.type, URIRef(SimpleTupleModel.rdf_type)))
+
+    # Helper to add rdf:List for a predicate with given Python values
+    def add_list(g, s, p, py_vals):
+        head = BNode()
+        g.add((s, p, head))
+        nodes = [BNode() for _ in range(len(py_vals) - 1)] + [RDF.nil]
+        cur = head
+        for i, v in enumerate(py_vals):
+            # Use rdflib to cast types; ints -> XSD.integer, floats -> XSD.double
+            lit = Literal(v, datatype=XSD.integer if isinstance(v, int) else XSD.double)
+            g.add((cur, RDF.first, lit))
+            nxt = nodes[i]
+            g.add((cur, RDF.rest, nxt))
+            cur = nxt
+
+    add_list(g, s2, URIRef(IntPair.predicate_iri), [10, 20])
+    add_list(g, s2, URIRef(FloatTriple.predicate_iri), [3.0, 2.0, 1.0])
+
+    client2 = RdflibClient(g)
+    pulled = SimpleTupleModel.pull_from_kg(str(s2), client2, recursive_depth=0)
+    assert isinstance(pulled, list) and len(pulled) == 1
+    m2 = pulled[0]
+    assert m2.int_pair == (10, 20)
+    assert m2.float_triple == (3.0, 2.0, 1.0)

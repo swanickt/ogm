@@ -21,16 +21,21 @@ import rdflib
 from annotated_types import Gt, Le, Len, MaxLen, MinLen
 from pydantic import Field
 from pydantic.fields import FieldInfo
+from pydantic import computed_field
 from rdflib import URIRef
 from rdflib.namespace import OWL, RDF, RDFS, XSD
 
 from akg.ogm import (
     BaseOntology,
     DatatypeProperty,
-    FieldProcessingError,
     GraphBaseModel,
-    EnumConstraint,
+)
+from akg.ogm.exceptions import (
+    FieldProcessingError,
     UnsupportedFieldTypeError,
+)
+from akg.ogm.utils import (
+    EnumConstraint,
     unpack_field_info,
 )
 
@@ -673,8 +678,10 @@ def test_annotated_types(field_name, expected_type, expected_card):
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
         field_name, field_info
     )
-
-    assert resolved_type is expected_type
+    # TODO NOTE: typing.Union alias identity can differ across a long full-suite run
+    # even when the semantic type is the same. Use equality instead of identity here
+    # to avoid brittle failures (see Python typing alias caching rules).
+    assert resolved_type == expected_type
     assert min_card == expected_card[0]
     if math.isinf(expected_card[1]):
         assert math.isinf(max_card)
@@ -1273,3 +1280,155 @@ def test_constraint_metadata_without_constraints():
     value_range = hasValue_triples[0][2]
     # should be XSD.integer directly, not a restriction
     assert value_range == XSD.integer
+
+
+# ----------------------------------------------------------------------------------
+# Computed field handling tests (generic OGM tests)
+# ----------------------------------------------------------------------------------
+
+
+class CfOnt(BaseOntology):
+    base_url = "https://example.org/"
+    namespace = "cf"
+
+
+class HasCompInt(DatatypeProperty):
+    rdfs_isDefinedBy = CfOnt
+
+
+class HasCompOptStr(DatatypeProperty):
+    rdfs_isDefinedBy = CfOnt
+
+
+class HasCompListFloat(DatatypeProperty):
+    rdfs_isDefinedBy = CfOnt
+
+
+class HasCompSetInt(DatatypeProperty):
+    rdfs_isDefinedBy = CfOnt
+
+
+class HasCompTuple2(DatatypeProperty):
+    rdfs_isDefinedBy = CfOnt
+
+
+class HasCompTupleVar(DatatypeProperty):
+    rdfs_isDefinedBy = CfOnt
+
+
+class HasCompUnionNum(DatatypeProperty):
+    rdfs_isDefinedBy = CfOnt
+
+
+class HasCompNoAnnot(DatatypeProperty):
+    rdfs_isDefinedBy = CfOnt
+
+
+@CfOnt.irirefs(
+    comp_int=HasCompInt,
+    comp_opt_str=HasCompOptStr,
+    comp_list_float=HasCompListFloat,
+    comp_set_int=HasCompSetInt,
+    comp_tuple2=HasCompTuple2,
+    comp_tuple_var=HasCompTupleVar,
+    comp_union_num=HasCompUnionNum,
+    comp_no_annot=HasCompNoAnnot,
+)
+class ComputedModel(GraphBaseModel):
+    rdfs_isDefinedBy = CfOnt
+
+    # include at least one regular field so model_fields exists
+    idx: int
+
+    @computed_field
+    @property
+    def comp_int(self) -> int:
+        return 1
+
+    @computed_field
+    @property
+    def comp_opt_str(self) -> Optional[str]:
+        return None
+
+    @computed_field
+    @property
+    def comp_list_float(self) -> List[float]:
+        return [1.0, 2.0]
+
+    @computed_field
+    @property
+    def comp_set_int(self) -> Set[int]:
+        return {1, 2}
+
+    @computed_field
+    @property
+    def comp_tuple2(self) -> Tuple[int, int]:
+        return (1, 2)
+
+    @computed_field
+    @property
+    def comp_tuple_var(self) -> Tuple[str, ...]:
+        return ("a", "b")
+
+    @computed_field
+    @property
+    def comp_union_num(self) -> Union[int, float]:
+        return 1
+
+    # intentionally omit return annotation but provide return_type to decorator
+    @computed_field(return_type=str)
+    @property
+    def comp_no_annot(self):  # type: ignore[no-untyped-def]
+        return "x"
+
+
+@pytest.mark.parametrize(
+    "field_name, type_check, expected_card",
+    [
+        ("comp_int", lambda t: t is int, (0, 1)),
+        (
+            "comp_opt_str",
+            lambda t: get_origin(t) is Union and set(get_args(t)) == {str, type(None)},
+            (0, 1),
+        ),
+        (
+            "comp_list_float",
+            lambda t: get_origin(t) is list and get_args(t) == (float,),
+            (0, math.inf),
+        ),
+        (
+            "comp_set_int",
+            lambda t: get_origin(t) is set and get_args(t) == (int,),
+            (0, math.inf),
+        ),
+        (
+            "comp_tuple2",
+            lambda t: get_origin(t) is tuple and get_args(t) == (int, int),
+            (0, 1),
+        ),
+        (
+            "comp_tuple_var",
+            lambda t: get_origin(t) is tuple and get_args(t) == (str, Ellipsis),
+            (0, 1),
+        ),
+        (
+            "comp_union_num",
+            lambda t: get_origin(t) is Union and set(get_args(t)) == {int, float},
+            (0, 1),
+        ),
+        ("comp_no_annot", lambda t: t is str, (0, 1)),
+    ],
+)
+def test_computed_field_cardinality_and_type(field_name, type_check, expected_card):
+    """Ensure get_field_info_for_ogm resolves computed_field return types and cardinality."""
+    unpacked_type, min_card, max_card, constraint_metadata = (
+        ComputedModel.get_field_info_for_ogm(field_name)
+    )
+    assert type_check(unpacked_type), (
+        f"Type check failed for {field_name}: got {unpacked_type}"
+    )
+    assert min_card == expected_card[0]
+    if math.isinf(expected_card[1]):
+        assert math.isinf(max_card)
+    else:
+        assert max_card == expected_card[1]
