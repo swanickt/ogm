@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, Set
 
 from rdflib import Graph
+import akg.ogm.utils as ogm_utils
 
 
 def update_according_to_fetch(
@@ -33,29 +34,21 @@ def update_according_to_fetch(
 
     resolved: Dict[str, Set[Any]] = {}
 
-    def _to_set(p):
-        if bool(p):
-            if isinstance(p, (set, frozenset)):
-                p_set = set(p)
-            elif isinstance(p, (list, tuple)):
-                p_set = set(p)
-            else:
-                p_set = {p}
-        else:
-            p_set = set()
-        return p_set
-
     def resolve_field(field: str):
         fetched_set = (
-            _to_set(fv_fetched.get(field))
+            ogm_utils.to_set(fv_fetched.get(field))
             if fv_fetched.get(field) is not None
             else set()
         )
         cached_set = (
-            _to_set(fv_cached.get(field)) if fv_cached.get(field) is not None else set()
+            ogm_utils.to_set(fv_cached.get(field))
+            if fv_cached.get(field) is not None
+            else set()
         )
         local_set = (
-            _to_set(fv_local.get(field)) if fv_local.get(field) is not None else set()
+            ogm_utils.to_set(fv_local.get(field))
+            if fv_local.get(field) is not None
+            else set()
         )
 
         if fetched_set == cached_set:

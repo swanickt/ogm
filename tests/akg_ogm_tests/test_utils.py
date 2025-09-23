@@ -33,7 +33,7 @@ from akg.ogm.exceptions import (
     FieldProcessingError,
     UnsupportedFieldTypeError,
 )
-from akg.ogm.core import (
+from akg.ogm.utils import (
     EnumConstraint,
     unpack_field_info,
 )

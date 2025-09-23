@@ -1,9 +1,50 @@
 from __future__ import annotations
 
-from typing import Any, List, Union, get_args, get_origin, Optional, Callable
-from typing_inspection import typing_objects
+from typing import (
+    Any,
+    List,
+    Union,
+    get_args,
+    get_origin,
+    Optional,
+    Callable,
+    Set,
+    Tuple,
+    Type,
+    Annotated,
+)
+import uuid
+import copy
+import enum
+import collections
 
-from rdflib import Literal
+import rdflib
+from rdflib.namespace import XSD, RDF, RDFS, OWL
+from typing_inspection import typing_objects
+from typing_inspection import introspection
+
+from rdflib import Literal, Graph, BNode
+from pydantic import BaseModel
+from pydantic.fields import FieldInfo
+from annotated_types import Len, MaxLen, MinLen
+
+from akg.ogm.exceptions import (
+    FieldProcessingError,
+    UnsupportedFieldTypeError,
+)
+
+
+class EnumConstraint:
+    """Lightweight constraint to represent typing.Literal enumerations.
+
+    Stored in constraint metadata so that OWL export can emit owl:oneOf for datatypes.
+    """
+
+    __slots__ = ("values",)
+
+    def __init__(self, values: List[Any]):
+        # store as tuple for immutability during export/aggregation
+        self.values = tuple(values)
 
 
 def make_literal(
@@ -85,3 +126,766 @@ def shape_from_annotation(values: List[Any], ann: Any) -> Any:
                 return values
         return values[0] if len(values) == 1 else None
     return values[0] if len(values) == 1 else (None if not values else values)
+
+
+# --- Shared helpers moved from core to avoid duplication ---
+
+# Copy rdflib's python->XSD mapping and normalize string mapping
+_PY_TO_XSD_RULES = copy.deepcopy(rdflib.term._GenericPythonToXSDRules)
+for pType, (castFunc, dType) in list(_PY_TO_XSD_RULES):
+    if pType == str:
+        _PY_TO_XSD_RULES.remove((pType, (castFunc, dType)))
+        # Keep original cast function but ensure XSD string datatype
+        _PY_TO_XSD_RULES.append((pType, (castFunc, XSD.string)))
+
+
+def cast_python_to_xsd(python_clz):
+    """Map a Python class to an rdflib XSD datatype URIRef when known.
+
+    Falls back to None when not found.
+    """
+    for pType, (castFunc, dType) in _PY_TO_XSD_RULES:
+        if python_clz == pType:
+            return dType
+    return None
+
+
+def trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
+    """Trim angle brackets and whitespace from IRI strings (or list of them)."""
+    if isinstance(iri, list):
+        return [trim_iri(i) for i in iri]
+    if isinstance(iri, str):
+        return iri.strip().lstrip("<").rstrip(">")
+    return iri
+
+
+def to_set(p: Any) -> Set[Any]:
+    """Coerce a value into a set with the project's existing semantics.
+
+    - Falsy values (None, 0, False, "", empty containers) yield an empty set.
+    - set/frozenset returns a new set with the same elements.
+    - list/tuple returns a set of its items.
+    - Otherwise, wrap the value in a singleton set.
+    """
+    if bool(p):
+        if isinstance(p, (set, frozenset)):
+            return set(p)
+        if isinstance(p, (list, tuple)):
+            return set(p)
+        return {p}
+    return set()
+
+
+def check_valid_url(url: str) -> str:
+    """Ensure URL starts with http(s) and ends with '/' or '#'."""
+    if url.startswith("http://") or url.startswith("https://"):
+        return url if url[-1] in ["/", "#"] else url + "/"
+    else:
+        raise Exception(
+            "The provide url for namespace should start with either 'http://' or 'https://'."
+        )
+
+
+def construct_namespace_iri(base_url: str, namespace: Optional[str]) -> str:
+    return (
+        f"{check_valid_url(base_url)}{namespace}" if namespace is not None else base_url
+    )
+
+
+def construct_rdf_type(namespace_iri: str, class_name: str) -> str:
+    return f"{check_valid_url(namespace_iri)}{class_name}"
+
+
+def init_instance_iri(namespace_iri: str, class_name: str) -> str:
+    return f"{construct_rdf_type(namespace_iri, class_name)}_{str(uuid.uuid4())}"
+
+
+def is_tuple_annotation(ann: Any) -> Tuple[bool, Optional[Tuple[Any, ...]]]:
+    """Detect whether a type annotation denotes a tuple (possibly wrapped in Optional/Union).
+
+    Returns (True, tuple_args) where tuple_args are the args of the tuple annotation when detected,
+    otherwise (False, None).
+    """
+    try:
+        origin = get_origin(ann)
+        if origin is tuple:
+            return True, get_args(ann)
+        if introspection.is_union_origin(origin):
+            for arg in get_args(ann):
+                if get_origin(arg) is tuple:
+                    return True, get_args(arg)
+        return False, None
+    except Exception:
+        return False, None
+
+
+def tuple_element_type_from_args(tuple_args: Tuple[Any, ...]) -> Optional[Any]:
+    """Given typing.get_args() of a tuple annotation, infer a single element type for coercion.
+
+    For Tuple[T, ...] or Tuple[T, T, ...] we return the first element type; for empty, None.
+    """
+    if not tuple_args:
+        return None
+    # Variable-length tuple like Tuple[T, ...]
+    if len(tuple_args) == 2 and tuple_args[1] is Ellipsis:
+        return tuple_args[0]
+    # Fixed-length: assume homogeneous and use first
+    return tuple_args[0]
+
+
+def is_tuple_field(owner_cls: Any, field_name: str) -> bool:
+    """Return True if the given field on the owner class is annotated as a tuple container.
+
+    Unwraps Annotated[...] and leverages _is_tuple_annotation to detect tuple types.
+    """
+    try:
+        model_fields = getattr(owner_cls, "model_fields", {}) or {}
+        field_info = model_fields.get(field_name)
+        if field_info is None:
+            return False
+        ann = field_info.annotation
+        origin = get_origin(ann)
+        if origin is Annotated:
+            args = get_args(ann)
+            if args:
+                ann = args[0]
+        is_tup, _ = is_tuple_annotation(ann)
+        return is_tup
+    except Exception:
+        return False
+
+
+def create_owl_datatype_restriction(
+    g: Graph, base_datatype: rdflib.term.Identifier, constraints: List[Any]
+):
+    if not constraints:
+        return base_datatype
+
+    # create blank node for the restriction
+    restriction = BNode()
+    g.add((restriction, RDF.type, RDFS.Datatype))
+    g.add((restriction, RDF.type, OWL.Restriction))
+    g.add((restriction, OWL.onDatatype, base_datatype))
+
+    # create list of restrictions
+    restrictions_list = BNode()
+    g.add((restriction, OWL.withRestrictions, restrictions_list))
+
+    restriction_nodes = []
+    for constraint in constraints:
+        constraint_node = BNode()
+        restriction_nodes.append(constraint_node)
+
+        # handle different types of constraints
+        if hasattr(constraint, "gt"):
+            # greater than (exclusive)
+            g.add(
+                (
+                    constraint_node,
+                    XSD.minExclusive,
+                    Literal(constraint.gt, datatype=base_datatype),
+                )
+            )
+        elif hasattr(constraint, "ge"):
+            # greater than or equal (inclusive)
+            g.add(
+                (
+                    constraint_node,
+                    XSD.minInclusive,
+                    Literal(constraint.ge, datatype=base_datatype),
+                )
+            )
+        elif hasattr(constraint, "lt"):
+            # less than (exclusive)
+            g.add(
+                (
+                    constraint_node,
+                    XSD.maxExclusive,
+                    Literal(constraint.lt, datatype=base_datatype),
+                )
+            )
+        elif hasattr(constraint, "le"):
+            # less than or equal (inclusive)
+            g.add(
+                (
+                    constraint_node,
+                    XSD.maxInclusive,
+                    Literal(constraint.le, datatype=base_datatype),
+                )
+            )
+        elif hasattr(constraint, "min_length"):
+            # string minimum length
+            g.add(
+                (
+                    constraint_node,
+                    XSD.minLength,
+                    Literal(constraint.min_length, datatype=XSD.nonNegativeInteger),
+                )
+            )
+        elif hasattr(constraint, "max_length"):
+            # string maximum length
+            g.add(
+                (
+                    constraint_node,
+                    XSD.maxLength,
+                    Literal(constraint.max_length, datatype=XSD.nonNegativeInteger),
+                )
+            )
+        elif hasattr(constraint, "pattern"):
+            # regular expression pattern
+            g.add((constraint_node, XSD.pattern, Literal(constraint.pattern)))
+
+    # create rdf list for restrictions
+    if restriction_nodes:
+        current_list_node = restrictions_list
+        for i, node in enumerate(restriction_nodes):
+            g.add((current_list_node, RDF.first, node))
+            if i < len(restriction_nodes) - 1:
+                next_list_node = BNode()
+                g.add((current_list_node, RDF.rest, next_list_node))
+                current_list_node = next_list_node
+            else:
+                g.add((current_list_node, RDF.rest, RDF.nil))
+    else:
+        g.add((restrictions_list, RDF.rest, RDF.nil))
+
+    return restriction
+
+
+def create_owl_data_one_of(g: Graph, values: List[Any]):
+    """Create an OWL data range node using owl:oneOf over given Python values.
+
+    Returns a blank node representing the rdfs:Datatype with an owl:oneOf RDF list
+    of typed literals. The literals are deduplicated by (type, value) while preserving
+    first-seen order.
+    """
+    # blank node for data range
+    data_range = BNode()
+    g.add((data_range, RDF.type, RDFS.Datatype))
+
+    # create rdf:List of literals
+    one_of_list = BNode()
+    g.add((data_range, OWL.oneOf, one_of_list))
+
+    seen = set()
+    literal_nodes = []
+    for v in values:
+        key = (type(v), v)
+        if key in seen:
+            continue
+        seen.add(key)
+        dtype = cast_python_to_xsd(type(v))
+        # rdflib Literal accepts None datatype; for consistency, booleans/ints/floats/str
+        # get explicit XSD types via cast_python_to_xsd
+        literal_nodes.append(Literal(v, datatype=dtype))
+
+    # build the RDF list
+    if literal_nodes:
+        current = one_of_list
+        for i, lit in enumerate(literal_nodes):
+            g.add((current, RDF.first, lit))
+            if i < len(literal_nodes) - 1:
+                nxt = BNode()
+                g.add((current, RDF.rest, nxt))
+                current = nxt
+            else:
+                g.add((current, RDF.rest, RDF.nil))
+    else:
+        g.add((one_of_list, RDF.rest, RDF.nil))
+
+    return data_range
+
+
+def unpack_field_info(field_name: str, field_info: FieldInfo):
+    # TODO handle:
+    # [] default values
+    annotation = field_info.annotation
+
+    def extract_annotated_metadata(
+        ann: Any,
+    ) -> Tuple[Any, List[Any], List[Any]]:
+        """
+        Extract metadata from Annotated types, separating container-level and element-level metadata.
+
+        Returns:
+            Tuple[Any, List[Any], List[Any]]: (unwrapped_type, container_metadata, element_metadata)
+            - unwrapped_type: The base type with all Annotated wrappers removed
+            - container_metadata: Metadata that applies to the container (e.g., list length constraints)
+            - element_metadata: Metadata that applies to the elements (e.g., string length constraints)
+        """
+        container_metadata = []
+        element_metadata = []
+
+        # check if this is an Annotated type
+        if get_origin(ann) is Annotated:
+            args = get_args(ann)
+            if len(args) >= 2:
+                # first arg is the actual type, rest are metadata
+                inner_type = args[0]
+                current_metadata = []
+
+                # process metadata items, extracting from FieldInfo objects
+                for metadata_item in args[1:]:
+                    if isinstance(metadata_item, FieldInfo):
+                        # extract metadata from FieldInfo object
+                        current_metadata.extend(metadata_item.metadata)
+                    else:
+                        current_metadata.append(metadata_item)
+
+                # check if inner_type is a container type
+                inner_origin = get_origin(inner_type)
+                if inner_origin in (list, set, tuple, frozenset):
+                    # this is a container-level annotation like Annotated[list[...], Field(...)]
+                    # the metadata applies to the container itself (cardinality constraints)
+                    container_metadata.extend(current_metadata)
+
+                    # recursively process the container's inner type
+                    container_args = get_args(inner_type)
+                    if len(container_args) == 1:
+                        (
+                            inner_unwrapped,
+                            inner_container_meta,
+                            inner_element_meta,
+                        ) = extract_annotated_metadata(container_args[0])
+                        element_metadata.extend(inner_element_meta)
+                        # NOTE we don't extend container_metadata with inner_container_meta
+                        # because inner containers would be treated as elements at this level
+
+                        # reconstruct the container type with unwrapped inner type
+                        if inner_origin is list:
+                            unwrapped_type = list[inner_unwrapped]
+                        elif inner_origin is set:
+                            unwrapped_type = set[inner_unwrapped]
+                        elif inner_origin is tuple:
+                            if (
+                                len(container_args) == 2
+                                and container_args[1] is Ellipsis
+                            ):
+                                unwrapped_type = tuple[inner_unwrapped, ...]
+                            else:
+                                unwrapped_type = tuple[inner_unwrapped]
+                        elif inner_origin is frozenset:
+                            unwrapped_type = frozenset[inner_unwrapped]
+
+                        return (
+                            unwrapped_type,
+                            container_metadata,
+                            element_metadata,
+                        )
+                    else:
+                        # container without type args or complex tuple
+                        return inner_type, container_metadata, element_metadata
+                else:
+                    # this is an element-level annotation like Annotated[int, Field(...)]
+                    # the metadata applies to the element itself
+                    element_metadata.extend(current_metadata)
+
+                    # recursively process the inner type
+                    (
+                        inner_unwrapped,
+                        inner_container_meta,
+                        inner_element_meta,
+                    ) = extract_annotated_metadata(inner_type)
+                    element_metadata.extend(inner_element_meta)
+                    container_metadata.extend(inner_container_meta)
+
+                    return (
+                        inner_unwrapped,
+                        container_metadata,
+                        element_metadata,
+                    )
+
+        # check if this is a container type that might contain Annotated types
+        origin = get_origin(ann)
+        if origin in (list, set, tuple, frozenset) and hasattr(ann, "__args__"):
+            args = get_args(ann)
+            if len(args) == 1:
+                # container with single type argument
+                (
+                    inner_unwrapped,
+                    inner_container_meta,
+                    inner_element_meta,
+                ) = extract_annotated_metadata(args[0])
+                element_metadata.extend(inner_element_meta)
+                # NOTE inner_container_meta would apply to nested containers, which we treat as elements
+
+                # reconstruct the container type with unwrapped inner type
+                if origin is list:
+                    return (
+                        list[inner_unwrapped],
+                        container_metadata,
+                        element_metadata,
+                    )
+                elif origin is set:
+                    return (
+                        set[inner_unwrapped],
+                        container_metadata,
+                        element_metadata,
+                    )
+                elif origin is tuple:
+                    if len(args) == 2 and args[1] is Ellipsis:
+                        return (
+                            tuple[inner_unwrapped, ...],
+                            container_metadata,
+                            element_metadata,
+                        )
+                    else:
+                        return (
+                            tuple[inner_unwrapped],
+                            container_metadata,
+                            element_metadata,
+                        )
+                elif origin is frozenset:
+                    return (
+                        frozenset[inner_unwrapped],
+                        container_metadata,
+                        element_metadata,
+                    )
+
+        # check Union types (including Optional)
+        elif introspection.is_union_origin(origin):
+            args = get_args(ann)
+            unwrapped_args = []
+            for arg in args:
+                (
+                    unwrapped_arg,
+                    arg_container_meta,
+                    arg_element_meta,
+                ) = extract_annotated_metadata(arg)
+                unwrapped_args.append(unwrapped_arg)
+                container_metadata.extend(arg_container_meta)
+                element_metadata.extend(arg_element_meta)
+            # Build a typing.Union to satisfy identity expectations and unwrap Annotated members
+            return (
+                Union[tuple(unwrapped_args)],
+                container_metadata,
+                element_metadata,
+            )
+
+        # Literal type, e.g. Literal[1,2], Literal['a','b']
+        elif typing_objects.is_literal(origin):
+            allowed = list(get_args(ann))
+            if not allowed:
+                raise UnsupportedFieldTypeError("<unknown>", ann, "Empty Literal")
+            base_types = {type(v) for v in allowed}
+            if base_types <= {bool}:
+                base_type = bool
+            elif base_types <= {str}:
+                base_type = str
+            elif base_types <= {int} or base_types <= {bool, int}:
+                base_type = int
+            elif base_types <= {float}:
+                base_type = float
+            else:
+                raise UnsupportedFieldTypeError(
+                    "<unknown>",
+                    ann,
+                    "Literal must be homogeneous of str/int/float/bool",
+                )
+            element_metadata.append(EnumConstraint(allowed))
+            return base_type, container_metadata, element_metadata
+
+        # not an Annotated type or container with Annotated
+        return ann, container_metadata, element_metadata
+
+    def process_annotation(ann: Any) -> Type:
+        # first, extract any Annotated metadata recursively
+        (
+            unwrapped_ann,
+            container_metadata,
+            element_metadata,
+        ) = extract_annotated_metadata(ann)
+
+        # process the unwrapped annotation
+        ann_type = type(unwrapped_ann)
+
+        # bare types: int, str, float, bool
+        if ann_type is type:
+            if unwrapped_ann in (int, str, float, bool):
+                return unwrapped_ann
+            else:
+                # this is most likely a `set`, `list`, `tuple`, `dict` or a `NoneType` by themselves
+                if unwrapped_ann in (set, list, tuple, dict):
+                    raise FieldProcessingError(
+                        f"Unparameterised container type for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc."
+                    )
+                else:
+                    raise FieldProcessingError(
+                        f"Unsupported type as annotation for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers."
+                    )
+
+        # Pydantic BaseModel subclasses (includes GraphBaseModel)
+        if isinstance(unwrapped_ann, type) and issubclass(unwrapped_ann, BaseModel):
+            return unwrapped_ann
+
+        # enum.EnumType
+        if ann_type is enum.EnumType:
+            return unwrapped_ann
+
+        # special types: Any, Self, Literal
+        # TODO Any type, in theory should be handled as a Union of GraphBaseModel and primitive types
+        if typing_objects.is_any(unwrapped_ann):
+            raise UnsupportedFieldTypeError(field_name, unwrapped_ann, "Any type")
+        # TODO Self type, which is a special case of ForwardRef
+        # it means that the field is a reference to the same class
+        if typing_objects.is_self(unwrapped_ann):
+            raise UnsupportedFieldTypeError(field_name, unwrapped_ann, "Self type")
+
+        # generic types: Union, List, Set, Tuple, Dict, etc.
+        origin = get_origin(unwrapped_ann)
+        # Union type, e.g. Union[int, str], Optional[int], Union[int, str, None], etc.
+        # `Union[int, str, None]` is the same as `Optional[Union[int, str]]`
+        if introspection.is_union_origin(origin):
+            args = get_args(unwrapped_ann)
+            none_type = type(None)
+            non_none_args = tuple([arg for arg in args if arg is not none_type])
+            if len(non_none_args) == len(args):
+                # no Optional component: always return typing.Union alias
+                return Union[non_none_args]
+            if non_none_args:
+                if len(non_none_args) == 1:
+                    # single type but could be container type, so we need to process it again
+                    return process_annotation(non_none_args[0])
+                else:
+                    # this is a union of multiple types, e.g. Union[int, str]
+                    return Union[non_none_args]
+
+        # Literal type, e.g. Literal[1, 2, 3], Literal['a', 'b', 'c'], etc.
+        if typing_objects.is_literal(origin):
+            # Extract allowed values and ensure homogeneous base type
+            allowed = list(get_args(unwrapped_ann))
+            if not allowed:
+                raise UnsupportedFieldTypeError(
+                    field_name, unwrapped_ann, "Empty Literal"
+                )
+            base_types = {type(v) for v in allowed}
+            # Allow bool/int/float/str; note bool is subclass of int, so check bool first
+            if base_types <= {bool}:
+                base_type = bool
+            elif base_types <= {str}:
+                base_type = str
+            elif base_types <= {int} or base_types <= {bool, int}:
+                base_type = int
+            elif base_types <= {float}:
+                base_type = float
+            else:
+                raise UnsupportedFieldTypeError(
+                    field_name,
+                    unwrapped_ann,
+                    "Literal must be homogeneous of str/int/float/bool",
+                )
+            # Attach enumeration constraint to element metadata; caller will merge this upward
+            element_metadata.append(EnumConstraint(allowed))
+            return base_type
+
+        # Container and generic types via origin detection (robust across typing aliases)
+        origin = get_origin(unwrapped_ann)
+        if origin is not None:
+            # Dict/Mapping types are not implemented
+            # TODO handle dict and complex tuple
+            # TODO handle non-set as rdf:List or rdf:Seq
+            if origin in (dict, collections.abc.Mapping):
+                raise UnsupportedFieldTypeError(field_name, unwrapped_ann, "dict type")
+            # Tuple types: allow Tuple[T, ...] and homogeneous fixed-length tuples
+            if origin is tuple:
+                args = get_args(unwrapped_ann)
+                if len(args) == 2 and args[1] is Ellipsis:
+                    # Tuple[T, ...] supported; element type handled by recursive return below
+                    pass
+                elif len(args) >= 1:
+                    processed_first = process_annotation(args[0])
+                    for a in args[1:]:
+                        if process_annotation(a) is not processed_first:
+                            raise UnsupportedFieldTypeError(
+                                field_name,
+                                unwrapped_ann,
+                                "heterogeneous fixed-length tuple not supported; use homogeneous types",
+                            )
+                    # homogeneous fixed-length tuple supported
+                else:
+                    # bare tuple should have been caught earlier as unparameterised container
+                    raise FieldProcessingError(
+                        f"Unparameterised container type for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc."
+                    )
+
+            # For other containers (list, set, frozenset, Sequence, Set, etc.), reduce to element type
+            args = get_args(unwrapped_ann)
+            if args:
+                return process_annotation(args[0])
+            # No args implies unparameterised generic; raise a clear error
+            from typing import (
+                _SpecialGenericAlias as _StdSpecialGenericAlias,
+                _TupleType as _StdTupleType,
+            )  # type: ignore
+
+            if ann_type in (_StdSpecialGenericAlias, _StdTupleType):
+                raise FieldProcessingError(
+                    f"Unsupported type as annotation for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. If it's a container type (e.g. `Tuple`, `List`, `Set`, `Dict`, etc.), please consider adding a type hint like `List[int]`, `Set[str]`, etc."
+                )
+
+        # if the code reaches here, it means that the annotation is not processed correctly
+        raise FieldProcessingError(
+            f"Unsupported type as annotation for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers."
+        )
+
+    # parse the metadata for cardinality
+    # example: FieldInfo(annotation=int, required=True, metadata=[MinLen(min_length=1), MaxLen(max_length=5), Len(min_length=0, max_length=6)])
+    def process_metadata(
+        metadata: List[Any], min_card: int = 0, max_card: int = float("inf")
+    ) -> Tuple[int, int]:
+        for item in metadata:
+            if isinstance(item, Len):
+                # this is a length constraint
+                if item.min_length is not None:
+                    min_card = max(min_card, item.min_length)
+                if item.max_length is not None:
+                    max_card = min(max_card, item.max_length)
+            elif isinstance(item, MinLen):
+                # this is a minimum length constraint
+                if item.min_length is not None:
+                    min_card = max(min_card, item.min_length)
+            elif isinstance(item, MaxLen):
+                # this is a maximum length constraint
+                if item.max_length is not None:
+                    max_card = min(max_card, item.max_length)
+            else:
+                # this is not a cardinality constraint, so we ignore it
+                pass
+        if min_card > max_card:
+            raise FieldProcessingError(
+                f"Invalid cardinality constraints for field '{field_name}': min_cardinality ({min_card}) cannot be greater than max_cardinality ({max_card}). Metadata: {metadata}"
+            )
+        return min_card, max_card
+
+    # extract all metadata from nested Annotated types
+    (
+        unwrapped_annotation,
+        container_metadata,
+        element_metadata,
+    ) = extract_annotated_metadata(annotation)
+
+    # check if the original annotation (before unwrapping) represents a container type
+    # We need to look at the structure to determine if we have a container
+    original_is_container = False
+
+    # check if the original annotation is an Annotated container
+    if get_origin(annotation) is Annotated:
+        # get the first argument which is the actual type
+        args = get_args(annotation)
+        if len(args) >= 1:
+            inner_type = args[0]
+            if get_origin(inner_type) in (
+                list,
+                set,
+                tuple,
+                frozenset,
+                List,
+                Set,
+                Tuple,
+            ):
+                original_is_container = True
+    # check if the original annotation is directly a container type
+    elif get_origin(annotation) in (
+        list,
+        set,
+        tuple,
+        frozenset,
+        List,
+        Set,
+        Tuple,
+    ):
+        original_is_container = True
+    # check if the unwrapped annotation is a container type
+    elif get_origin(unwrapped_annotation) in (
+        list,
+        set,
+        tuple,
+        frozenset,
+        List,
+        Set,
+        Tuple,
+    ):
+        original_is_container = True
+    # check if this is a Union/Optional containing a container type
+    elif introspection.is_union_origin(get_origin(unwrapped_annotation)):
+        # check if any of the Union arguments (after unwrapping) is a container
+        union_args = get_args(unwrapped_annotation)
+        for union_arg in union_args:
+            if union_arg is not type(None):  # skip None type
+                if get_origin(union_arg) in (
+                    list,
+                    set,
+                    tuple,
+                    frozenset,
+                    List,
+                    Set,
+                    Tuple,
+                ):
+                    original_is_container = True
+                    break
+
+    # for container types, use container_metadata for cardinality constraints
+    # for non-container types, combine field metadata with element metadata
+    # NOTE element_metadata contains constraints for the elements inside containers
+    if original_is_container:
+        # this is a container type - use container metadata for cardinality
+        cardinality_metadata = list(field_info.metadata) + container_metadata
+    else:
+        # this is not a container type - use field metadata plus element metadata
+        cardinality_metadata = list(field_info.metadata) + element_metadata
+        # for non-container types, field_info.metadata should also be included in element_metadata
+        # this handles cases like Annotated[int, Field(gt=0, le=10)] where Pydantic has
+        # unwrapped the annotation to int and moved constraints to field_info.metadata
+        element_metadata.extend(field_info.metadata)
+
+    # process the unwrapped annotation to get the base type
+    unpacked_type = process_annotation(unwrapped_annotation)
+
+    # Determine cardinality based on unwrapped annotation structure
+    min_card, max_card = 1, 1
+    origin = get_origin(unwrapped_annotation)
+    # Container types
+    if origin in (list, set, frozenset, tuple) or origin in (
+        collections.abc.Sequence,
+        collections.abc.Set,
+    ):
+        if origin is tuple:
+            args = get_args(unwrapped_annotation)
+            if len(args) == 2 and args[1] is Ellipsis:
+                # variable-length tuple: at least one element
+                min_card, max_card = 1, float("inf")
+            elif len(args) >= 1:
+                # fixed-length tuple: exact cardinality equals number of elements
+                min_card = max_card = len(args)
+            else:
+                raise FieldProcessingError(
+                    f"Unsupported bare tuple for field (name: {field_name}, annotation: {unwrapped_annotation}). Provide type arguments, e.g. tuple[int, ...] or tuple[int, int]."
+                )
+        else:
+            # list/set/frozenset: respect container-level constraints (default 0..inf)
+            min_card, max_card = process_metadata(cardinality_metadata)
+    # Optional/Union types
+    elif introspection.is_union_origin(origin):
+        args = get_args(unwrapped_annotation)
+        non_none_args = tuple(a for a in args if a is not type(None))
+        if len(non_none_args) == len(args):
+            # plain union without None
+            min_card, max_card = 1, 1
+        else:
+            # Optional[...] cases
+            if len(non_none_args) == 1:
+                inner_origin = get_origin(non_none_args[0])
+                if inner_origin in (list, set, frozenset, tuple):
+                    # Optional[Container[T]]: use container constraints for cardinality
+                    min_card, max_card = process_metadata(cardinality_metadata)
+                else:
+                    # Optional[Scalar]: 0..1
+                    min_card, max_card = 0, 1
+            else:
+                # Optional[Union[T1, T2, ...]]: still 0..1
+                min_card, max_card = 0, 1
+    else:
+        # basic types and models: 1..1
+        min_card, max_card = 1, 1
+
+    return unpacked_type, min_card, max_card, element_metadata

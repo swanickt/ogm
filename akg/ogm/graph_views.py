@@ -5,8 +5,11 @@ from typing import Any, Dict, List, Set, Tuple
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import RDF, RDFS
 
+import akg.ogm.utils as ogm_utils
+
+
 # This module provides pure helpers used by GraphBaseModel to avoid circular imports.
-# Callers must pass in necessary callbacks/types (e.g., cast functions, tuple detection) explicitly.
+# It relies on shared utils for literal creation and IRI handling; no callback injection required.
 
 
 def parse_rdf_list_to_tuple(g: Graph, head: Any) -> Tuple[Any, ...]:
@@ -28,13 +31,13 @@ def parse_rdf_list_to_tuple(g: Graph, head: Any) -> Tuple[Any, ...]:
 
 
 def build_rdf_list(
-    g: Graph, subject: URIRef, predicate: URIRef, seq: List[Any], make_literal
+    g: Graph, subject: URIRef, predicate: URIRef, seq: List[Any]
 ) -> None:
     head = BNode()
     g.add((subject, predicate, head))
     current = head
     for i, item in enumerate(seq):
-        lit = make_literal(item)
+        lit = ogm_utils.make_literal(item)
         g.add((current, RDF.first, lit))
         if i < len(seq) - 1:
             nxt = BNode()
@@ -155,10 +158,8 @@ def build_subject_graph_from_mapping(
     subject_iri: str,
     irirefs: Dict[str, str],
     property_lookup,
-    make_literal,
     rdf_type_iri: str,
     is_tuple_field,
-    trim_iri=lambda x: x,
 ) -> Graph:
     g = Graph()
     s = URIRef(subject_iri)
@@ -175,10 +176,10 @@ def build_subject_graph_from_mapping(
             and hasattr(prop, "__mro__")
             and any(c.__name__ == "ObjectProperty" for c in prop.__mro__)
         ):
-            objs = fetched_to_set(val)
+            objs = ogm_utils.to_set(val)
             for o in objs:
                 iri = getattr(o, "instance_iri", None) or str(o)
-                g.add((s, pred, URIRef(trim_iri(iri))))
+                g.add((s, pred, URIRef(ogm_utils.trim_iri(iri))))
         else:
             if is_tuple_field(f):
                 seq = None
@@ -192,28 +193,18 @@ def build_subject_graph_from_mapping(
                     seq = [val]
                 if seq is None:
                     continue
-                build_rdf_list(g, s, pred, seq, make_literal)
+                build_rdf_list(g, s, pred, seq)
             else:
-                for item in fetched_to_set(val):
-                    g.add((s, pred, make_literal(item)))
+                for item in ogm_utils.to_set(val):
+                    g.add((s, pred, ogm_utils.make_literal(item)))
 
     labels = fetched.get("rdfs_label")
     if labels is not None:
-        for lab in fetched_to_set(labels):
+        for lab in ogm_utils.to_set(labels):
             g.add((s, RDFS.label, Literal(lab)))
     comments = fetched.get("rdfs_comment")
     if comments is not None:
-        for com in fetched_to_set(comments):
+        for com in ogm_utils.to_set(comments):
             g.add((s, RDFS.comment, Literal(com)))
 
     return g
-
-
-def fetched_to_set(p):
-    if p:
-        if isinstance(p, (set, frozenset)):
-            return set(p)
-        if isinstance(p, (list, tuple)):
-            return set(p)
-        return {p}
-    return set()

@@ -14,10 +14,6 @@ from typing import (
     Type,
     TypeVar,
     Union,
-    _GenericAlias,
-    _SpecialGenericAlias,
-    _TupleType,
-    _UnionGenericAlias,
     get_args,
     get_origin,
 )
@@ -51,11 +47,8 @@ try:
     from typing_extensions import ParamSpec, Self
 except ImportError:
     ParamSpec = TypeVar
-import collections
-import types
 
-from annotated_types import Len, MaxLen, MinLen
-from typing_inspection import introspection, typing_objects
+from typing_inspection import introspection
 
 # Type variables for better type inference
 GraphBaseModelT = TypeVar("GraphBaseModelT", bound="GraphBaseModel")
@@ -67,11 +60,9 @@ import enum
 import hashlib
 import math
 import time
-import uuid
 import warnings
 from datetime import datetime
 
-import rdflib
 from pydantic import (
     BaseModel,
     Field,
@@ -80,45 +71,18 @@ from pydantic import (
     create_model,
 )
 from pydantic.errors import PydanticUndefinedAnnotation
-from pydantic.fields import FieldInfo
 from pydantic.json_schema import SkipJsonSchema
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
 
 from akg.ogm.exceptions import (
-    FieldProcessingError,
     ShallowObjectError,
-    UnsupportedFieldTypeError,
 )
 from akg.query import QueryClient
-from .utils import (
-    make_literal as _make_literal,
-    coerce_scalar as _coerce_scalar,
-    shape_from_annotation as _shape_from_annotation,
-)
-from .graph_views import (
-    scope_graph_for_depth as _scope_graph_for_depth,
-    parse_rdf_list_to_tuple as _parse_rdf_list_to_tuple_helper,
-    extract_field_values_from_subject_graph as _extract_field_values_helper,
-    build_subject_graph_from_mapping as _build_subject_graph_helper,
-)
-from .diff import collect_diff_to_graph as _collect_diff_to_graph_helper
-from .reconcile import (
-    update_according_to_fetch as _update_according_to_fetch_helper,
-)
-
-
-class EnumConstraint:
-    """Lightweight constraint to represent typing.Literal enumerations.
-
-    Stored in constraint metadata so that OWL export can emit owl:oneOf for datatypes.
-    """
-
-    __slots__ = ("values",)
-
-    def __init__(self, values: List[Any]):
-        # store as tuple for immutability during export/aggregation
-        self.values = tuple(values)
+import akg.ogm.utils as ogm_utils
+import akg.ogm.graph_views as ogm_graph_views
+import akg.ogm.diff as ogm_diff
+import akg.ogm.reconcile as ogm_reconcile
 
 
 class ObjectState(enum.Enum):
@@ -140,744 +104,6 @@ W3C_TIME = "http://www.w3.org/2006/time#"
 
 T = TypeVar("T")
 """ A type variable to represent any type in Python. This is used as placeholder for any concept in the ontologies. """
-
-
-def _check_valid_url(url: str) -> str:
-    if url.startswith("http://") or url.startswith("https://"):
-        return url if url[-1] in ["/", "#"] else url + "/"
-    else:
-        raise Exception(
-            "The provide url for namespace should start with either 'http://' or 'https://'."
-        )
-
-
-def _construct_namespace_iri(base_url: str, namespace: str) -> str:
-    return (
-        f"{_check_valid_url(base_url)}{namespace}"
-        if namespace is not None
-        else base_url
-    )
-
-
-def _construct_rdf_type(namespace_iri: str, class_name: str) -> str:
-    return f"{_check_valid_url(namespace_iri)}{class_name}"
-
-
-def _init_instance_iri(namespace_iri: str, class_name: str) -> str:
-    return f"{_construct_rdf_type(namespace_iri, class_name)}_{str(uuid.uuid4())}"
-
-
-def _trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
-    if isinstance(iri, list):
-        for i in range(len(iri)):
-            iri[i] = _trim_iri(iri[i])
-    else:
-        iri = iri.strip().lstrip("<").rstrip(">")
-    return iri
-
-
-def _to_set(p):
-    if bool(p):
-        if isinstance(p, (set, frozenset)):
-            p_set = set(p)
-        elif isinstance(p, (list, tuple)):
-            p_set = set(p)
-        else:
-            p_set = set([p])
-    else:
-        p_set = set()
-    return p_set
-
-
-_list = copy.deepcopy(rdflib.term._GenericPythonToXSDRules)
-for pType, (castFunc, dType) in _list:
-    if pType == str:
-        _list.remove((pType, (castFunc, dType)))
-        _list.append((pType, (castFunc, XSD.string.toPython())))
-
-
-def _castPythonToXSD(python_clz):
-    for pType, (castFunc, dType) in _list:
-        if python_clz == pType:
-            return dType
-
-
-def _is_tuple_annotation(ann: Any) -> Tuple[bool, Optional[Tuple[Any, ...]]]:
-    """Detect whether a type annotation denotes a tuple (possibly wrapped in Optional/Union).
-
-    Returns (True, tuple_args) where tuple_args are the args of the tuple annotation when detected,
-    otherwise (False, None).
-    """
-    try:
-        origin = get_origin(ann)
-        if origin is tuple:
-            return True, get_args(ann)
-        if introspection.is_union_origin(origin):
-            for arg in get_args(ann):
-                if get_origin(arg) is tuple:
-                    return True, get_args(arg)
-        return False, None
-    except Exception:
-        return False, None
-
-
-def _tuple_element_type_from_args(tuple_args: Tuple[Any, ...]) -> Optional[Any]:
-    """Given typing.get_args() of a tuple annotation, infer a single element type for coercion.
-
-    For Tuple[T, ...] or Tuple[T, T, ...] we return the first element type; for empty, None.
-    """
-    if not tuple_args:
-        return None
-    # Variable-length tuple like Tuple[T, ...]
-    if len(tuple_args) == 2 and tuple_args[1] is Ellipsis:
-        return tuple_args[0]
-    # Fixed-length: assume homogeneous and use first
-    return tuple_args[0]
-
-
-def create_owl_datatype_restriction(
-    g: Graph, base_datatype: URIRef, constraints: List[Any]
-) -> URIRef:
-    if not constraints:
-        return base_datatype
-
-    # create blank node for the restriction
-    restriction = BNode()
-    g.add((restriction, RDF.type, RDFS.Datatype))
-    g.add((restriction, RDF.type, OWL.Restriction))
-    g.add((restriction, OWL.onDatatype, base_datatype))
-
-    # create list of restrictions
-    restrictions_list = BNode()
-    g.add((restriction, OWL.withRestrictions, restrictions_list))
-
-    restriction_nodes = []
-    for constraint in constraints:
-        constraint_node = BNode()
-        restriction_nodes.append(constraint_node)
-
-        # handle different types of constraints
-        if hasattr(constraint, "gt"):
-            # greater than (exclusive)
-            g.add(
-                (
-                    constraint_node,
-                    XSD.minExclusive,
-                    Literal(constraint.gt, datatype=base_datatype),
-                )
-            )
-        elif hasattr(constraint, "ge"):
-            # greater than or equal (inclusive)
-            g.add(
-                (
-                    constraint_node,
-                    XSD.minInclusive,
-                    Literal(constraint.ge, datatype=base_datatype),
-                )
-            )
-        elif hasattr(constraint, "lt"):
-            # less than (exclusive)
-            g.add(
-                (
-                    constraint_node,
-                    XSD.maxExclusive,
-                    Literal(constraint.lt, datatype=base_datatype),
-                )
-            )
-        elif hasattr(constraint, "le"):
-            # less than or equal (inclusive)
-            g.add(
-                (
-                    constraint_node,
-                    XSD.maxInclusive,
-                    Literal(constraint.le, datatype=base_datatype),
-                )
-            )
-        elif hasattr(constraint, "min_length"):
-            # string minimum length
-            g.add(
-                (
-                    constraint_node,
-                    XSD.minLength,
-                    Literal(constraint.min_length, datatype=XSD.nonNegativeInteger),
-                )
-            )
-        elif hasattr(constraint, "max_length"):
-            # string maximum length
-            g.add(
-                (
-                    constraint_node,
-                    XSD.maxLength,
-                    Literal(constraint.max_length, datatype=XSD.nonNegativeInteger),
-                )
-            )
-        elif hasattr(constraint, "pattern"):
-            # regular expression pattern
-            g.add((constraint_node, XSD.pattern, Literal(constraint.pattern)))
-
-    # create rdf list for restrictions
-    if restriction_nodes:
-        current_list_node = restrictions_list
-        for i, node in enumerate(restriction_nodes):
-            g.add((current_list_node, RDF.first, node))
-            if i < len(restriction_nodes) - 1:
-                next_list_node = BNode()
-                g.add((current_list_node, RDF.rest, next_list_node))
-                current_list_node = next_list_node
-            else:
-                g.add((current_list_node, RDF.rest, RDF.nil))
-    else:
-        g.add((restrictions_list, RDF.rest, RDF.nil))
-
-    return restriction
-
-
-def create_owl_data_one_of(g: Graph, values: List[Any]) -> URIRef:
-    """Create an OWL data range using owl:oneOf with the given literal values.
-
-    Returns a blank node representing the data range that can be used as rdfs:range.
-    """
-    # blank node for data range
-    data_range = BNode()
-    g.add((data_range, RDF.type, RDFS.Datatype))
-
-    # create rdf:List of literals
-    one_of_list = BNode()
-    g.add((data_range, OWL.oneOf, one_of_list))
-
-    # ensure uniqueness while preserving order
-    seen = set()
-    literal_nodes = []
-    for v in values:
-        key = (type(v), v)
-        if key in seen:
-            continue
-        seen.add(key)
-        dtype = _castPythonToXSD(type(v))
-        literal_nodes.append(Literal(v, datatype=dtype))
-
-    # build RDF list
-    if literal_nodes:
-        current = one_of_list
-        for i, lit in enumerate(literal_nodes):
-            g.add((current, RDF.first, lit))
-            if i < len(literal_nodes) - 1:
-                nxt = BNode()
-                g.add((current, RDF.rest, nxt))
-                current = nxt
-            else:
-                g.add((current, RDF.rest, RDF.nil))
-    else:
-        # empty enumeration should not happen; still close the list properly
-        g.add((one_of_list, RDF.rest, RDF.nil))
-
-    return data_range
-
-
-def unpack_field_info(field_name: str, field_info: FieldInfo):
-    # TODO handle:
-    # [] default values
-    annotation = field_info.annotation
-
-    def extract_annotated_metadata(
-        ann: Any,
-    ) -> Tuple[Any, List[Any], List[Any]]:
-        """
-        Extract metadata from Annotated types, separating container-level and element-level metadata.
-
-        Returns:
-            Tuple[Any, List[Any], List[Any]]: (unwrapped_type, container_metadata, element_metadata)
-            - unwrapped_type: The base type with all Annotated wrappers removed
-            - container_metadata: Metadata that applies to the container (e.g., list length constraints)
-            - element_metadata: Metadata that applies to the elements (e.g., string length constraints)
-        """
-        container_metadata = []
-        element_metadata = []
-
-        # check if this is an Annotated type
-        if get_origin(ann) is Annotated:
-            args = get_args(ann)
-            if len(args) >= 2:
-                # first arg is the actual type, rest are metadata
-                inner_type = args[0]
-                current_metadata = []
-
-                # process metadata items, extracting from FieldInfo objects
-                for metadata_item in args[1:]:
-                    if isinstance(metadata_item, FieldInfo):
-                        # extract metadata from FieldInfo object
-                        current_metadata.extend(metadata_item.metadata)
-                    else:
-                        current_metadata.append(metadata_item)
-
-                # check if inner_type is a container type
-                inner_origin = get_origin(inner_type)
-                if inner_origin in (list, set, tuple, frozenset):
-                    # this is a container-level annotation like Annotated[list[...], Field(...)]
-                    # the metadata applies to the container itself (cardinality constraints)
-                    container_metadata.extend(current_metadata)
-
-                    # recursively process the container's inner type
-                    container_args = get_args(inner_type)
-                    if len(container_args) == 1:
-                        (
-                            inner_unwrapped,
-                            inner_container_meta,
-                            inner_element_meta,
-                        ) = extract_annotated_metadata(container_args[0])
-                        element_metadata.extend(inner_element_meta)
-                        # NOTE we don't extend container_metadata with inner_container_meta
-                        # because inner containers would be treated as elements at this level
-
-                        # reconstruct the container type with unwrapped inner type
-                        if inner_origin is list:
-                            unwrapped_type = list[inner_unwrapped]
-                        elif inner_origin is set:
-                            unwrapped_type = set[inner_unwrapped]
-                        elif inner_origin is tuple:
-                            if (
-                                len(container_args) == 2
-                                and container_args[1] is Ellipsis
-                            ):
-                                unwrapped_type = tuple[inner_unwrapped, ...]
-                            else:
-                                unwrapped_type = tuple[inner_unwrapped]
-                        elif inner_origin is frozenset:
-                            unwrapped_type = frozenset[inner_unwrapped]
-
-                        return (
-                            unwrapped_type,
-                            container_metadata,
-                            element_metadata,
-                        )
-                    else:
-                        # container without type args or complex tuple
-                        return inner_type, container_metadata, element_metadata
-                else:
-                    # this is an element-level annotation like Annotated[int, Field(...)]
-                    # the metadata applies to the element itself
-                    element_metadata.extend(current_metadata)
-
-                    # recursively process the inner type
-                    (
-                        inner_unwrapped,
-                        inner_container_meta,
-                        inner_element_meta,
-                    ) = extract_annotated_metadata(inner_type)
-                    element_metadata.extend(inner_element_meta)
-                    container_metadata.extend(inner_container_meta)
-
-                    return (
-                        inner_unwrapped,
-                        container_metadata,
-                        element_metadata,
-                    )
-
-        # check if this is a container type that might contain Annotated types
-        origin = get_origin(ann)
-        if origin in (list, set, tuple, frozenset) and hasattr(ann, "__args__"):
-            args = get_args(ann)
-            if len(args) == 1:
-                # container with single type argument
-                (
-                    inner_unwrapped,
-                    inner_container_meta,
-                    inner_element_meta,
-                ) = extract_annotated_metadata(args[0])
-                element_metadata.extend(inner_element_meta)
-                # NOTE inner_container_meta would apply to nested containers, which we treat as elements
-
-                # reconstruct the container type with unwrapped inner type
-                if origin is list:
-                    return (
-                        list[inner_unwrapped],
-                        container_metadata,
-                        element_metadata,
-                    )
-                elif origin is set:
-                    return (
-                        set[inner_unwrapped],
-                        container_metadata,
-                        element_metadata,
-                    )
-                elif origin is tuple:
-                    if len(args) == 2 and args[1] is Ellipsis:
-                        return (
-                            tuple[inner_unwrapped, ...],
-                            container_metadata,
-                            element_metadata,
-                        )
-                    else:
-                        return (
-                            tuple[inner_unwrapped],
-                            container_metadata,
-                            element_metadata,
-                        )
-                elif origin is frozenset:
-                    return (
-                        frozenset[inner_unwrapped],
-                        container_metadata,
-                        element_metadata,
-                    )
-
-        # check Union types (including Optional)
-        elif introspection.is_union_origin(origin):
-            args = get_args(ann)
-            unwrapped_args = []
-            for arg in args:
-                (
-                    unwrapped_arg,
-                    arg_container_meta,
-                    arg_element_meta,
-                ) = extract_annotated_metadata(arg)
-                unwrapped_args.append(unwrapped_arg)
-                container_metadata.extend(arg_container_meta)
-                element_metadata.extend(arg_element_meta)
-            # Build a typing.Union to satisfy identity expectations and unwrap Annotated members
-            return (
-                Union[tuple(unwrapped_args)],
-                container_metadata,
-                element_metadata,
-            )
-
-        # Literal type, e.g. Literal[1,2], Literal['a','b']
-        elif typing_objects.is_literal(origin):
-            allowed = list(get_args(ann))
-            if not allowed:
-                raise UnsupportedFieldTypeError("<unknown>", ann, "Empty Literal")
-            base_types = {type(v) for v in allowed}
-            if base_types <= {bool}:
-                base_type = bool
-            elif base_types <= {str}:
-                base_type = str
-            elif base_types <= {int} or base_types <= {bool, int}:
-                base_type = int
-            elif base_types <= {float}:
-                base_type = float
-            else:
-                raise UnsupportedFieldTypeError(
-                    "<unknown>",
-                    ann,
-                    "Literal must be homogeneous of str/int/float/bool",
-                )
-            element_metadata.append(EnumConstraint(allowed))
-            return base_type, container_metadata, element_metadata
-
-        # not an Annotated type or container with Annotated
-        return ann, container_metadata, element_metadata
-
-    def process_annotation(ann: Any) -> Type:
-        # first, extract any Annotated metadata recursively
-        (
-            unwrapped_ann,
-            container_metadata,
-            element_metadata,
-        ) = extract_annotated_metadata(ann)
-
-        # process the unwrapped annotation
-        ann_type = type(unwrapped_ann)
-
-        # bare types: int, str, float, bool
-        if ann_type is type:
-            if unwrapped_ann in (int, str, float, bool):
-                return unwrapped_ann
-            else:
-                # this is most likely a `set`, `list`, `tuple`, `dict` or a `NoneType` by themselves
-                if unwrapped_ann in (set, list, tuple, dict):
-                    raise FieldProcessingError(
-                        f"Unparameterised container type for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc."
-                    )
-                else:
-                    raise FieldProcessingError(
-                        f"Unsupported type as annotation for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers."
-                    )
-
-        # GraphBaseModel subclasses and pydantic.BaseModel subclasses
-        if ann_type in (type(GraphBaseModel), type(BaseModel)):
-            return unwrapped_ann
-
-        # enum.EnumType
-        if ann_type is enum.EnumType:
-            return unwrapped_ann
-
-        # special types: Any, Self, Literal
-        # TODO Any type, in theory should be handled as a Union of GraphBaseModel and primitive types
-        if typing_objects.is_any(unwrapped_ann):
-            raise UnsupportedFieldTypeError(field_name, unwrapped_ann, "Any type")
-        # TODO Self type, which is a special case of ForwardRef
-        # it means that the field is a reference to the same class
-        if typing_objects.is_self(unwrapped_ann):
-            raise UnsupportedFieldTypeError(field_name, unwrapped_ann, "Self type")
-
-        # generic types: Union, List, Set, Tuple, Dict, etc.
-        origin = get_origin(unwrapped_ann)
-        # Union type, e.g. Union[int, str], Optional[int], Union[int, str, None], etc.
-        # `Union[int, str, None]` is the same as `Optional[Union[int, str]]`
-        if introspection.is_union_origin(origin):
-            args = get_args(unwrapped_ann)
-            none_type = type(None)
-            non_none_args = tuple([arg for arg in args if arg is not none_type])
-            if len(non_none_args) == len(args):
-                # no Optional component: always return typing.Union alias
-                return Union[non_none_args]
-            if non_none_args:
-                if len(non_none_args) == 1:
-                    # single type but could be container type, so we need to process it again
-                    return process_annotation(non_none_args[0])
-                else:
-                    # this is a union of multiple types, e.g. Union[int, str]
-                    return Union[non_none_args]
-
-        # Literal type, e.g. Literal[1, 2, 3], Literal['a', 'b', 'c'], etc.
-        if typing_objects.is_literal(origin):
-            # Extract allowed values and ensure homogeneous base type
-            allowed = list(get_args(unwrapped_ann))
-            if not allowed:
-                raise UnsupportedFieldTypeError(
-                    field_name, unwrapped_ann, "Empty Literal"
-                )
-            base_types = {type(v) for v in allowed}
-            # Allow bool/int/float/str; note bool is subclass of int, so check bool first
-            if base_types <= {bool}:
-                base_type = bool
-            elif base_types <= {str}:
-                base_type = str
-            elif base_types <= {int} or base_types <= {bool, int}:
-                base_type = int
-            elif base_types <= {float}:
-                base_type = float
-            else:
-                raise UnsupportedFieldTypeError(
-                    field_name,
-                    unwrapped_ann,
-                    "Literal must be homogeneous of str/int/float/bool",
-                )
-            # Attach enumeration constraint to element metadata; caller will merge this upward
-            element_metadata.append(EnumConstraint(allowed))
-            return base_type
-
-        # supposedly, we have a container type here
-        # types.GenericAlias: list[...], set[...], tuple[...], dict[...], collections.abc.Sequence[...], collections.abc.Set[...]
-        if ann_type in (_GenericAlias, types.GenericAlias):
-            # they are all container types
-            # typing._GenericAlias: List[...], Set[...], Tuple[...]
-            # TODO handle dict and complex tuple
-            # TODO handle non-set as rdf:List or rdf:Seq
-            if get_origin(unwrapped_ann) in (dict, collections.abc.Mapping):
-                raise UnsupportedFieldTypeError(field_name, unwrapped_ann, "dict type")
-            elif get_origin(unwrapped_ann) is tuple:
-                args = get_args(unwrapped_ann)
-                # Allow Tuple[T, ...] (variable length) and Tuple[T] (singleton)
-                if len(args) == 2 and args[1] is Ellipsis:
-                    pass  # supported
-                elif len(args) >= 1:
-                    # Support fixed-length homogeneous tuples like Tuple[T, T, T]
-                    # Ensure all element annotations unify to the same processed base type
-                    processed_first = process_annotation(args[0])
-                    for a in args[1:]:
-                        if process_annotation(a) is not processed_first:
-                            raise UnsupportedFieldTypeError(
-                                field_name,
-                                unwrapped_ann,
-                                "heterogeneous fixed-length tuple not supported; use homogeneous types",
-                            )
-                    # supported homogeneous fixed-length tuple
-                else:
-                    # No args implies bare 'tuple' which should have been caught earlier
-                    raise UnsupportedFieldTypeError(
-                        field_name,
-                        unwrapped_ann,
-                        "bare tuple type",
-                    )
-            # if no exceptions are raised, we can assume this is a container type that only has one type argument
-            return process_annotation(get_args(unwrapped_ann)[0])
-        if ann_type in (_SpecialGenericAlias, _TupleType):
-            # this is also a container type, but it is not provided with a type hint
-            # _SpecialGenericAlias: List, Set, Dict
-            # _TupleType: Tuple
-            raise FieldProcessingError(
-                f"Unsupported type as annotation for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. If it's a container type (e.g. `Tuple`, `List`, `Set`, `Dict`, etc.), please consider adding a type hint like `List[int]`, `Set[str]`, etc."
-            )
-
-        # if the code reaches here, it means that the annotation is not processed correctly
-        raise FieldProcessingError(
-            f"Unsupported type as annotation for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers."
-        )
-
-    # parse the metadata for cardinality
-    # example: FieldInfo(annotation=int, required=True, metadata=[MinLen(min_length=1), MaxLen(max_length=5), Len(min_length=0, max_length=6)])
-    def process_metadata(
-        metadata: List[Any], min_card: int = 0, max_card: int = float("inf")
-    ) -> Tuple[int, int]:
-        for item in metadata:
-            if isinstance(item, Len):
-                # this is a length constraint
-                if item.min_length is not None:
-                    min_card = max(min_card, item.min_length)
-                if item.max_length is not None:
-                    max_card = min(max_card, item.max_length)
-            elif isinstance(item, MinLen):
-                # this is a minimum length constraint
-                if item.min_length is not None:
-                    min_card = max(min_card, item.min_length)
-            elif isinstance(item, MaxLen):
-                # this is a maximum length constraint
-                if item.max_length is not None:
-                    max_card = min(max_card, item.max_length)
-            else:
-                # this is not a cardinality constraint, so we ignore it
-                pass
-        if min_card > max_card:
-            raise FieldProcessingError(
-                f"Invalid cardinality constraints for field '{field_name}': min_cardinality ({min_card}) cannot be greater than max_cardinality ({max_card}). Metadata: {metadata}"
-            )
-        return min_card, max_card
-
-    # extract all metadata from nested Annotated types
-    (
-        unwrapped_annotation,
-        container_metadata,
-        element_metadata,
-    ) = extract_annotated_metadata(annotation)
-
-    # check if the original annotation (before unwrapping) represents a container type
-    # We need to look at the structure to determine if we have a container
-    original_is_container = False
-
-    # check if the original annotation is an Annotated container
-    if get_origin(annotation) is Annotated:
-        # get the first argument which is the actual type
-        args = get_args(annotation)
-        if len(args) >= 1:
-            inner_type = args[0]
-            if get_origin(inner_type) in (
-                list,
-                set,
-                tuple,
-                frozenset,
-                List,
-                Set,
-                Tuple,
-            ):
-                original_is_container = True
-    # check if the original annotation is directly a container type
-    elif get_origin(annotation) in (
-        list,
-        set,
-        tuple,
-        frozenset,
-        List,
-        Set,
-        Tuple,
-    ):
-        original_is_container = True
-    # check if the unwrapped annotation is a container type
-    elif get_origin(unwrapped_annotation) in (
-        list,
-        set,
-        tuple,
-        frozenset,
-        List,
-        Set,
-        Tuple,
-    ):
-        original_is_container = True
-    # check if this is a Union/Optional containing a container type
-    elif introspection.is_union_origin(get_origin(unwrapped_annotation)):
-        # check if any of the Union arguments (after unwrapping) is a container
-        union_args = get_args(unwrapped_annotation)
-        for union_arg in union_args:
-            if union_arg is not type(None):  # skip None type
-                if get_origin(union_arg) in (
-                    list,
-                    set,
-                    tuple,
-                    frozenset,
-                    List,
-                    Set,
-                    Tuple,
-                ):
-                    original_is_container = True
-                    break
-
-    # for container types, use container_metadata for cardinality constraints
-    # for non-container types, combine field metadata with element metadata
-    # NOTE element_metadata contains constraints for the elements inside containers
-    if original_is_container:
-        # this is a container type - use container metadata for cardinality
-        cardinality_metadata = list(field_info.metadata) + container_metadata
-    else:
-        # this is not a container type - use field metadata plus element metadata
-        cardinality_metadata = list(field_info.metadata) + element_metadata
-        # for non-container types, field_info.metadata should also be included in element_metadata
-        # this handles cases like Annotated[int, Field(gt=0, le=10)] where Pydantic has
-        # unwrapped the annotation to int and moved constraints to field_info.metadata
-        element_metadata.extend(field_info.metadata)
-
-    # process the unwrapped annotation to get the base type
-    unpacked_type = process_annotation(unwrapped_annotation)
-
-    # default cardinality is [1, 1] for basic types and models
-    min_card, max_card = 1, 1
-    if type(unwrapped_annotation) in (_GenericAlias, types.GenericAlias):
-        # this is a container type, so we need to process the metadata and the type hint
-        # the default cardinality for container types is [0, infinity]
-        if get_origin(unwrapped_annotation) is tuple:
-            args = get_args(unwrapped_annotation)
-            if len(args) == 2 and args[1] is Ellipsis:
-                # Tuple[T, ...]: variable length, use container constraints if any (default 1..inf)
-                min_card, max_card = 1, float("inf")
-            elif len(args) >= 1:
-                # Fixed-length tuple: exact length
-                min_card = max_card = len(args)
-            else:
-                raise FieldProcessingError(
-                    f"Unsupported bare tuple for field (name: {field_name}, annotation: {unwrapped_annotation}). Provide type arguments, e.g. tuple[int, ...] or tuple[int, int]."
-                )
-        elif get_origin(unwrapped_annotation) is dict:
-            # TODO handle dict
-            raise UnsupportedFieldTypeError(
-                field_name, unwrapped_annotation, "dict type"
-            )
-        else:
-            # this is a container type with a single type argument, e.g. List[int], Set[str], etc.
-            # so we process from the combined metadata
-            min_card, max_card = process_metadata(cardinality_metadata)
-    elif type(unwrapped_annotation) in (_UnionGenericAlias, types.UnionType):
-        # this is a union type, so we need to process the metadata and the type hint
-        # the default cardinality for union types is [0, 1]
-        if type(None) in get_args(unwrapped_annotation):
-            # this is an Optional type, e.g. Optional[int] or Union[int, None, str]
-            # TODO better handling of Optional[list[str]] with metadata that includes cardinality constraints
-            # e.g. Optional[List[str]] with metadata [MinLen(min_length=1), MaxLen(max_length=5)]
-            # means that the field can be None or a list of strings with cardinality constraints
-            args = get_args(unwrapped_annotation)
-            non_none_args = tuple([arg for arg in args if arg is not type(None)])
-
-            # check if the non-None part is a container type
-            if len(non_none_args) == 1:
-                inner_arg = non_none_args[0]
-                inner_origin = get_origin(inner_arg)
-
-                if inner_origin in (list, set, tuple, frozenset):
-                    # this is Optional[Container[Type]], so use the container metadata we already extracted
-                    # the metadata was extracted in the first call to extract_annotated_metadata
-                    min_card, max_card = process_metadata(cardinality_metadata)
-                else:
-                    # this is Optional[Type] where Type is not a container
-                    min_card, max_card = 0, 1
-            else:
-                # multiple non-None types with None: Union[int, str, None]
-                # this represents an optional field that can be one of multiple types
-                # default cardinality is (0, 1) - can be None or one of the types
-                min_card, max_card = 0, 1
-        else:
-            # this is a union of multiple types, e.g. Union[int, str]
-            min_card, max_card = 1, 1
-    else:
-        min_card, max_card = 1, 1
-
-    return unpacked_type, min_card, max_card, element_metadata
 
 
 class KnowledgeGraph(BaseModel):
@@ -1120,13 +346,13 @@ class KnowledgeGraph(BaseModel):
                             property_domain_range_lookup[p_iri]["rdfs_range"].add(
                                 union_member.rdf_type
                                 if issubclass(info["type"], ObjectProperty)
-                                else _castPythonToXSD(union_member)
+                                else ogm_utils.cast_python_to_xsd(union_member)
                             )
                     else:
                         property_domain_range_lookup[p_iri]["rdfs_range"].add(
                             tp.rdf_type
                             if issubclass(info["type"], ObjectProperty)
-                            else _castPythonToXSD(tp)
+                            else ogm_utils.cast_python_to_xsd(tp)
                         )
                 except Exception as e:
                     raise Exception(
@@ -1168,7 +394,9 @@ class BaseOntology(BaseModel):
         It registers the ontology to the KnowledgeGraph.
         """
         # set the namespace_iri
-        cls.namespace_iri = _construct_namespace_iri(cls.base_url, cls.namespace)
+        cls.namespace_iri = ogm_utils.construct_namespace_iri(
+            cls.base_url, cls.namespace
+        )
 
         # register the ontology to the knowledge graph
         KnowledgeGraph._register_ontology(cls)
@@ -1453,7 +681,7 @@ class BaseOntology(BaseModel):
             ):
                 model_clz.rdfs_isDefinedBy = cls
                 # set the rdf_type
-                model_clz.rdf_type = _construct_rdf_type(
+                model_clz.rdf_type = ogm_utils.construct_rdf_type(
                     cls.namespace_iri, model_clz.__name__
                 )
                 # register the class to the ontology
@@ -1526,7 +754,7 @@ class RelationshipMetaclass(type(BaseModel)):
 
         # generate predicate IRI if not provided
         if not hasattr(cls, "predicate_iri"):
-            cls.predicate_iri = _construct_rdf_type(
+            cls.predicate_iri = ogm_utils.construct_rdf_type(
                 cls.rdfs_isDefinedBy.namespace_iri, name[:1].lower() + name[1:]
             )
 
@@ -1726,18 +954,20 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
                             cons = constraint_metadata.get(domain, [])
                             if cons:
                                 for c in cons:
-                                    if isinstance(c, EnumConstraint):
+                                    if isinstance(c, ogm_utils.EnumConstraint):
                                         enum_values.extend(list(c.values))
                                     else:
                                         all_constraints.append(c)
 
                         if enum_values:
                             # enumeration takes precedence and is represented via owl:oneOf
-                            data_range = create_owl_data_one_of(g, enum_values)
+                            data_range = ogm_utils.create_owl_data_one_of(
+                                g, enum_values
+                            )
                             g.add((URIRef(property_iri), RDFS.range, data_range))
                         elif all_constraints:
                             # numeric/string facets via restriction
-                            restriction = create_owl_datatype_restriction(
+                            restriction = ogm_utils.create_owl_datatype_restriction(
                                 g, URIRef(r), all_constraints
                             )
                             g.add((URIRef(property_iri), RDFS.range, restriction))
@@ -1996,7 +1226,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
         # if the field rdfs_isDefinedBy is defined in the class already, do the registration here
         if cls.rdfs_isDefinedBy is not None:
             # set the rdf_type
-            cls.rdf_type = _construct_rdf_type(
+            cls.rdf_type = ogm_utils.construct_rdf_type(
                 cls.rdfs_isDefinedBy.namespace_iri, cls.__name__
             )
             # register the class to the ontology
@@ -2077,7 +1307,9 @@ Inherits from: GraphBaseModel
 
     @classmethod
     def _init_instance_iri(cls) -> str:
-        return _init_instance_iri(cls.rdfs_isDefinedBy.namespace_iri, cls.__name__)
+        return ogm_utils.init_instance_iri(
+            cls.rdfs_isDefinedBy.namespace_iri, cls.__name__
+        )
 
     @classmethod
     def _process_field_info_cache(cls):
@@ -2145,7 +1377,7 @@ Inherits from: GraphBaseModel
                                 min_card,
                                 max_card,
                                 constraint_metadata,
-                            ) = unpack_field_info(field_name, field_info)
+                            ) = ogm_utils.unpack_field_info(field_name, field_info)
                             cls.__field_info_cache__[field_name] = (
                                 unpacked_type,
                                 min_card,
@@ -2205,7 +1437,7 @@ Inherits from: GraphBaseModel
                                 min_card,
                                 max_card,
                                 constraint_metadata,
-                            ) = unpack_field_info(
+                            ) = ogm_utils.unpack_field_info(
                                 field_name, cls.model_fields[field_name]
                             )
                             cls.__field_info_cache__[field_name] = (
@@ -2240,7 +1472,9 @@ Inherits from: GraphBaseModel
                         min_card,
                         max_card,
                         constraint_metadata,
-                    ) = unpack_field_info(field_name, cls.model_fields[field_name])
+                    ) = ogm_utils.unpack_field_info(
+                        field_name, cls.model_fields[field_name]
+                    )
                     cls.__field_info_cache__[field_name] = (
                         unpacked_type,
                         min_card,
@@ -2809,15 +2043,19 @@ Inherits from: GraphBaseModel
                     # property-path SPARQL to retrieve ordered elements (works for local and remote clients).
                     try:
                         _ann_check = target_clz.model_fields[dp_dct["field"]].annotation
-                        is_tuple_ann, tuple_args = _is_tuple_annotation(_ann_check)
+                        is_tuple_ann, tuple_args = ogm_utils.is_tuple_annotation(
+                            _ann_check
+                        )
                         if is_tuple_ann:
-                            elem_type = _tuple_element_type_from_args(tuple_args or ())
+                            elem_type = ogm_utils.tuple_element_type_from_args(
+                                tuple_args or ()
+                            )
 
                             # If a local rdflib Graph store is available, traverse directly (fast path)
                             g = getattr(query_client, "store", None)
                             if g is not None:
-                                subj = URIRef(_trim_iri(iri))
-                                pred = URIRef(_trim_iri(dp_iri))
+                                subj = URIRef(ogm_utils.trim_iri(iri))
+                                pred = URIRef(ogm_utils.trim_iri(dp_iri))
                                 heads = [o for _, _, o in g.triples((subj, pred, None))]
                                 if heads:
                                     head = heads[0]
@@ -2921,7 +2159,7 @@ Inherits from: GraphBaseModel
                             # Single property-path query anchored at subject/predicate to reach all list cells
                             q_list = (
                                 "SELECT ?cell ?first ?rest WHERE { "
-                                f"VALUES (?s ?p) {{ (<{_trim_iri(s_iri)}> <{_trim_iri(p_iri)}>) }} "
+                                f"VALUES (?s ?p) {{ (<{ogm_utils.trim_iri(s_iri)}> <{ogm_utils.trim_iri(p_iri)}>) }} "
                                 f"?s ?p ?x . FILTER(?x != <{rdf_nil}>) "
                                 f"?x (<{rdf_rest}>)* ?cell . "
                                 f"OPTIONAL {{ ?cell <{rdf_first}> ?first }} "
@@ -2933,8 +2171,8 @@ Inherits from: GraphBaseModel
                                 # Try a direct rdflib traversal fallback when available
                                 g = getattr(query_client, "store", None)
                                 if g is not None:
-                                    subj = URIRef(_trim_iri(s_iri))
-                                    pred = URIRef(_trim_iri(p_iri))
+                                    subj = URIRef(ogm_utils.trim_iri(s_iri))
+                                    pred = URIRef(ogm_utils.trim_iri(p_iri))
                                     heads = [
                                         o for _, _, o in g.triples((subj, pred, None))
                                     ]
@@ -3017,7 +2255,7 @@ Inherits from: GraphBaseModel
                                     seen.add(node)
                                     q_step = (
                                         "SELECT ?first ?rest WHERE { "
-                                        f"VALUES ?n {{ <{_trim_iri(node)}> }} "
+                                        f"VALUES ?n {{ <{ogm_utils.trim_iri(node)}> }} "
                                         f"OPTIONAL {{ ?n <{rdf_first}> ?first }} "
                                         f"OPTIONAL {{ ?n <{rdf_rest}> ?rest }} "
                                         "} LIMIT 1"
@@ -3140,7 +2378,7 @@ Inherits from: GraphBaseModel
                             op_dct["field"]
                         )[0]
                         _o = getattr(inst, op_dct["field"])
-                        _o = _to_set(_o) if _o is not None else set()
+                        _o = ogm_utils.to_set(_o) if _o is not None else set()
                         c_tp.pull_from_kg(
                             set([o.instance_iri for o in _o])
                             - set(props.get(op_iri, [])),
@@ -3151,7 +2389,7 @@ Inherits from: GraphBaseModel
                 # now collect all fetched values
                 try:
                     fetched = {
-                        # k: _to_set([o.instance_iri for o in v] if not isinstance(v, GraphBaseModel) else v)
+                        # k: ogm_utils.to_set([o.instance_iri for o in v] if not isinstance(v, GraphBaseModel) else v)
                         k: v
                         for k, v in object_properties_dict.items()
                     }  # object properties
@@ -3162,7 +2400,7 @@ Inherits from: GraphBaseModel
                     )
                 fetched.update(
                     {
-                        k: _to_set(copy.deepcopy(v))
+                        k: ogm_utils.to_set(copy.deepcopy(v))
                         for k, v in data_properties_dict.items()
                     }
                 )  # data properties
@@ -3385,7 +2623,7 @@ Inherits from: GraphBaseModel
                         (
                             restriction,
                             OWL.onClass,
-                            URIRef(_castPythonToXSD(tp)),
+                            URIRef(ogm_utils.cast_python_to_xsd(tp)),
                         )
                     )
                 g.add((restriction, OWL.onProperty, URIRef(prop_iri)))
@@ -3471,7 +2709,7 @@ Inherits from: GraphBaseModel
                         (
                             restriction,
                             OWL.allValuesFrom,
-                            URIRef(_castPythonToXSD(current_type)),
+                            URIRef(ogm_utils.cast_python_to_xsd(current_type)),
                         )
                     )
                     g.add((URIRef(cls_iri), RDFS.subClassOf, restriction))
@@ -3500,7 +2738,9 @@ Inherits from: GraphBaseModel
             prop = KnowledgeGraph.property_lookup[prop_iri]
             if issubclass(prop, ObjectProperty):
                 objs = (
-                    _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
+                    ogm_utils.to_set(getattr(self, f))
+                    if getattr(self, f) is not None
+                    else set()
                 )
                 for o in objs:
                     if (
@@ -3533,13 +2773,29 @@ Inherits from: GraphBaseModel
         flag_connect_object: bool,
         force_overwrite_local: bool = False,
     ):
-        return _update_according_to_fetch_helper(
+        # Inline small wrappers as lambdas to avoid exposing trivial member methods
+        return ogm_reconcile.update_according_to_fetch(
             self,
             fetched,
             flag_connect_object,
             force_overwrite_local=force_overwrite_local,
-            build_subject_graph_from_fetched=self._build_subject_graph_from_fetched,
-            extract_field_values=self._extract_field_values_from_subject_graph,
+            build_subject_graph_from_fetched=lambda _f: ogm_graph_views.build_subject_graph_from_mapping(
+                _f,
+                self.instance_iri,
+                self.__irirefs__,
+                KnowledgeGraph.property_lookup,
+                self.rdf_type,
+                is_tuple_field=lambda fname: ogm_utils.is_tuple_field(
+                    self.__class__, fname
+                ),
+            ),
+            extract_field_values=lambda _g: ogm_graph_views.extract_field_values_from_subject_graph(
+                _g,
+                self.instance_iri,
+                self.__irirefs__,
+                KnowledgeGraph.property_lookup,
+                lambda fname: ogm_utils.is_tuple_field(self.__class__, fname),
+            ),
         )
 
     def get_object_property_by_iri(self, iri: str) -> ObjectProperty:
@@ -3645,7 +2901,7 @@ Inherits from: GraphBaseModel
         recursive_depth: int = 0,
         traversed_iris: set = None,
     ) -> Tuple[Graph, Graph]:
-        return _collect_diff_to_graph_helper(
+        return ogm_diff.collect_diff_to_graph(
             self,
             g_to_remove,
             g_to_add,
@@ -3654,7 +2910,6 @@ Inherits from: GraphBaseModel
             property_lookup=KnowledgeGraph.property_lookup,
             get_object_from_lookup=KnowledgeGraph.get_object_from_lookup,
             is_object_property=lambda cls: issubclass(cls, ObjectProperty),
-            trim_iri=_trim_iri,
         )
 
     def _materialize_graph(
@@ -3691,7 +2946,11 @@ Inherits from: GraphBaseModel
             prop = KnowledgeGraph.property_lookup.get(prop_iri)
             if not prop or not issubclass(prop, ObjectProperty):
                 continue
-            objs = _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
+            objs = (
+                ogm_utils.to_set(getattr(self, f))
+                if getattr(self, f) is not None
+                else set()
+            )
             for o in objs:
                 if isinstance(o, GraphBaseModel):
                     # only traverse into non-shallow children
@@ -3705,56 +2964,7 @@ Inherits from: GraphBaseModel
 
         return g
 
-    def _scope_graph_for_depth(
-        self, g: Graph, root_iri: str, recursive_depth: int
-    ) -> Graph:
-        return _scope_graph_for_depth(g, root_iri, recursive_depth)
-
     # --- Helpers for graph-only cache reconciliation ---
-    def _is_tuple_field(self, field_name: str) -> bool:
-        """Check if a data property field is annotated as a tuple (possibly Optional/Union/Annotated).
-
-        Returns True if the original field annotation denotes a tuple container.
-        """
-        try:
-            field_info = self.__class__.model_fields.get(field_name)
-            if field_info is None:
-                return False
-            ann = field_info.annotation
-            origin = get_origin(ann)
-            if origin is Annotated:
-                args = get_args(ann)
-                if args:
-                    ann = args[0]
-            is_tuple, _ = _is_tuple_annotation(ann)
-            return is_tuple
-        except Exception:
-            return False
-
-    def _parse_rdf_list_to_tuple(self, g: Graph, head: Any) -> Tuple[Any, ...]:
-        return _parse_rdf_list_to_tuple_helper(g, head)
-
-    def _extract_field_values_from_subject_graph(self, g: Graph) -> Dict[str, Any]:
-        return _extract_field_values_helper(
-            g,
-            self.instance_iri,
-            self.__irirefs__,
-            KnowledgeGraph.property_lookup,
-            self._is_tuple_field,
-        )
-
-    def _build_subject_graph_from_fetched(self, fetched: Dict[str, Any]) -> Graph:
-        return _build_subject_graph_helper(
-            fetched,
-            self.instance_iri,
-            self.__irirefs__,
-            KnowledgeGraph.property_lookup,
-            lambda x: _make_literal(x, _castPythonToXSD),
-            self.rdf_type,
-            self._is_tuple_field,
-            _trim_iri,
-        )
-
     def _apply_subject_graph_to_local(self, g: Graph, flag_connect_object: bool):
         """Apply subject-scoped graph values back to local fields.
 
@@ -3797,29 +3007,31 @@ Inherits from: GraphBaseModel
                         obj = iri
                     objs.append(obj)
                 # cast to appropriate container/scalar
-                value = _shape_from_annotation(objs, ann)
+                value = ogm_utils.shape_from_annotation(objs, ann)
                 setattr(self, f, value)
             else:
                 # DatatypeProperty
-                if self._is_tuple_field(f):
+                if ogm_utils.is_tuple_field(self.__class__, f):
                     heads = [o for _, _, o in g.triples((s, pred, None))]
                     if not heads:
                         setattr(self, f, None)
                     else:
-                        tup = self._parse_rdf_list_to_tuple(g, heads[0])
+                        tup = ogm_graph_views.parse_rdf_list_to_tuple(g, heads[0])
                         # cast elements to base type if known
                         try:
                             tuple_ann = self.__class__.model_fields[f].annotation
-                            is_tuple, args = _is_tuple_annotation(tuple_ann)
+                            is_tuple, args = ogm_utils.is_tuple_annotation(tuple_ann)
                             elem_type = (
-                                _tuple_element_type_from_args(args or ())
+                                ogm_utils.tuple_element_type_from_args(args or ())
                                 if is_tuple
                                 else None
                             )
                         except Exception:
                             elem_type = None
                         if elem_type is not None and isinstance(elem_type, type):
-                            coerced = [_coerce_scalar(v, elem_type) for v in tup]
+                            coerced = [
+                                ogm_utils.coerce_scalar(v, elem_type) for v in tup
+                            ]
                             tup = tuple(coerced)
                         setattr(self, f, tup)
                 else:
@@ -3834,10 +3046,10 @@ Inherits from: GraphBaseModel
                         base_tp = self.__class__.get_field_info_for_ogm(f)[0]
                     except Exception:
                         base_tp = str
-                    casted = [_coerce_scalar(v, base_tp) for v in vals]
+                    casted = [ogm_utils.coerce_scalar(v, base_tp) for v in vals]
                     # shape according to annotation
                     ann = self.__class__.model_fields[f].annotation
-                    value = _shape_from_annotation(casted, ann)
+                    value = ogm_utils.shape_from_annotation(casted, ann)
                     setattr(self, f, value)
 
         # rdfs fields
@@ -3881,7 +3093,9 @@ Inherits from: GraphBaseModel
             prop = KnowledgeGraph.property_lookup.get(prop_iri)
             if issubclass(prop, ObjectProperty):
                 prop_field = (
-                    _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
+                    ogm_utils.to_set(getattr(self, f))
+                    if getattr(self, f) is not None
+                    else set()
                 )
                 for o in prop_field:
                     g.add(
@@ -3910,7 +3124,7 @@ Inherits from: GraphBaseModel
                     ann_to_check = None
 
                 is_tuple, _tuple_args = (
-                    _is_tuple_annotation(ann_to_check)
+                    ogm_utils.is_tuple_annotation(ann_to_check)
                     if ann_to_check is not None
                     else (False, None)
                 )
@@ -3933,7 +3147,7 @@ Inherits from: GraphBaseModel
                             if isinstance(item, str):
                                 lit = Literal(item)
                             else:
-                                dtype = _castPythonToXSD(type(item))
+                                dtype = ogm_utils.cast_python_to_xsd(type(item))
                                 lit = (
                                     Literal(item, datatype=dtype)
                                     if dtype
@@ -3950,18 +3164,20 @@ Inherits from: GraphBaseModel
                 else:
                     # Merge explicit values (if any) with computed ones for this field
                     prop_field = (
-                        _to_set(getattr(self, f))
+                        ogm_utils.to_set(getattr(self, f))
                         if getattr(self, f) is not None
                         else set()
                     )
                     if f in computed_map:
-                        prop_field = prop_field.union(_to_set(computed_map.get(f)))
+                        prop_field = prop_field.union(
+                            ogm_utils.to_set(computed_map.get(f))
+                        )
                     for o in prop_field:
                         # emit explicit XSD datatypes for non-strings (e.g., numbers, booleans)
                         if isinstance(o, str):
                             lit = Literal(o)
                         else:
-                            dtype = _castPythonToXSD(type(o))
+                            dtype = ogm_utils.cast_python_to_xsd(type(o))
                             lit = Literal(o, datatype=dtype) if dtype else Literal(o)
                         g.add(
                             (
@@ -4064,7 +3280,7 @@ class ObjectProperty(GraphBaseProperty):
             )
 
         # set the predicate_iri
-        cls.predicate_iri = _construct_rdf_type(
+        cls.predicate_iri = ogm_utils.construct_rdf_type(
             cls.rdfs_isDefinedBy.namespace_iri, cls.__name__
         )
 
@@ -4221,7 +3437,7 @@ class DatatypeProperty(GraphBaseProperty):
             )
 
         # set the predicate_iri
-        cls.predicate_iri = _construct_rdf_type(
+        cls.predicate_iri = ogm_utils.construct_rdf_type(
             cls.rdfs_isDefinedBy.namespace_iri,
             cls.__name__[:1].lower() + cls.__name__[1:],
         )
@@ -4276,7 +3492,7 @@ class DatatypeProperty(GraphBaseProperty):
             if isinstance(o, str):
                 lit = Literal(o)
             else:
-                dtype = _castPythonToXSD(type(o))
+                dtype = ogm_utils.cast_python_to_xsd(type(o))
                 lit = Literal(o, datatype=dtype) if dtype else Literal(o)
             g.add((URIRef(s), URIRef(cls.predicate_iri), lit))
         except Exception as e:

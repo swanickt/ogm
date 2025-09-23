@@ -5,7 +5,8 @@ from typing import Any, Callable, Dict, Optional, Set, Tuple
 from rdflib import Graph, URIRef
 from rdflib.compare import graph_diff
 
-from .graph_views import scope_graph_for_depth
+from akg.ogm.graph_views import scope_graph_for_depth
+import akg.ogm.utils as ogm_utils
 
 
 def collect_diff_to_graph(
@@ -18,7 +19,6 @@ def collect_diff_to_graph(
     property_lookup: Dict[str, Any],
     get_object_from_lookup: Callable[[str], Any],
     is_object_property: Callable[[Any], bool],
-    trim_iri: Callable[[str], str],
 ) -> Tuple[Graph, Graph]:
     """
     Graph-based diff with single-layer caching for a GraphBaseModel-like object.
@@ -68,7 +68,9 @@ def collect_diff_to_graph(
                 continue
             # union of current and cached child IRIs
             current_vals = (
-                _to_set(getattr(self, f)) if getattr(self, f) is not None else set()
+                ogm_utils.to_set(getattr(self, f))
+                if getattr(self, f) is not None
+                else set()
             )
             current_iris: Set[str] = set()
             for v in current_vals:
@@ -78,7 +80,7 @@ def collect_diff_to_graph(
                 ):
                     current_iris.add(v.instance_iri)
                 elif isinstance(v, str):
-                    current_iris.add(trim_iri(v))
+                    current_iris.add(ogm_utils.trim_iri(v))
             # cached edges from subject graph
             cached_iris: Set[str] = set()
             try:
@@ -123,20 +125,6 @@ def collect_diff_to_graph(
                         property_lookup=property_lookup,
                         get_object_from_lookup=get_object_from_lookup,
                         is_object_property=is_object_property,
-                        trim_iri=trim_iri,
                     )
 
     return g_to_remove, g_to_add
-
-
-def _to_set(p: Any) -> Set[Any]:
-    if bool(p):
-        if isinstance(p, (set, frozenset)):
-            p_set = set(p)
-        elif isinstance(p, (list, tuple)):
-            p_set = set(p)
-        else:
-            p_set = {p}
-    else:
-        p_set = set()
-    return p_set
