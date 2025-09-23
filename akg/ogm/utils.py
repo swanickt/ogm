@@ -25,6 +25,7 @@ from typing_inspection import introspection
 
 from rdflib import Literal, Graph, BNode
 from pydantic import BaseModel
+from pydantic_core import PydanticUndefined
 from pydantic.fields import FieldInfo
 from annotated_types import Len, MaxLen, MinLen
 
@@ -889,3 +890,52 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
         min_card, max_card = 1, 1
 
     return unpacked_type, min_card, max_card, element_metadata
+
+
+def unpack_computed_field_info(
+    field_name: str, return_type: Any
+) -> Tuple[Any, int, int, List[Any]]:
+    """Unpack a computed_field's return_type into (base_type, min_card, max_card, constraint_metadata).
+
+    Rules are conservative since computed_fields serialize as a single value:
+    - If return_type is missing/undefined: type is str, cardinality 0..1
+    - Scalar or Union without None: 0..1
+    - Optional[...] (Union[..., None]): 0..1
+    - list/set/frozenset[...] containers: 0..inf (multi-valued containers)
+    - tuple[...] (fixed or variadic): treated as a single composite → 0..1
+
+    Constraint metadata is empty for computed fields by default.
+    """
+    try:
+        # Normalize return type
+        if return_type in (None, PydanticUndefined):
+            base_type = str
+        else:
+            base_type = return_type
+
+        min_card, max_card = 0, float("inf")
+        origin = get_origin(base_type)
+        args = get_args(base_type)
+
+        if origin is Union:
+            # Optional or plain union: at most one value for the property
+            min_card, max_card = 0, 1
+        elif origin in (list, set, frozenset):
+            # Multi-valued containers: allow any number
+            min_card, max_card = 0, float("inf")
+        elif origin is tuple:
+            # Fixed-length and variadic tuples are treated as a single composite value
+            min_card, max_card = 0, 1
+        else:
+            # Bare scalar or unrecognized generic: single-valued
+            min_card, max_card = 0, 1
+
+        return (
+            base_type,
+            int(min_card),
+            int(max_card) if max_card != float("inf") else float("inf"),
+            [],
+        )
+    except Exception:
+        # Fallback: treat as string, 0..1
+        return str, 0, 1, []

@@ -695,6 +695,12 @@ class BaseOntology(BaseModel):
             # initialise iri mappings in class with inherited values
             model_clz.__irirefs__ = combined_irirefs.copy()
 
+            # Ensure pydantic has built fields and computed fields for this class
+            try:
+                model_clz.model_rebuild(force=True)
+            except Exception:
+                pass
+
             # process each field
             for field_name, prop_class in iri_mappings.items():
                 # if the mapping is not a subclass of GraphBaseProperty, raise an error
@@ -703,11 +709,12 @@ class BaseOntology(BaseModel):
                         f"Property class {prop_class.__qualname__} <{type(prop_class)}> is not a subclass of GraphBaseProperty."
                     )
 
-                # if the field is not defined in the model_fields, raise an error
+                # Accept either declared model fields or pydantic computed fields
                 if field_name not in model_clz.model_fields:
-                    raise ValueError(
-                        f"Field '{field_name}' is not defined in model_fields of {model_clz.__qualname__}, existing fields are: {list(model_clz.model_fields.keys())}."
-                    )
+                    if field_name not in model_clz.model_computed_fields:
+                        raise ValueError(
+                            f"Field '{field_name}' not found in model_fields or model_computed_fields of {model_clz.__qualname__}. Existing fields: {list(model_clz.model_fields.keys())}, computed: {model_clz.model_computed_fields.keys()}."
+                        )
 
                 # store the mapping iri to clz for later adding cardinality
                 model_clz.__irirefs__[field_name] = prop_class.predicate_iri
@@ -1491,8 +1498,27 @@ Inherits from: GraphBaseModel
                         f"Could not process field '{field_name}' ({cls.model_fields[field_name].annotation}) in class {cls.__name__}: {e}"
                     )
             else:
+                # Support Pydantic computed fields mapped via @irirefs
+                try:
+                    computed_map = cls.model_computed_fields  # returns {} by default
+
+                    if field_name in computed_map:
+                        # Extract return type from ComputedFieldInfo when available and unpack
+                        cfi = computed_map[field_name]
+                        ret_type = getattr(cfi, "return_type", None)
+                        base_type, min_card, max_card, constraint_metadata = (
+                            ogm_utils.unpack_computed_field_info(field_name, ret_type)
+                        )
+                        result = (base_type, min_card, max_card, constraint_metadata)
+                        # cache and return
+                        cls.__field_info_cache__[field_name] = result
+                        return result
+                except Exception:
+                    # If anything goes wrong while resolving computed fields, fall through to KeyError below
+                    pass
+
                 raise KeyError(
-                    f"Field '{field_name}' not found in model_fields for class {cls.__name__}"
+                    f"Field '{field_name}' not found in model_fields or model_computed_fields for class {cls.__name__}"
                 )
 
         raise KeyError(
@@ -2040,246 +2066,254 @@ Inherits from: GraphBaseModel
                 if dp_iri in props:
                     # If this field is a tuple-annotated data property, directly query rdf:List via a single
                     # property-path SPARQL to retrieve ordered elements (works for local and remote clients).
+                    is_tuple_ann = False
+                    tuple_args = None
                     try:
-                        _ann_check = target_clz.model_fields[dp_dct["field"]].annotation
-                        is_tuple_ann, tuple_args = ogm_utils.is_tuple_annotation(
-                            _ann_check
-                        )
-                        if is_tuple_ann:
-                            elem_type = ogm_utils.tuple_element_type_from_args(
-                                tuple_args or ()
+                        # Only attempt tuple handling if this is a declared model field
+                        if (
+                            hasattr(target_clz, "model_fields")
+                            and dp_dct["field"] in target_clz.model_fields
+                        ):
+                            _ann_check = target_clz.model_fields[
+                                dp_dct["field"]
+                            ].annotation
+                            is_tuple_ann, tuple_args = ogm_utils.is_tuple_annotation(
+                                _ann_check
                             )
+                    except Exception:
+                        # Annotation unavailable or unparsable - treat as non-tuple field
+                        is_tuple_ann = False
+                        tuple_args = None
 
-                            # If a local rdflib Graph store is available, traverse directly (fast path)
+                    if is_tuple_ann:
+                        elem_type = ogm_utils.tuple_element_type_from_args(
+                            tuple_args or ()
+                        )
+
+                        # If a local rdflib Graph store is available, traverse directly (fast path)
+                        g = getattr(query_client, "store", None)
+                        if g is not None:
+                            subj = URIRef(ogm_utils.trim_iri(iri))
+                            pred = URIRef(ogm_utils.trim_iri(dp_iri))
+                            heads = [o for _, _, o in g.triples((subj, pred, None))]
+                            if heads:
+                                head = heads[0]
+                                values_local: List[Any] = []
+                                node = head
+                                seen_nodes = set()
+                                while (
+                                    node and node != RDF.nil and node not in seen_nodes
+                                ):
+                                    seen_nodes.add(node)
+                                    first = g.value(node, RDF.first)
+                                    if first is not None:
+                                        v = first.toPython()
+                                        # coerce
+                                        if isinstance(elem_type, type):
+                                            try:
+                                                if elem_type is bool:
+                                                    v = (
+                                                        v
+                                                        if isinstance(v, bool)
+                                                        else (
+                                                            str(v).strip().lower()
+                                                            in ("true", "1")
+                                                        )
+                                                    )
+                                                else:
+                                                    v = elem_type(v)
+                                            except Exception:
+                                                pass
+                                        values_local.append(v)
+                                    node = g.value(node, RDF.rest)
+                                    if node is None:
+                                        break
+                                data_properties_dict[dp_dct["field"]] = tuple(
+                                    values_local
+                                )
+                                continue
+
+                        # Prepare a placeholder to satisfy validation (especially for fixed-length tuples)
+                        def _default_for(t):
+                            try:
+                                if t is bool:
+                                    return False
+                                if t is int:
+                                    return 0
+                                if t is float:
+                                    return 0.0
+                                if t is str:
+                                    return ""
+                            except Exception:
+                                pass
+                            return None
+
+                        if (
+                            len(tuple_args or ()) == 2
+                            and (tuple_args or ())[1] is Ellipsis
+                        ):
+                            placeholder: Tuple[Any, ...] = tuple()
+                        elif tuple_args:
+                            base_t = elem_type if isinstance(elem_type, type) else Any
+                            dv = _default_for(base_t)
+                            if dv is None:
+                                dv = False
+                            placeholder = tuple(dv for _ in range(len(tuple_args)))
+                        else:
+                            placeholder = tuple()
+                        data_properties_dict[dp_dct["field"]] = placeholder
+
+                        def _coerce_elem(v: Any):
+                            try:
+                                if elem_type is bool:
+                                    if isinstance(v, bool):
+                                        return v
+                                    if v is None:
+                                        return False
+                                    s = str(v).strip().lower()
+                                    if s in ("true", "1", "yes", "y", "t"):
+                                        return True
+                                    if s in ("false", "0", "no", "n", "f"):
+                                        return False
+                                    return bool(v)
+                                if elem_type is int:
+                                    return int(v)
+                                if elem_type is float:
+                                    return float(v)
+                                if elem_type is str or elem_type is None:
+                                    return str(v)
+                            except Exception:
+                                return v
+                            return v
+
+                        s_iri = iri
+                        p_iri = dp_iri
+                        rdf_first = RDF.first.toPython()
+                        rdf_rest = RDF.rest.toPython()
+                        rdf_nil = RDF.nil.toPython()
+                        # Single property-path query anchored at subject/predicate to reach all list cells
+                        q_list = (
+                            "SELECT ?cell ?first ?rest WHERE { "
+                            f"VALUES (?s ?p) {{ (<{ogm_utils.trim_iri(s_iri)}> <{ogm_utils.trim_iri(p_iri)}>) }} "
+                            f"?s ?p ?x . FILTER(?x != <{rdf_nil}>) "
+                            f"?x (<{rdf_rest}>)* ?cell . "
+                            f"OPTIONAL {{ ?cell <{rdf_first}> ?first }} "
+                            f"OPTIONAL {{ ?cell <{rdf_rest}> ?rest }} "
+                            "}"
+                        )
+                        rows = query_client.query(q_list)
+                        if not rows:
+                            # Try a direct rdflib traversal fallback when available
                             g = getattr(query_client, "store", None)
                             if g is not None:
-                                subj = URIRef(ogm_utils.trim_iri(iri))
-                                pred = URIRef(ogm_utils.trim_iri(dp_iri))
+                                subj = URIRef(ogm_utils.trim_iri(s_iri))
+                                pred = URIRef(ogm_utils.trim_iri(p_iri))
                                 heads = [o for _, _, o in g.triples((subj, pred, None))]
-                                if heads:
-                                    head = heads[0]
-                                    values_local: List[Any] = []
-                                    node = head
-                                    seen_nodes = set()
-                                    while (
-                                        node
-                                        and node != RDF.nil
-                                        and node not in seen_nodes
-                                    ):
-                                        seen_nodes.add(node)
-                                        first = g.value(node, RDF.first)
-                                        if first is not None:
-                                            v = first.toPython()
-                                            # coerce
-                                            if isinstance(elem_type, type):
-                                                try:
-                                                    if elem_type is bool:
-                                                        v = (
-                                                            v
-                                                            if isinstance(v, bool)
-                                                            else (
-                                                                str(v).strip().lower()
-                                                                in ("true", "1")
-                                                            )
-                                                        )
-                                                    else:
-                                                        v = elem_type(v)
-                                                except Exception:
-                                                    pass
-                                            values_local.append(v)
-                                        node = g.value(node, RDF.rest)
-                                        if node is None:
-                                            break
-                                    data_properties_dict[dp_dct["field"]] = tuple(
-                                        values_local
-                                    )
+                                if not heads:
                                     continue
-
-                            # Prepare a placeholder to satisfy validation (especially for fixed-length tuples)
-                            def _default_for(t):
-                                try:
-                                    if t is bool:
-                                        return False
-                                    if t is int:
-                                        return 0
-                                    if t is float:
-                                        return 0.0
-                                    if t is str:
-                                        return ""
-                                except Exception:
-                                    pass
-                                return None
-
-                            if (
-                                len(tuple_args or ()) == 2
-                                and (tuple_args or ())[1] is Ellipsis
-                            ):
-                                placeholder: Tuple[Any, ...] = tuple()
-                            elif tuple_args:
-                                base_t = (
-                                    elem_type if isinstance(elem_type, type) else Any
+                                head = heads[0]
+                                if head == RDF.nil:
+                                    # explicit empty list
+                                    data_properties_dict[dp_dct["field"]] = tuple()
+                                    continue
+                                values_fallback: List[Any] = []
+                                node = head
+                                seen_nodes = set()
+                                while (
+                                    node and node != RDF.nil and node not in seen_nodes
+                                ):
+                                    seen_nodes.add(node)
+                                    first = g.value(node, RDF.first)
+                                    if first is not None:
+                                        values_fallback.append(
+                                            _coerce_elem(first.toPython())
+                                        )
+                                    node = g.value(node, RDF.rest)
+                                    if node is None:
+                                        break
+                                data_properties_dict[dp_dct["field"]] = tuple(
+                                    values_fallback
                                 )
-                                dv = _default_for(base_t)
-                                if dv is None:
-                                    dv = False
-                                placeholder = tuple(dv for _ in range(len(tuple_args)))
-                            else:
-                                placeholder = tuple()
-                            data_properties_dict[dp_dct["field"]] = placeholder
-
-                            def _coerce_elem(v: Any):
-                                try:
-                                    if elem_type is bool:
-                                        if isinstance(v, bool):
-                                            return v
-                                        if v is None:
-                                            return False
-                                        s = str(v).strip().lower()
-                                        if s in ("true", "1", "yes", "y", "t"):
-                                            return True
-                                        if s in ("false", "0", "no", "n", "f"):
-                                            return False
-                                        return bool(v)
-                                    if elem_type is int:
-                                        return int(v)
-                                    if elem_type is float:
-                                        return float(v)
-                                    if elem_type is str or elem_type is None:
-                                        return str(v)
-                                except Exception:
-                                    return v
-                                return v
-
-                            s_iri = iri
-                            p_iri = dp_iri
-                            rdf_first = RDF.first.toPython()
-                            rdf_rest = RDF.rest.toPython()
-                            rdf_nil = RDF.nil.toPython()
-                            # Single property-path query anchored at subject/predicate to reach all list cells
-                            q_list = (
-                                "SELECT ?cell ?first ?rest WHERE { "
-                                f"VALUES (?s ?p) {{ (<{ogm_utils.trim_iri(s_iri)}> <{ogm_utils.trim_iri(p_iri)}>) }} "
-                                f"?s ?p ?x . FILTER(?x != <{rdf_nil}>) "
-                                f"?x (<{rdf_rest}>)* ?cell . "
-                                f"OPTIONAL {{ ?cell <{rdf_first}> ?first }} "
-                                f"OPTIONAL {{ ?cell <{rdf_rest}> ?rest }} "
-                                "}"
-                            )
-                            rows = query_client.query(q_list)
-                            if not rows:
-                                # Try a direct rdflib traversal fallback when available
-                                g = getattr(query_client, "store", None)
-                                if g is not None:
-                                    subj = URIRef(ogm_utils.trim_iri(s_iri))
-                                    pred = URIRef(ogm_utils.trim_iri(p_iri))
-                                    heads = [
-                                        o for _, _, o in g.triples((subj, pred, None))
-                                    ]
-                                    if not heads:
-                                        continue
-                                    head = heads[0]
-                                    if head == RDF.nil:
-                                        # explicit empty list
-                                        data_properties_dict[dp_dct["field"]] = tuple()
-                                        continue
-                                    values_fallback: List[Any] = []
-                                    node = head
-                                    seen_nodes = set()
-                                    while (
-                                        node
-                                        and node != RDF.nil
-                                        and node not in seen_nodes
-                                    ):
-                                        seen_nodes.add(node)
-                                        first = g.value(node, RDF.first)
-                                        if first is not None:
-                                            values_fallback.append(
-                                                _coerce_elem(first.toPython())
-                                            )
-                                        node = g.value(node, RDF.rest)
-                                        if node is None:
-                                            break
-                                    data_properties_dict[dp_dct["field"]] = tuple(
-                                        values_fallback
-                                    )
-                                # Otherwise, leave placeholder as-is (empty or fixed-length defaults)
-                                continue
-                            cell_first: Dict[Any, Any] = {}
-                            cell_rest: Dict[Any, Any] = {}
-                            for r in rows:
-                                if not isinstance(r, dict):
-                                    continue
-                                c = r.get("cell")
-                                if c is None:
-                                    continue
-                                if r.get("first") is not None:
-                                    cell_first[c] = r["first"]
-                                if r.get("rest") is not None:
-                                    cell_rest[c] = r["rest"]
-
-                            # Determine head cell: a cell that is not referenced by any other cell's rest
-                            cells = set(cell_first.keys()) | set(cell_rest.keys())
-                            rest_targets = set(cell_rest.values())
-                            head_cell = None
-                            for c in cells:
-                                if c not in rest_targets:
-                                    head_cell = c
-                                    break
-
-                            items: List[Any] = []
-                            current = head_cell
-                            # Safety guard against malformed cycles
-                            for _ in range(len(cell_first) + 2):
-                                if current is None:
-                                    break
-                                if current in cell_first:
-                                    items.append(_coerce_elem(cell_first[current]))
-                                nxt = cell_rest.get(current)
-                                if nxt is None or str(nxt) == rdf_nil:
-                                    break
-                                current = nxt
-                            # Fallback: if we couldn't reconstruct via property-path rows, iteratively follow rest
-                            expected_len = None
-                            if tuple_args and not (
-                                len(tuple_args) == 2 and tuple_args[1] is Ellipsis
-                            ):
-                                expected_len = len(tuple_args)
-                            if (expected_len is None and len(items) == 0) or (
-                                expected_len is not None and len(items) < expected_len
-                            ):
-                                items = []
-                                node = head_cell
-                                seen = set()
-                                while node and node not in seen:
-                                    seen.add(node)
-                                    q_step = (
-                                        "SELECT ?first ?rest WHERE { "
-                                        f"VALUES ?n {{ <{ogm_utils.trim_iri(node)}> }} "
-                                        f"OPTIONAL {{ ?n <{rdf_first}> ?first }} "
-                                        f"OPTIONAL {{ ?n <{rdf_rest}> ?rest }} "
-                                        "} LIMIT 1"
-                                    )
-                                    step = query_client.query(q_step)
-                                    if not step:
-                                        break
-                                    r = step[0] if isinstance(step[0], dict) else {}
-                                    f_val = r.get("first")
-                                    r_val = r.get("rest")
-                                    if f_val is None and r_val is None:
-                                        break
-                                    if f_val is not None:
-                                        items.append(_coerce_elem(f_val))
-                                    if r_val is None or str(r_val) == rdf_nil:
-                                        break
-                                    node = r_val
-
-                            data_properties_dict[dp_dct["field"]] = tuple(items)
+                            # Otherwise, leave placeholder as-is (empty or fixed-length defaults)
                             continue
-                    except Exception:
-                        # Keep placeholder; skip generic literal handling for tuple fields
+                        cell_first: Dict[Any, Any] = {}
+                        cell_rest: Dict[Any, Any] = {}
+                        for r in rows:
+                            if not isinstance(r, dict):
+                                continue
+                            c = r.get("cell")
+                            if c is None:
+                                continue
+                            if r.get("first") is not None:
+                                cell_first[c] = r["first"]
+                            if r.get("rest") is not None:
+                                cell_rest[c] = r["rest"]
+
+                        # Determine head cell: a cell that is not referenced by any other cell's rest
+                        cells = set(cell_first.keys()) | set(cell_rest.keys())
+                        rest_targets = set(cell_rest.values())
+                        head_cell = None
+                        for c in cells:
+                            if c not in rest_targets:
+                                head_cell = c
+                                break
+
+                        items: List[Any] = []
+                        current = head_cell
+                        # Safety guard against malformed cycles
+                        for _ in range(len(cell_first) + 2):
+                            if current is None:
+                                break
+                            if current in cell_first:
+                                items.append(_coerce_elem(cell_first[current]))
+                            nxt = cell_rest.get(current)
+                            if nxt is None or str(nxt) == rdf_nil:
+                                break
+                            current = nxt
+                        # Fallback: if we couldn't reconstruct via property-path rows, iteratively follow rest
+                        expected_len = None
+                        if tuple_args and not (
+                            len(tuple_args) == 2 and tuple_args[1] is Ellipsis
+                        ):
+                            expected_len = len(tuple_args)
+                        if (expected_len is None and len(items) == 0) or (
+                            expected_len is not None and len(items) < expected_len
+                        ):
+                            items = []
+                            node = head_cell
+                            seen = set()
+                            while node and node not in seen:
+                                seen.add(node)
+                                q_step = (
+                                    "SELECT ?first ?rest WHERE { "
+                                    f"VALUES ?n {{ <{ogm_utils.trim_iri(node)}> }} "
+                                    f"OPTIONAL {{ ?n <{rdf_first}> ?first }} "
+                                    f"OPTIONAL {{ ?n <{rdf_rest}> ?rest }} "
+                                    "} LIMIT 1"
+                                )
+                                step = query_client.query(q_step)
+                                if not step:
+                                    break
+                                r = step[0] if isinstance(step[0], dict) else {}
+                                f_val = r.get("first")
+                                r_val = r.get("rest")
+                                if f_val is None and r_val is None:
+                                    break
+                                if f_val is not None:
+                                    items.append(_coerce_elem(f_val))
+                                if r_val is None or str(r_val) == rdf_nil:
+                                    break
+                                node = r_val
+
+                        data_properties_dict[dp_dct["field"]] = tuple(items)
                         continue
                     # here we need to convert the data property to the correct type
-                    _dp_tp = target_clz.get_field_info_for_ogm(dp_dct["field"])[0]
+                    try:
+                        _dp_tp = target_clz.get_field_info_for_ogm(dp_dct["field"])[0]
+                    except Exception:
+                        # Field may not be a declared model field (e.g., pydantic computed_field)
+                        # Fallback to string casting and let model-level validators/computed ingestion handle it
+                        _dp_tp = str
                     # Cast RDF literal values to appropriate Python types.
                     # Some annotations (e.g., typing.Literal) are not directly callable; fallback to str in such cases.
                     cast_type = _dp_tp
@@ -2297,11 +2331,15 @@ Inherits from: GraphBaseModel
 
                     # TODO NOTE optimise below, it's very ugly now...
                     _dp_field = [cast_type(_) for _ in props[dp_iri]]
-                    if bool(
-                        get_origin(target_clz.model_fields[dp_dct["field"]].annotation)
+                    # Determine container vs scalar shaping only if annotation is available on model_fields
+                    field_info = None
+                    if hasattr(target_clz, "model_fields"):
+                        field_info = target_clz.model_fields.get(dp_dct["field"])
+                    if field_info is not None and bool(
+                        get_origin(field_info.annotation)
                     ):
                         # Field is annotated with a typing construct (e.g., List[str], Union[str, ...], Literal['a','b']).
-                        _ann = target_clz.model_fields[dp_dct["field"]].annotation
+                        _ann = field_info.annotation
                         _ann_origin = get_origin(_ann)
                         # Import locally to compare identity with typing.Literal
                         try:
@@ -2346,12 +2384,12 @@ Inherits from: GraphBaseModel
                                     )
                     else:
                         # meaning that the field is simply the subclass of GraphBaseModel, e.g. MyClass
+                        # If annotation unknown (e.g., computed_field not in model_fields), treat as scalar when single value
                         if len(_dp_field) == 1:
                             _dp_field = _dp_field[0]
                         else:
-                            raise ValueError(
-                                f"Error: the data property {dp_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[dp_dct['field']]}."
-                            )
+                            # best-effort: keep list of values
+                            _dp_field = _dp_field
                     data_properties_dict[dp_dct["field"]] = _dp_field
             # handle rdfs:label and rdfs:comment (also fetch of the remote KG)
             rdfs_properties_dict = {}
@@ -2990,18 +3028,6 @@ Inherits from: GraphBaseModel
         # TODO implement this method
         raise NotImplementedError
 
-    # --- Computed data properties hook ---
-    # TODO revise design
-    def _computed_data_property_values(self) -> Dict[str, Set[Any]]:
-        """Computed data properties for this instance.
-
-        Subclasses can override to return a mapping from data property field name
-        to a set of literal Python values to emit. These are respected by both
-        graph() and _collect_diff_to_graph() so computed triples are consistently
-        included in export and diff-based push.
-        """
-        return {}
-
     def push_to_kg(
         self,
         query_client: QueryClient,
@@ -3234,6 +3260,13 @@ Inherits from: GraphBaseModel
                 continue
 
             if issubclass(prop, ObjectProperty):
+                # Only process object properties that are declared model fields
+                # TODO is there a use case where object property would be a computed_field?
+                if (
+                    not hasattr(self.__class__, "model_fields")
+                    or f not in self.__class__.model_fields
+                ):
+                    continue
                 iris = [
                     str(o)
                     for _, _, o in g.triples((s, pred, None))
@@ -3265,6 +3298,61 @@ Inherits from: GraphBaseModel
                 setattr(self, f, value)
             else:
                 # DatatypeProperty
+                # If this is not a declared model field, try computed_field ingestion via property setter
+                if (
+                    not hasattr(self.__class__, "model_fields")
+                    or f not in self.__class__.model_fields
+                ):
+                    try:
+                        computed = getattr(
+                            self.__class__, "model_computed_fields", None
+                        )
+                        computed_map = (
+                            computed() if callable(computed) else (computed or {})
+                        )
+                        # normalize unusual container to dict-like
+                        if isinstance(computed_map, (set, list, tuple)):
+                            computed_map = {str(n): None for n in computed_map}
+                        if f in computed_map:
+                            # Collect literal values from graph
+                            vals: List[Any] = []
+                            for _, _, o in g.triples((s, pred, None)):
+                                try:
+                                    vals.append(o.toPython())
+                                except Exception:
+                                    vals.append(o)
+                            if not vals:
+                                continue
+                            # Cast to base type derived from computed_field return_type
+                            try:
+                                base_tp = self.__class__.get_field_info_for_ogm(f)[0]
+                            except Exception:
+                                base_tp = str
+                            casted = [ogm_utils.coerce_scalar(v, base_tp) for v in vals]
+                            # Use the first value (computed fields are single-valued by design)
+                            value = casted[0]
+                            # If there is a property setter, use it; otherwise assign best-effort
+                            prop_obj = getattr(self.__class__, f, None)
+                            if (
+                                isinstance(prop_obj, property)
+                                and prop_obj.fset is not None
+                            ):
+                                try:
+                                    setattr(self, f, value)
+                                except Exception:
+                                    # swallow setter errors to avoid breaking ingestion of other fields
+                                    pass
+                            else:
+                                # Best-effort assignment to attribute for classes that expose a plain attribute
+                                try:
+                                    setattr(self, f, value)
+                                except Exception:
+                                    pass
+                        # either handled or not found; move to next field
+                        continue
+                    except Exception:
+                        # any error in computed_field ingestion: skip
+                        continue
                 if ogm_utils.is_tuple_field(self.__class__, f):
                     heads = [o for _, _, o in g.triples((s, pred, None))]
                     if not heads:
@@ -3342,7 +3430,6 @@ Inherits from: GraphBaseModel
         if g is None:
             g = Graph()
         g.add((URIRef(self.instance_iri), RDF.type, URIRef(self.rdf_type)))
-        computed_map = self._computed_data_property_values() or {}
         for f, prop_iri in self.__class__.__irirefs__.items():
             prop = KnowledgeGraph.property_lookup.get(prop_iri)
             if issubclass(prop, ObjectProperty):
@@ -3416,16 +3503,12 @@ Inherits from: GraphBaseModel
                                 g.add((current, RDF.rest, RDF.nil))
                     # no computed values for tuple-annotated fields
                 else:
-                    # Merge explicit values (if any) with computed ones for this field
+                    # Resolve values (explicit or computed via @computed_field)
                     prop_field = (
                         ogm_utils.to_set(getattr(self, f))
                         if getattr(self, f) is not None
                         else set()
                     )
-                    if f in computed_map:
-                        prop_field = prop_field.union(
-                            ogm_utils.to_set(computed_map.get(f))
-                        )
                     for o in prop_field:
                         # emit explicit XSD datatypes for non-strings (e.g., numbers, booleans)
                         if isinstance(o, str):

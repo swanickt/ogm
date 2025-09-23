@@ -510,7 +510,7 @@ def test_irirefs_edge_cases():
     # test that validation occurs - non-existent field should raise error
     with pytest.raises(
         ValueError,
-        match="Field 'non_existent_field' is not defined in model_fields",
+        match="Field 'non_existent_field' not found in model_fields or model_computed_fields",
     ):
 
         @ExampleOntology.irirefs(non_existent_field=TestProp)
