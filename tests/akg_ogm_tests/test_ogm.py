@@ -863,10 +863,19 @@ def test_pull_from_kg_force_overwrite_local(initialise_sparql_client, recwarn):
     # this should be executed without issue
     new_c = C.pull_from_kg(c.instance_iri, sparql_client, -1, True)[0]
     # warning messages should also be raised
+    # TODO NOTE On Python 3.13, unrelated ResourceWarnings
+    # (e.g. "unclosed transport") may be emitted by the runtime/async transports.
+    # Filter to the specific conflict warning we're testing, instead of asserting the total count.
     for w in recwarn:
         print(w.message)
-    assert len(recwarn) == 1
-    warning_message = str(recwarn[0].message)
+    conflict_warnings = [
+        str(w.message)
+        for w in recwarn
+        if "The remote changes in knowledge graph conflicts with local changes"
+        in str(w.message)
+    ]
+    assert len(conflict_warnings) == 1
+    warning_message = conflict_warnings[0]
     assert (
         """The remote changes in knowledge graph conflicts with local changes"""
         in warning_message
