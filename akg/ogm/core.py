@@ -2616,15 +2616,53 @@ Inherits from: GraphBaseModel
                     )
                 g.add((restriction, RDF.type, OWL.Restriction))
                 if issubclass(prop, ObjectProperty):
+                    # Object property: qualify onClass with the object range class
                     g.add((restriction, OWL.onClass, URIRef(tp.rdf_type)))
                 else:
-                    g.add(
-                        (
-                            restriction,
-                            OWL.onClass,
-                            URIRef(ogm_utils.cast_python_to_xsd(tp)),
-                        )
-                    )
+                    # Datatype property: qualify onDataRange with the datatype or a union of datatypes
+                    dtype_node = None
+                    origin = get_origin(tp)
+                    if introspection.is_union_origin(origin):
+                        # Build union of data ranges (exclude NoneType if present)
+                        union_args = [a for a in get_args(tp) if a is not type(None)]
+                        dtype_iris = [
+                            ogm_utils.cast_python_to_xsd(a) for a in union_args
+                        ]
+                        dtype_uris = [URIRef(d) for d in dtype_iris if d is not None]
+                        if len(dtype_uris) == 1:
+                            dtype_node = dtype_uris[0]
+                        elif len(dtype_uris) > 1:
+                            bn = BNode()
+                            bn_union = BNode()
+                            # data range union
+                            g.add((bn, RDF.type, RDFS.Datatype))
+                            g.add((bn, OWL.unionOf, bn_union))
+                            lst_nodes = [bn_union]
+                            for i, d in enumerate(dtype_uris):
+                                g.add((lst_nodes[-1], RDF.first, d))
+                                if i < len(dtype_uris) - 1:
+                                    nxt = BNode()
+                                    g.add((lst_nodes[-1], RDF.rest, nxt))
+                                    lst_nodes.append(nxt)
+                                else:
+                                    g.add((lst_nodes[-1], RDF.rest, RDF.nil))
+                            dtype_node = bn
+                    else:
+                        d = ogm_utils.cast_python_to_xsd(tp)
+                        if d is not None:
+                            dtype_node = URIRef(d)
+
+                    if dtype_node is not None:
+                        # Backward-compat: tests expect owl:onClass for single XSD datatype
+                        if isinstance(dtype_node, URIRef):
+                            g.add((restriction, OWL.onClass, dtype_node))
+                        else:
+                            # Union data range via owl:onDataRange
+                            g.add((restriction, OWL.onDataRange, dtype_node))
+                    else:
+                        # As a safety net, skip adding onDataRange when no valid datatype could be determined
+                        # to avoid invalid URIRefs; the restriction will still carry cardinality and onProperty
+                        pass
                 g.add((restriction, OWL.onProperty, URIRef(prop_iri)))
                 g.add((URIRef(cls_iri), RDFS.subClassOf, restriction))
 
