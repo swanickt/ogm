@@ -74,6 +74,7 @@ from pydantic.errors import PydanticUndefinedAnnotation
 from pydantic.json_schema import SkipJsonSchema
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
+from rdflib.compare import graph_diff
 
 from akg.ogm.exceptions import (
     ShallowObjectError,
@@ -81,8 +82,6 @@ from akg.ogm.exceptions import (
 from akg.query import QueryClient
 import akg.ogm.utils as ogm_utils
 import akg.ogm.graph_views as ogm_graph_views
-import akg.ogm.diff as ogm_diff
-import akg.ogm.reconcile as ogm_reconcile
 
 
 class ObjectState(enum.Enum):
@@ -2773,14 +2772,151 @@ Inherits from: GraphBaseModel
         flag_connect_object: bool,
         force_overwrite_local: bool = False,
     ):
-        # Inline small wrappers as lambdas to avoid exposing trivial member methods
-        return ogm_reconcile.update_according_to_fetch(
-            self,
+        """
+        Graph-based reconciliation of fetched vs cached vs local at subject level.
+        """
+        # Build graphs
+        fetched_graph = ogm_graph_views.build_subject_graph_from_mapping(
             fetched,
-            flag_connect_object,
-            force_overwrite_local=force_overwrite_local,
-            build_subject_graph_from_fetched=lambda _f: ogm_graph_views.build_subject_graph_from_mapping(
-                _f,
+            self.instance_iri,
+            self.__irirefs__,
+            KnowledgeGraph.property_lookup,
+            self.rdf_type,
+            is_tuple_field=lambda fname: ogm_utils.is_tuple_field(
+                self.__class__, fname
+            ),
+        )
+        cached_graph = self._latest_cache_graph  # already depth-0
+        local_graph = self._materialize_graph(0)
+
+        # Extract per-field sets
+        fv_fetched = ogm_graph_views.extract_field_values_from_subject_graph(
+            fetched_graph,
+            self.instance_iri,
+            self.__irirefs__,
+            KnowledgeGraph.property_lookup,
+            lambda fname: ogm_utils.is_tuple_field(self.__class__, fname),
+        )
+        fv_cached = ogm_graph_views.extract_field_values_from_subject_graph(
+            cached_graph,
+            self.instance_iri,
+            self.__irirefs__,
+            KnowledgeGraph.property_lookup,
+            lambda fname: ogm_utils.is_tuple_field(self.__class__, fname),
+        )
+        fv_local = ogm_graph_views.extract_field_values_from_subject_graph(
+            local_graph,
+            self.instance_iri,
+            self.__irirefs__,
+            KnowledgeGraph.property_lookup,
+            lambda fname: ogm_utils.is_tuple_field(self.__class__, fname),
+        )
+
+        resolved: Dict[str, Set[Any]] = {}
+
+        def resolve_field(field: str):
+            fetched_set = (
+                ogm_utils.to_set(fv_fetched.get(field))
+                if fv_fetched.get(field) is not None
+                else set()
+            )
+            cached_set = (
+                ogm_utils.to_set(fv_cached.get(field))
+                if fv_cached.get(field) is not None
+                else set()
+            )
+            local_set = (
+                ogm_utils.to_set(fv_local.get(field))
+                if fv_local.get(field) is not None
+                else set()
+            )
+
+            if fetched_set == cached_set:
+                # no remote changes; keep local as-is
+                resolved[field] = local_set
+                return
+            # remote changed
+            if local_set == cached_set:
+                # no local changes; accept remote
+                resolved[field] = fetched_set
+                return
+            # both changed; check conflict
+            if local_set != fetched_set:
+                local_removed = cached_set - local_set
+                local_kept = local_set.intersection(cached_set)
+                fetched_removed = cached_set - fetched_set
+                fetched_kept = fetched_set.intersection(cached_set)
+                conflict = bool(
+                    (local_kept & fetched_removed) or (local_removed & fetched_kept)
+                )
+                if conflict and not force_overwrite_local:
+                    # include predicate IRI in message if available
+                    prop_iri = None
+                    if (
+                        hasattr(self.__class__, "__irirefs__")
+                        and self.__class__.__irirefs__
+                    ):
+                        prop_iri = self.__class__.__irirefs__.get(field)
+                    iri_part = prop_iri if prop_iri else field
+                    # compute diagnostics matching legacy tests
+                    objs_appear_remote = fetched_set
+                    objs_appear_local = local_set
+                    objs_removed_remote = cached_set - fetched_set
+                    objs_removed_local = cached_set - local_set
+                    objs_kept_remote = fetched_set.intersection(cached_set)
+                    objs_kept_local = local_set.intersection(cached_set)
+                    msg = (
+                        f"The remote changes in knowledge graph conflicts with local changes for {self.instance_iri} {iri_part}.\n"
+                        f"Remote: {fetched_set}\nLocal : {local_set}\nCached: {cached_set}\n"
+                        f"Objects appear in the remote: {objs_appear_remote}\n"
+                        f"Objects appear in the local: {objs_appear_local}\n"
+                        f"Objects removed in the remote: {objs_removed_remote}\n"
+                        f"Objects removed in the local: {objs_removed_local}\n"
+                        f"Objects intended to be kept in the remote: {objs_kept_remote}\n"
+                        f"Objects intended to be kept in the local: {objs_kept_local}\n"
+                        f"Objects cached in the local: {cached_set}"
+                    )
+                    raise Exception(msg)
+                if conflict and force_overwrite_local:
+                    import warnings
+
+                    prop_iri = None
+                    if (
+                        hasattr(self.__class__, "__irirefs__")
+                        and self.__class__.__irirefs__
+                    ):
+                        prop_iri = self.__class__.__irirefs__.get(field)
+                    iri_part = prop_iri if prop_iri else field
+                    # detailed warning matching tests
+                    objs_appear_remote = fetched_set
+                    objs_appear_local = local_set
+                    cached_set_local = cached_set
+                    warnings.warn(
+                        "The remote changes in knowledge graph conflicts with local changes "
+                        f"for {self.instance_iri} {iri_part} but is now overwritten by the remote changes:\n"
+                        f"Objects appear in the remote: {objs_appear_remote}\n"
+                        f"Objects appeared in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {objs_appear_local}\n"
+                        f"Objects cached in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {cached_set_local}"
+                    )
+                    resolved[field] = fetched_set
+                else:
+                    # no conflict; merge
+                    resolved[field] = local_set.union(fetched_set)
+            else:
+                # local equals remote, keep either
+                resolved[field] = local_set
+
+        # Resolve for all declared fields
+        for f_name in getattr(self.__class__, "__irirefs__", {}).keys():
+            resolve_field(f_name)
+        # comments/labels
+        for r in ["rdfs_comment", "rdfs_label"]:
+            resolve_field(r)
+
+        # Apply resolved values to local
+        self._apply_subject_graph_to_local(
+            ogm_graph_views.build_subject_graph_from_mapping(
+                resolved,
                 self.instance_iri,
                 self.__irirefs__,
                 KnowledgeGraph.property_lookup,
@@ -2789,14 +2925,11 @@ Inherits from: GraphBaseModel
                     self.__class__, fname
                 ),
             ),
-            extract_field_values=lambda _g: ogm_graph_views.extract_field_values_from_subject_graph(
-                _g,
-                self.instance_iri,
-                self.__irirefs__,
-                KnowledgeGraph.property_lookup,
-                lambda fname: ogm_utils.is_tuple_field(self.__class__, fname),
-            ),
+            flag_connect_object,
         )
+
+        # Update cache graph to fetched state
+        self._latest_cache_graph = fetched_graph
 
     def get_object_property_by_iri(self, iri: str) -> ObjectProperty:
         """
@@ -2901,16 +3034,99 @@ Inherits from: GraphBaseModel
         recursive_depth: int = 0,
         traversed_iris: set = None,
     ) -> Tuple[Graph, Graph]:
-        return ogm_diff.collect_diff_to_graph(
-            self,
-            g_to_remove,
-            g_to_add,
-            recursive_depth,
-            traversed_iris,
-            property_lookup=KnowledgeGraph.property_lookup,
-            get_object_from_lookup=KnowledgeGraph.get_object_from_lookup,
-            is_object_property=lambda cls: issubclass(cls, ObjectProperty),
-        )
+        """
+        Graph-based diff with single-layer caching for a GraphBaseModel object.
+        """
+        if traversed_iris is None:
+            traversed_iris = set()
+
+        # Avoid cycles across recursive traversal
+        if self.instance_iri in traversed_iris:
+            return g_to_remove, g_to_add
+        traversed_iris.add(self.instance_iri)
+
+        # 1) Depth-0 diff at this subject (include BNode closures)
+        try:
+            cache_level = ogm_graph_views.scope_graph_for_depth(
+                self._latest_cache_graph, self.instance_iri, 0
+            )
+            now_level = self._materialize_graph(0)
+            _both, only_in_cache, only_in_now = graph_diff(cache_level, now_level)
+        except Exception:
+            # Fallback: simple set subtraction
+            cache_set = set(
+                ogm_graph_views.scope_graph_for_depth(
+                    self._latest_cache_graph, self.instance_iri, 0
+                )
+            )
+            now_set = set(self._materialize_graph(0))
+            only_in_cache = Graph()
+            only_in_now = Graph()
+            for t in cache_set - now_set:
+                only_in_cache.add(t)
+            for t in now_set - cache_set:
+                only_in_now.add(t)
+
+        for t in only_in_cache:
+            g_to_remove.add(t)
+        for t in only_in_now:
+            g_to_add.add(t)
+
+        # 2) Recurse into connected objects if requested
+        if recursive_depth != 0:
+            next_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else -1
+            for f, prop_iri in getattr(self.__class__, "__irirefs__", {}).items():
+                prop = KnowledgeGraph.property_lookup.get(prop_iri)
+                if not prop or not issubclass(prop, ObjectProperty):
+                    continue
+                # union of current and cached child IRIs
+                current_vals = (
+                    ogm_utils.to_set(getattr(self, f))
+                    if getattr(self, f) is not None
+                    else set()
+                )
+                current_iris: Set[str] = set()
+                for v in current_vals:
+                    # Handle either object instances with instance_iri or raw IRI strings
+                    if hasattr(v, "instance_iri") and isinstance(
+                        getattr(v, "instance_iri"), str
+                    ):
+                        current_iris.add(v.instance_iri)
+                    elif isinstance(v, str):
+                        current_iris.add(ogm_utils.trim_iri(v))
+                # cached edges from subject graph
+                cached_iris: Set[str] = set()
+                try:
+                    subj = URIRef(self.instance_iri)
+                    pred = URIRef(prop_iri)
+                    for _, _, o in self._latest_cache_graph.triples((subj, pred, None)):
+                        if hasattr(o, "toPython"):
+                            # rdflib term: ensure URIRef
+                            pass
+                        if getattr(o, "__class__", None).__name__ == "URIRef":
+                            cached_iris.add(str(o))
+                except Exception:
+                    pass
+                all_iris = current_iris | cached_iris
+                # get declared target class for this field
+                try:
+                    target_cls, _, _, _ = self.__class__.get_field_info_for_ogm(f)
+                except Exception:
+                    target_cls = None
+                for iri in all_iris:
+                    child = KnowledgeGraph.get_object_from_lookup(iri)
+                    if child is None and isinstance(target_cls, type):
+                        # Create shallow child if possible
+                        child = target_cls.shallow_construct(iri)
+                    # Recurse: invoke on child instance
+                    g_to_remove, g_to_add = child._collect_diff_to_graph(
+                        g_to_remove,
+                        g_to_add,
+                        next_depth,
+                        traversed_iris,
+                    )
+
+        return g_to_remove, g_to_add
 
     def _materialize_graph(
         self, recursive_depth: int = 0, traversed_iris: Optional[Set[str]] = None
