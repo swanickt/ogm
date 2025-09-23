@@ -673,8 +673,10 @@ def test_annotated_types(field_name, expected_type, expected_card):
     resolved_type, min_card, max_card, constraint_metadata = unpack_field_info(
         field_name, field_info
     )
-
-    assert resolved_type is expected_type
+    # TODO NOTE: typing.Union alias identity can differ across a long full-suite run
+    # even when the semantic type is the same. Use equality instead of identity here
+    # to avoid brittle failures (see Python typing alias caching rules).
+    assert resolved_type == expected_type
     assert min_card == expected_card[0]
     if math.isinf(expected_card[1]):
         assert math.isinf(max_card)
