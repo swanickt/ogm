@@ -85,7 +85,7 @@ from pydantic.json_schema import SkipJsonSchema
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
 
-from akg.exceptions import (
+from akg.ogm.exceptions import (
     FieldProcessingError,
     ShallowObjectError,
     UnsupportedFieldTypeError,

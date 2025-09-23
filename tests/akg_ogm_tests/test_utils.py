@@ -27,10 +27,14 @@ from rdflib.namespace import OWL, RDF, RDFS, XSD
 from akg.ogm import (
     BaseOntology,
     DatatypeProperty,
-    FieldProcessingError,
     GraphBaseModel,
-    EnumConstraint,
+)
+from akg.ogm.exceptions import (
+    FieldProcessingError,
     UnsupportedFieldTypeError,
+)
+from akg.ogm.core import (
+    EnumConstraint,
     unpack_field_info,
 )
 

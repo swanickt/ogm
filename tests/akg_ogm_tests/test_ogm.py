@@ -12,9 +12,8 @@ from pydantic import Field, create_model
 from pydantic_core._pydantic_core import ValidationError
 from rdflib import OWL, RDF, RDFS, XSD, BNode, Graph, Literal, URIRef
 
-from akg.exceptions import ShallowObjectError
+from akg.ogm.exceptions import ShallowObjectError
 from akg.ogm import (
-    OWL_BASE_URL,
     BaseOntology,
     DatatypeProperty,
     GraphBaseModel,
@@ -639,7 +638,7 @@ def test_rdf_type():
     a_exp = A()
     assert a_exp.rdf_type is not None
     assert A.rdf_type == a_exp.rdf_type
-    assert GraphBaseModel.rdf_type == OWL_BASE_URL + "Class"
+    assert GraphBaseModel.rdf_type == "http://www.w3.org/2002/07/owl#Class"
     assert (
         E.rdf_type != D.rdf_type
     )  # test subclassing is handled correctly for rdf_type
