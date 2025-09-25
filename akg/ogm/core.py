@@ -2906,6 +2906,10 @@ Inherits from: GraphBaseModel
                 cached_val = fv_cached.get(field)
                 local_val = fv_local.get(field)
 
+                # If the fetched KG has no value for this tuple field, leave local unchanged
+                if fetched_val is None:
+                    return
+
                 if fetched_val == cached_val:
                     resolved[field] = local_val
                     return
@@ -3410,7 +3414,9 @@ Inherits from: GraphBaseModel
                 if ogm_utils.is_tuple_field(self.__class__, f):
                     heads = [o for _, _, o in g.triples((s, pred, None))]
                     if not heads:
-                        setattr(self, f, None)
+                        # No values present in KG for this tuple-typed field -> leave local attribute unchanged
+                        # (avoid assigning None to fixed-length tuples like (bool,bool,bool))
+                        continue
                     else:
                         tup = ogm_graph_views.parse_rdf_list_to_tuple(g, heads[0])
                         # cast elements to base type if known
