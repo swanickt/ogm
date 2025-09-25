@@ -212,6 +212,56 @@ def test_literal_fields_push_pull(initialise_sparql_client):
     assert pulled.lit_bool is True
 
 
+# --------------------------------------------------------------------------------------
+# Generic coverage for: repeated pull with missing optional fields
+# Ensures Optional scalar data properties remain None when absent in KG,
+# and that an existing local non-None value is not clobbered by pulls
+
+OptMaybeInt = DatatypeProperty.create_from_base("OptMaybeInt", ExampleOntology)
+
+
+@ExampleOntology.irirefs(maybe_int=OptMaybeInt)
+class OptFields(GraphBaseModel):
+    maybe_int: Optional[int] = None
+
+
+def test_pull_missing_optional_field_is_none_and_preserves_local_on_repeated_pull():
+    # Arrange: KG with an instance that has no value for the optional data property
+    KnowledgeGraph.clear_object_lookup()
+    inst_iri = EXAMPLE_BASE_URL + "OptFields_inst1"
+
+    g = Graph()
+    g.add((URIRef(inst_iri), RDF.type, URIRef(OptFields.rdf_type)))
+    client = RdflibClient(g)
+
+    # Act & Assert: repeated pulls yield maybe_int == None (not an empty container), stable across pulls
+    for _ in range(5):
+        pulled = OptFields.pull_from_kg(inst_iri, client, recursive_depth=0)
+        assert isinstance(pulled, list) and len(pulled) == 1
+        obj = pulled[0]
+        assert obj.instance_iri == inst_iri
+        assert obj.maybe_int is None
+
+    # Set a local value on the already loaded object and ensure it is preserved on pull
+    pulled2 = OptFields.pull_from_kg(inst_iri, client, recursive_depth=0)
+    assert len(pulled2) == 1
+    obj2 = pulled2[0]
+    obj2.maybe_int = 42
+
+    # Pull again from a KG that still lacks the property; local value should be preserved (not overwritten to None)
+    pulled2 = OptFields.pull_from_kg(inst_iri, client, recursive_depth=0)
+    assert len(pulled2) == 1
+    obj2 = pulled2[0]
+    assert obj2.instance_iri == inst_iri
+    assert obj2.maybe_int == 42
+
+    # Subsequent repeated pulls remain stable
+    for _ in range(5):
+        pulledn = OptFields.pull_from_kg(inst_iri, client, recursive_depth=0)
+        assert len(pulledn) == 1
+        assert pulledn[0].maybe_int == 42
+
+
 def init():
     KnowledgeGraph.clear_object_lookup()
     # 3 triple: a1 --> 'a1', 'a1 comment', 'a1 label'
@@ -3639,3 +3689,224 @@ def test_generic_tuple_non_boolean_push_and_pull():
     m2 = pulled[0]
     assert m2.int_pair == (10, 20)
     assert m2.float_triple == (3.0, 2.0, 1.0)
+
+
+# --------------------------------------------------------------------------------------
+# Optional container field semantics: Optional[List[int]] on repeated pull
+
+OptListIntProp = DatatypeProperty.create_from_base("OptListIntProp", ExampleOntology)
+
+
+@ExampleOntology.irirefs(maybe_list=OptListIntProp)
+class OptListModel(GraphBaseModel):
+    maybe_list: Optional[List[int]] = None
+
+
+def test_optional_list_field_missing_is_none_and_preserved_on_repeated_pull():
+    # Arrange: KG with an instance lacking any values for the optional list property
+    KnowledgeGraph.clear_object_lookup()
+    inst_iri = EXAMPLE_BASE_URL + "OptListModel_inst1"
+
+    g = Graph()
+    g.add((URIRef(inst_iri), RDF.type, URIRef(OptListModel.rdf_type)))
+    client = RdflibClient(g)
+
+    # First pull: property missing -> field remains None
+    pulled = OptListModel.pull_from_kg(inst_iri, client, recursive_depth=0)
+    assert isinstance(pulled, list) and len(pulled) == 1
+    obj = pulled[0]
+    assert obj.maybe_list is None
+
+    # Repeated pulls with KG still missing the property remain None
+    for _ in range(3):
+        pulled2 = OptListModel.pull_from_kg(inst_iri, client, recursive_depth=0)
+        assert len(pulled2) == 1
+        assert pulled2[0].maybe_list is None
+
+    # Set a local non-None list value and ensure it is preserved on subsequent pulls
+    obj.maybe_list = [1, 2]
+    for _ in range(3):
+        pulled3 = OptListModel.pull_from_kg(inst_iri, client, recursive_depth=0)
+        assert len(pulled3) == 1
+        assert pulled3[0].maybe_list == [1, 2]
+
+
+def test_optional_list_conflict_force_overwrite_semantics():
+    # Arrange: KG has values [1, 3]; local will diverge to [1, 2]
+    KnowledgeGraph.clear_object_lookup()
+    inst_iri = EXAMPLE_BASE_URL + "OptListModel_conflict"
+
+    g = Graph()
+    g.add((URIRef(inst_iri), RDF.type, URIRef(OptListModel.rdf_type)))
+    pred = URIRef(OptListIntProp.predicate_iri)
+    g.add((URIRef(inst_iri), pred, Literal(1, datatype=XSD.integer)))
+    g.add((URIRef(inst_iri), pred, Literal(3, datatype=XSD.integer)))
+
+    client = RdflibClient(g)
+
+    # Initial pull to populate cache to {1,3}
+    pulled = OptListModel.pull_from_kg(inst_iri, client, recursive_depth=0)
+    assert len(pulled) == 1
+    obj = pulled[0]
+    assert isinstance(obj.maybe_list, list)
+    assert set(obj.maybe_list) == {1, 3}
+
+    # Diverge local
+    obj.maybe_list = [1, 2]
+
+    # Modify KG so that fetched differs from cached in a way that conflicts with local:
+    # cached: {1,3}; local: {1,2}; fetched: {3,4} (removed 1, kept 3, added 4)
+    g.remove((URIRef(inst_iri), pred, Literal(1, datatype=XSD.integer)))
+    g.add((URIRef(inst_iri), pred, Literal(4, datatype=XSD.integer)))
+
+    # Pull without force overwrite: expect conflict exception with detailed message
+    with pytest.raises(Exception) as ei:
+        OptListModel.pull_from_kg(
+            inst_iri, client, recursive_depth=0, force_overwrite_local=False
+        )
+    msg = str(ei.value)
+    assert "conflicts with local changes" in msg
+    # should include predicate IRI for clarity
+    assert OptListIntProp.predicate_iri in msg
+    # should include both remote and local set representations
+    assert "Remote:" in msg and "Local" in msg and "Cached" in msg
+
+    # Pull with force overwrite: expect warning and local overwritten to remote values
+    with pytest.warns(UserWarning) as wrec:
+        pulled2 = OptListModel.pull_from_kg(
+            inst_iri, client, recursive_depth=0, force_overwrite_local=True
+        )
+    # Verify at least one warning mentions overwrite and the predicate IRI
+    assert any(
+        ("overwritten by the remote" in str(w.message))
+        and (OptListIntProp.predicate_iri in str(w.message))
+        for w in wrec
+    )
+    assert len(pulled2) == 1
+    obj2 = pulled2[0]
+    assert set(obj2.maybe_list) == {3, 4}
+
+
+def test_optional_int_remote_changed_local_unchanged_overwrite_no_warning():
+    # Scalar Optional[int] cannot enter the set-conflict branch without violating cardinality.
+    # We validate the overwrite semantics instead: when local equals cached and remote changed,
+    # pull updates local to remote with no warnings, regardless of force_overwrite flag.
+    KnowledgeGraph.clear_object_lookup()
+    inst_iri = EXAMPLE_BASE_URL + "OptFields_scalar_overwrite"
+
+    g = Graph()
+    g.add((URIRef(inst_iri), RDF.type, URIRef(OptFields.rdf_type)))
+    pred = URIRef(OptMaybeInt.predicate_iri)
+    g.add((URIRef(inst_iri), pred, Literal(1, datatype=XSD.integer)))
+    client = RdflibClient(g)
+
+    # Initial pull (cache=1, local=1)
+    pulled = OptFields.pull_from_kg(inst_iri, client, recursive_depth=0)
+    assert len(pulled) == 1 and pulled[0].maybe_int == 1
+
+    # Remote change to 3, local unchanged (still equals cached)
+    g.remove((URIRef(inst_iri), pred, Literal(1, datatype=XSD.integer)))
+    g.add((URIRef(inst_iri), pred, Literal(3, datatype=XSD.integer)))
+
+    # Pull without force overwrite → updated to 3, no warnings
+    import warnings as _warnings
+
+    with _warnings.catch_warnings(record=True) as w1:
+        _warnings.simplefilter("always")
+        pulled2 = OptFields.pull_from_kg(
+            inst_iri, client, recursive_depth=0, force_overwrite_local=False
+        )
+    assert len(w1) == 0
+    assert len(pulled2) == 1 and pulled2[0].maybe_int == 3
+
+    # Change remote again to 5
+    g.remove((URIRef(inst_iri), pred, Literal(3, datatype=XSD.integer)))
+    g.add((URIRef(inst_iri), pred, Literal(5, datatype=XSD.integer)))
+
+    # Pull with force overwrite True → also updated, still no warnings for scalar overwrite
+    with _warnings.catch_warnings(record=True) as w2:
+        _warnings.simplefilter("always")
+        pulled3 = OptFields.pull_from_kg(
+            inst_iri, client, recursive_depth=0, force_overwrite_local=True
+        )
+    assert len(w2) == 0
+    assert len(pulled3) == 1 and pulled3[0].maybe_int == 5
+
+
+def test_tuple_conflict_force_overwrite_semantics():
+    # For tuple-typed fields, conflicts are detected directly (no set semantics).
+    # We assert that force_overwrite_local=False raises, and True warns and overwrites.
+    KnowledgeGraph.clear_object_lookup()
+    inst_iri = EXAMPLE_BASE_URL + "TupleCarrier_conflict"
+
+    # Build KG with tuple_fixed_bools = (True, False) and tuple_var_bools = (False,)
+    g = Graph()
+    s = URIRef(inst_iri)
+    g.add((s, RDF.type, URIRef(TupleCarrier.rdf_type)))
+
+    def add_bool_list(graph: Graph, subj: URIRef, pred_iri: str, seq: list[bool]):
+        head = BNode()
+        graph.add((subj, URIRef(pred_iri), head))
+        cur = head
+        for i, v in enumerate(seq):
+            graph.add((cur, RDF.first, Literal(bool(v))))
+            if i < len(seq) - 1:
+                nxt = BNode()
+                graph.add((cur, RDF.rest, nxt))
+                cur = nxt
+            else:
+                graph.add((cur, RDF.rest, RDF.nil))
+
+    add_bool_list(g, s, TupleFixedBoolProp.predicate_iri, [True, False])
+    add_bool_list(g, s, TupleVarBoolProp.predicate_iri, [False])
+    client = RdflibClient(g)
+
+    # Initial pull → cache (True, False)
+    pulled = TupleCarrier.pull_from_kg(inst_iri, client, recursive_depth=0)
+    assert len(pulled) == 1 and pulled[0].tuple_fixed_bools == (True, False)
+
+    # Change local to (False, False)
+    pulled[0].tuple_fixed_bools = (False, False)
+
+    # Change remote to (True, True) to ensure fetched != cached and local != cached
+    # First, remove old predicate triples
+    # Easiest: rebuild small graph with new list head for that predicate
+    # Remove existing predicate triples from g
+    pred = URIRef(TupleFixedBoolProp.predicate_iri)
+    for _, _, o in list(g.triples((s, pred, None))):
+        # remove the whole list chain
+        node = o
+        visited = set()
+        while isinstance(node, BNode) and node not in visited:
+            visited.add(node)
+            first = g.value(node, RDF.first)
+            rest = g.value(node, RDF.rest)
+            if first is not None:
+                g.remove((node, RDF.first, first))
+            if rest is not None:
+                g.remove((node, RDF.rest, rest))
+            node = rest
+        g.remove((s, pred, o))
+    # Add new list (True, True)
+    add_bool_list(g, s, TupleFixedBoolProp.predicate_iri, [True, True])
+
+    # Pull without force overwrite: expect conflict exception
+    with pytest.raises(Exception) as ei:
+        TupleCarrier.pull_from_kg(
+            inst_iri, client, recursive_depth=0, force_overwrite_local=False
+        )
+    msg = str(ei.value)
+    assert "conflicts with local changes" in msg
+    assert TupleFixedBoolProp.predicate_iri in msg
+
+    # Pull with force overwrite: expect warning and overwritten to fetched
+    with pytest.warns(UserWarning) as wrec:
+        pulled2 = TupleCarrier.pull_from_kg(
+            inst_iri, client, recursive_depth=0, force_overwrite_local=True
+        )
+    assert any(
+        ("overwritten by the remote" in str(w.message))
+        and (TupleFixedBoolProp.predicate_iri in str(w.message))
+        for w in wrec
+    )
+    assert len(pulled2) == 1 and pulled2[0].tuple_fixed_bools == (True, True)
