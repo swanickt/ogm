@@ -2439,12 +2439,17 @@ Inherits from: GraphBaseModel
                     raise ValueError(
                         f"Error while pulling object properties for {inst.instance_iri}: {e} \n Queried object properties: {object_properties_dict}"
                     )
-                fetched.update(
-                    {
-                        k: ogm_utils.to_set(copy.deepcopy(v))
-                        for k, v in data_properties_dict.items()
-                    }
-                )  # data properties
+                # Preserve tuple-annotated data properties as tuples (no set semantics)
+                dp_shaped: Dict[str, Any] = {}
+                for k, v in data_properties_dict.items():
+                    try:
+                        if ogm_utils.is_tuple_field(target_clz, k):
+                            dp_shaped[k] = copy.deepcopy(v)
+                        else:
+                            dp_shaped[k] = ogm_utils.to_set(copy.deepcopy(v))
+                    except Exception:
+                        dp_shaped[k] = ogm_utils.to_set(copy.deepcopy(v))
+                fetched.update(dp_shaped)  # data properties
                 fetched.update(rdfs_properties_dict)  # rdfs properties
                 # compare it with cached values and local values for all object/data/rdfs properties
                 # if the object is already in the lookup, then update the object for those fields that are not modified in the python
@@ -2895,6 +2900,55 @@ Inherits from: GraphBaseModel
         resolved: Dict[str, Set[Any]] = {}
 
         def resolve_field(field: str):
+            # Preserve tuple-annotated data properties exactly (no set semantics)
+            if ogm_utils.is_tuple_field(self.__class__, field):
+                fetched_val = fv_fetched.get(field)
+                cached_val = fv_cached.get(field)
+                local_val = fv_local.get(field)
+
+                if fetched_val == cached_val:
+                    resolved[field] = local_val
+                    return
+                if local_val == cached_val:
+                    resolved[field] = fetched_val
+                    return
+                if local_val != fetched_val:
+                    if not force_overwrite_local:
+                        # include predicate IRI in message if available
+                        prop_iri = None
+                        if (
+                            hasattr(self.__class__, "__irirefs__")
+                            and self.__class__.__irirefs__
+                        ):
+                            prop_iri = self.__class__.__irirefs__.get(field)
+                        iri_part = prop_iri if prop_iri else field
+                        msg = (
+                            f"The remote changes in knowledge graph conflicts with local changes for {self.instance_iri} {iri_part}.\n"
+                            f"Remote: {fetched_val}\nLocal : {local_val}\nCached: {cached_val}"
+                        )
+                        raise Exception(msg)
+                    else:
+                        import warnings
+
+                        prop_iri = None
+                        if (
+                            hasattr(self.__class__, "__irirefs__")
+                            and self.__class__.__irirefs__
+                        ):
+                            prop_iri = self.__class__.__irirefs__.get(field)
+                        iri_part = prop_iri if prop_iri else field
+                        warnings.warn(
+                            "The remote changes in knowledge graph conflicts with local changes "
+                            f"for {self.instance_iri} {iri_part} but is now overwritten by the remote changes:\n"
+                            f"Objects appeared in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {local_val}\n"
+                            f"Objects cached in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {cached_val}"
+                        )
+                        resolved[field] = fetched_val
+                else:
+                    resolved[field] = local_val
+                return
+
+            # Default set-based reconciliation for non-tuple fields
             fetched_set = (
                 ogm_utils.to_set(fv_fetched.get(field))
                 if fv_fetched.get(field) is not None
@@ -2912,15 +2966,11 @@ Inherits from: GraphBaseModel
             )
 
             if fetched_set == cached_set:
-                # no remote changes; keep local as-is
                 resolved[field] = local_set
                 return
-            # remote changed
             if local_set == cached_set:
-                # no local changes; accept remote
                 resolved[field] = fetched_set
                 return
-            # both changed; check conflict
             if local_set != fetched_set:
                 local_removed = cached_set - local_set
                 local_kept = local_set.intersection(cached_set)
@@ -3387,6 +3437,10 @@ Inherits from: GraphBaseModel
                             vals.append(o.toPython())
                         except Exception:
                             vals.append(o)
+                    # If no values present in the graph for this data property,
+                    # leave the local attribute unchanged (avoid assigning None to required fields)
+                    if not vals:
+                        continue
                     # cast to base type
                     try:
                         base_tp = self.__class__.get_field_info_for_ogm(f)[0]

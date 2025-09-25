@@ -109,6 +109,26 @@ def shape_from_annotation(values: List[Any], ann: Any) -> Any:
         except Exception:
             return values
     if origin is Union:
+        # For Union[...] fields with no values in the KG, prefer returning an empty
+        # container if any alternative is a container type; otherwise None.
+        if not values:
+            args0 = get_args(ann) or ()
+            for alt in args0:
+                alt_origin = get_origin(alt)
+                if alt_origin is list:
+                    try:
+                        return list(values)
+                    except Exception:
+                        return []
+                if alt_origin is set:
+                    try:
+                        return set(values)
+                    except Exception:
+                        return set()
+                if alt_origin is tuple:
+                    return tuple(values)
+            # No container alternative; fall back to None (e.g., Optional[Scalar])
+            return None
         args = get_args(ann)
         inner = args[0] if args else Any
         inner_origin = get_origin(inner)
