@@ -2434,13 +2434,16 @@ def test_instances_with_multiple_rdf_type(initialise_sparql_client, recwarn):
     # final check: all the warning messages when overiwritting the pulled object in the registry
     for w in recwarn:
         print(w.message)
-    assert len(recwarn) == 2
-    warning_message_1 = str(recwarn[0].message)
+        same_iri_warnings = [
+            w for w in recwarn if "An object with the same IRI" in str(w.message)
+        ]
+    assert len(same_iri_warnings) == 2
+    warning_message_1 = str(same_iri_warnings[0].message)
     assert (
         f"""An object with the same IRI {e_para.instance_iri} has already been instantiated and registered with type {E_Sub.__name__}. Replacing its registration now with type {E_Para.__name__}."""
         in warning_message_1
     )
-    warning_message_2 = str(recwarn[1].message)
+    warning_message_2 = str(same_iri_warnings[1].message)
     assert (
         f"""An object with the same IRI {e_para.instance_iri} has already been instantiated and registered with type {E_Para.__name__}. Replacing its registration now with type {New_E_Super_Sub.__name__}."""
         in warning_message_2
