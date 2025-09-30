@@ -343,6 +343,33 @@ class KnowledgeGraph(BaseModel):
                         onto_cls.rdf_type
                     ] = constraint_metadata
                 try:
+                    # NDArray special-case: treat as custom JSON-encoded datatype
+                    # We detect using the original field annotation (not the unpacked base type)
+                    # because unpack_field_info currently reduces to scalar element types and
+                    # does not retain structured NDArray metadata.
+                    field_name = info["field"]
+                    field_info_obj = getattr(onto_cls, "model_fields", {}).get(
+                        field_name
+                    )
+                    # ComputedField: check model_computed_fields mapping for return_type
+                    if field_info_obj is None:
+                        computed_map = getattr(onto_cls, "model_computed_fields", {})
+                        cfi = computed_map.get(field_name)
+                        if cfi is not None:
+                            # Computed fields can't currently be NDArray-typed (no test case), skip NDArray detection
+                            field_info_obj = None
+                    if (
+                        field_info_obj is not None
+                        and not issubclass(info["type"], ObjectProperty)
+                        and ogm_utils.is_ndarray_annotation(
+                            getattr(field_info_obj, "annotation", None)
+                        )
+                    ):
+                        property_domain_range_lookup[p_iri]["rdfs_range"].add(
+                            ogm_utils.AKG_NDARRAY_DATATYPE_IRI
+                        )
+                        continue
+                    # handle Union types
                     origin = get_origin(tp)
                     if introspection.is_union_origin(origin):
                         for union_member in get_args(tp):

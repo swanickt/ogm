@@ -6,6 +6,7 @@ import pytest
 from typing import ClassVar, Optional, Union
 from numpydantic import NDArray, Shape
 from rdflib import Literal as RDFLiteral
+from rdflib import RDFS, URIRef
 
 from akg.ogm import BaseOntology, GraphBaseModel, DatatypeProperty, KnowledgeGraph
 from akg.query import RdflibClient
@@ -443,3 +444,21 @@ def test_validate_ndarray_shape_dtype_non_ndarray_skip():
     # Passing a non-NDArray annotation should silently no-op
     arr = np.arange(6)
     ogm_utils.validate_ndarray_shape_dtype(arr, int)  # should not raise
+
+
+# ==========================================================================
+# TBox export test: NDArray datatype property range
+# ==========================================================================
+def test_tbox_export_includes_ndarray_datatype_range():
+    """Ensure that when an NDArray field is mapped via irirefs, export_to_graph emits
+    an rdfs:range triple pointing to the custom NDArray datatype IRI.
+    """
+
+    # Reuse the ontology and property defined above (ArrayDataProp on ArrayHolder)
+    g = NdArrayTestOntology.export_to_graph()
+    # Expect a triple: <ArrayDataProp.predicate_iri> rdfs:range <AKG_NDARRAY_DATATYPE_IRI>
+    assert (
+        URIRef(ArrayDataProp.predicate_iri),
+        RDFS.range,
+        ogm_utils.AKG_NDARRAY_DATATYPE_IRI,
+    ) in g, "NDArray data property should declare custom ndarray JSON datatype as range"

@@ -933,6 +933,12 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
         # process the unwrapped annotation
         ann_type = type(unwrapped_ann)
 
+        # NDArray annotations (numpydantic) are handled specially at ontology export time; here we
+        # return a benign placeholder (str) so cardinality/constraint parsing proceeds without
+        # losing the original annotation (used later to detect NDArray and set custom datatype IRI).
+        if is_ndarray_annotation(unwrapped_ann):  # type: ignore[arg-type]
+            return AKG_NDARRAY_DATATYPE_IRI  # placeholder scalar type; actual range replaced with custom NDArray IRI
+
         # bare types: int, str, float, bool
         if ann_type is type:
             if unwrapped_ann in (int, str, float, bool):
