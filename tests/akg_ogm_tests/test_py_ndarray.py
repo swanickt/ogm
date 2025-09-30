@@ -11,7 +11,7 @@ from rdflib import RDFS, URIRef
 from akg.ogm import BaseOntology, GraphBaseModel, DatatypeProperty, KnowledgeGraph
 from akg.query import RdflibClient
 import akg.ogm.utils as ogm_utils
-from pydantic import BaseModel, ValidationError, create_model
+from pydantic import BaseModel, ValidationError, create_model, computed_field
 
 
 # ============================================================================
@@ -462,3 +462,59 @@ def test_tbox_export_includes_ndarray_datatype_range():
         RDFS.range,
         ogm_utils.AKG_NDARRAY_DATATYPE_IRI,
     ) in g, "NDArray data property should declare custom ndarray JSON datatype as range"
+
+
+# ==========================================================================
+# Computed field NDArray tests
+# ==========================================================================
+
+
+class CompNdArrayOntology(BaseOntology):
+    base_url: ClassVar[str] = BASE_URL
+    namespace: ClassVar[str] = "comp-ndarray"
+
+
+CompArrayProp = DatatypeProperty.create_from_base("CompArrayProp", CompNdArrayOntology)
+
+
+@CompNdArrayOntology.irirefs(array_val=CompArrayProp)
+class WithComputedArray(GraphBaseModel):
+    @computed_field
+    @property
+    def array_val(self) -> NDArray[Shape["2,3"], np.float64]:  # type: ignore
+        return np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float64)
+
+
+def test_computed_ndarray_push_and_tbox_range():
+    KnowledgeGraph.clear_object_lookup()
+    inst = WithComputedArray()
+    g = inst.graph()
+    pred = URIRef(CompArrayProp.predicate_iri)
+    lst = [o for (_, p, o) in g.triples((URIRef(inst.instance_iri), pred, None))]
+    assert len(lst) == 1
+    lit = lst[0]
+    assert getattr(lit, "datatype", None) == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
+    tbox = CompNdArrayOntology.export_to_graph()
+    assert (pred, RDFS.range, ogm_utils.AKG_NDARRAY_DATATYPE_IRI) in tbox
+
+
+def test_computed_ndarray_pull_round_trip():
+    KnowledgeGraph.clear_object_lookup()
+    inst = WithComputedArray()
+    g = inst.graph()
+    pred = URIRef(CompArrayProp.predicate_iri)
+    subj = URIRef(inst.instance_iri)
+    lst = [o for (_s, _p, o) in g.triples((subj, pred, None))]
+    assert len(lst) == 1
+    lit = lst[0]
+    assert getattr(lit, "datatype", None) == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
+
+    client = RdflibClient()
+    for triple in g.triples((None, None, None)):
+        client.store.add(triple)
+    KnowledgeGraph.clear_object_lookup()
+    pulled = WithComputedArray.pull_from_kg(inst.instance_iri, client)[0]
+    arr = pulled.array_val
+    assert isinstance(arr, np.ndarray)
+    assert arr.shape == (2, 3)
+    assert np.allclose(arr, np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]))

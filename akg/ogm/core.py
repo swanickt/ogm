@@ -352,18 +352,19 @@ class KnowledgeGraph(BaseModel):
                         field_name
                     )
                     # ComputedField: check model_computed_fields mapping for return_type
+                    ann_for_nd = None
                     if field_info_obj is None:
                         computed_map = getattr(onto_cls, "model_computed_fields", {})
                         cfi = computed_map.get(field_name)
                         if cfi is not None:
-                            # Computed fields can't currently be NDArray-typed (no test case), skip NDArray detection
-                            field_info_obj = None
+                            ann_for_nd = getattr(cfi, "return_type", None)
+                    else:
+                        ann_for_nd = getattr(field_info_obj, "annotation", None)
+
                     if (
-                        field_info_obj is not None
+                        ann_for_nd is not None
                         and not issubclass(info["type"], ObjectProperty)
-                        and ogm_utils.is_ndarray_annotation(
-                            getattr(field_info_obj, "annotation", None)
-                        )
+                        and ogm_utils.is_ndarray_annotation(ann_for_nd)
                     ):
                         property_domain_range_lookup[p_iri]["rdfs_range"].add(
                             ogm_utils.AKG_NDARRAY_DATATYPE_IRI
@@ -2360,6 +2361,13 @@ Inherits from: GraphBaseModel
                     except Exception:
                         cast_type = str
 
+                    # If this data property maps to a computed field (not a declared model field),
+                    # force simple string casting; let the computed property recompute on access.
+                    if not (
+                        hasattr(target_clz, "model_fields")
+                        and dp_dct["field"] in target_clz.model_fields
+                    ):
+                        cast_type = str
                     # TODO NOTE optimise below, it's very ugly now...
                     _dp_field = [cast_type(_) for _ in props[dp_iri]]
                     # Early decode for NDArray fields before container/scalar shaping
@@ -3485,6 +3493,13 @@ Inherits from: GraphBaseModel
                     try:
                         field_info = self.__class__.model_fields.get(f)
                         ann = field_info.annotation if field_info else None
+                        # Fallback: support computed field NDArray return types (not stored in model_fields)
+                        if ann is None and hasattr(
+                            self.__class__, "model_computed_fields"
+                        ):
+                            cfield = self.__class__.model_computed_fields.get(f)  # type: ignore[attr-defined]
+                            if cfield is not None:
+                                ann = getattr(cfield, "return_type", None)
                         if ann is not None and ogm_utils.is_ndarray_annotation(ann):
                             lst = [o for _, _, o in g.triples((s, pred, None))]
                             if not lst:
@@ -3494,13 +3509,16 @@ Inherits from: GraphBaseModel
                                 getattr(lit, "datatype", None)
                                 == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
                             ):
-                                payload = (
-                                    lit.toPython()
-                                    if hasattr(lit, "toPython")
-                                    else str(lit)
-                                )
-                                arr = ogm_utils.decode_ndarray(payload)
-                                setattr(self, f, arr)
+                                # Only assign if it's a real model field; for computed fields we skip assignment
+                                if field_info is not None:
+                                    payload = (
+                                        lit.toPython()
+                                        if hasattr(lit, "toPython")
+                                        else str(lit)
+                                    )
+                                    arr = ogm_utils.decode_ndarray(payload)
+                                    setattr(self, f, arr)
+                                # Whether assigned or skipped (computed), treat as handled
                                 continue  # handled
                     except Exception:
                         pass
@@ -3597,6 +3615,13 @@ Inherits from: GraphBaseModel
                     field_info = self.__class__.model_fields.get(f)
                     if field_info is not None:
                         ann = field_info.annotation
+                    else:
+                        # fallback: computed field return type
+                        cfi = getattr(self.__class__, "model_computed_fields", {}).get(
+                            f
+                        )
+                        ann = getattr(cfi, "return_type", None) if cfi else None
+                    if ann is not None:
                         origin = get_origin(ann)
                         if origin is Annotated:
                             args = get_args(ann)
@@ -3617,9 +3642,8 @@ Inherits from: GraphBaseModel
                 if ann_to_check is not None and ogm_utils.is_ndarray_annotation(
                     ann_to_check
                 ):
-                    arr_val = None
                     try:
-                        arr_val = getattr(self, f)
+                        arr_val = getattr(self, f, None)
                         if arr_val is not None:
                             json_payload = ogm_utils.encode_ndarray(arr_val)
                             g.add(
@@ -3632,9 +3656,8 @@ Inherits from: GraphBaseModel
                                     ),
                                 )
                             )
-                            continue  # only skip generic path on success
+                            continue
                     except Exception:
-                        # fall back to generic emission below
                         pass
 
                 if is_tuple:
