@@ -429,15 +429,13 @@ def test_validate_ndarray_shape_dtype_optional_annotation():
     ogm_utils.validate_ndarray_shape_dtype(arr, ann)  # should pass
 
 
-@pytest.mark.xfail(reason="Current validate_ndarray_shape_dtype does not unwrap Union")
 def test_validate_ndarray_shape_dtype_union_annotation():
-    # Current validate_ndarray_shape_dtype delegates to NDArrayMeta and does not iterate
-    # over Union alternatives. It will validate only the first NDArrayMeta it encounters.
-    # Therefore: first array (float64 3x2) passes, second (float32 4x3) fails.
+    # Now supports exhaustive Union matching: any NDArray alternative may satisfy validation.
     ann = Union[NDArray[Shape["3,2"], np.float64], NDArray[Shape["4,3"], np.float32]]  # type: ignore
     arr_ok = np.arange(6, dtype=np.float64).reshape(3, 2)
     arr_alt = np.arange(12, dtype=np.float32).reshape(4, 3)
-    ogm_utils.validate_ndarray_shape_dtype(arr_ok, ann)  # first alternative passes
+    # Both should validate under different alternatives
+    ogm_utils.validate_ndarray_shape_dtype(arr_ok, ann)
     ogm_utils.validate_ndarray_shape_dtype(arr_alt, ann)
 
 

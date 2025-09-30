@@ -326,22 +326,36 @@ def validate_ndarray_shape_dtype(arr: np.ndarray, ann: Any) -> None:  # type: ig
     origin = get_origin(target)
     if origin is Annotated:
         target = get_args(target)[0]
+        origin = get_origin(target)
+
+    # Collect candidate NDArrayMeta validators (support Union of NDArray variants)
+    candidates: list[Any] = []
     if get_origin(target) is Union:
         for a in get_args(target):
-            if a is type(None):
+            if a is type(None):  # Optional component
                 continue
             if isinstance(a, NDArrayMeta):
-                target = a
-                break
+                candidates.append(a)
+    elif isinstance(target, NDArrayMeta):  # single NDArray spec
+        candidates.append(target)
 
-    if not isinstance(target, NDArrayMeta):  # safety net
-        return
+    if not candidates:
+        return  # no concrete NDArray meta to validate against
 
-    try:
-        # NDArrayMeta.__call__ performs full validation using interface pipeline
-        target(arr)
-    except Exception as e:
-        raise ValueError(f"NDArray validation failed: {e}") from e
+    errors: list[str] = []
+    for cand in candidates:
+        try:
+            cand(arr)  # NDArrayMeta.__call__ performs validation
+            return  # success on first matching alternative
+        except Exception as e:  # collect and continue trying other alternatives
+            errors.append(str(e))
+
+    # If none succeeded, raise aggregated error
+    raise ValueError(
+        "NDArray validation failed for all Union alternatives: "
+        + " | ".join(errors[:3])  # limit size in message
+        + (" (truncated)" if len(errors) > 3 else "")
+    )
 
 
 # TODO think about a design that stores the hashed base64? might save space for large molecules?
