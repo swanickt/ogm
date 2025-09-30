@@ -13,12 +13,22 @@ from typing import (
     Type,
     Annotated,
 )
+from typing import (
+    _SpecialGenericAlias as _StdSpecialGenericAlias,
+    _TupleType as _StdTupleType,
+)  # type: ignore
 import uuid
 import copy
 import enum
 import collections
 
 import rdflib
+import base64
+import json
+
+import numpy as np  # type: ignore
+from numpydantic import NDArray  # type: ignore
+from numpydantic.ndarray import NDArrayMeta  # type: ignore
 from rdflib.namespace import XSD, RDF, RDFS, OWL
 from typing_inspection import typing_objects
 from typing_inspection import introspection
@@ -70,6 +80,279 @@ def make_literal(
         return Literal(item)
     except Exception:
         return Literal(str(item))
+
+
+# ============================================================================
+# NDArray (numpydantic.NDArray) helpers (single JSON literal)
+# ============================================================================
+
+# Custom datatype IRI for JSON-encoded ndarray payload
+# TODO this needs to be moved to a common location
+AKG_NDARRAY_DATATYPE_IRI = rdflib.URIRef(
+    "https://elagente.com/grafico/datatype/ndarray"
+)
+
+
+def is_ndarray_annotation(ann: Any) -> bool:
+    """Heuristically determine whether an annotation denotes a numpydantic NDArray (or plain numpy.ndarray).
+
+    Supports:
+    - NDArray (parameterised or bare) e.g. NDArray[Shape['*'], np.float64]
+    - Optional/Union wrapping NDArray
+    - Plain numpy.ndarray (treated as supported for serialization path)
+    Detection Strategy (short-circuit order):
+        1. Unwrap Annotated
+        2. If Union/Optional: recurse quickly
+        3. Type/meta-class check via NDArrayMeta when available
+        4. Direct identity (ann is NDArray)
+        5. repr()/string prefix ("NDArray[" / "NDArray") fallback
+        6. Plain numpy ndarray identity
+    """
+    try:
+        # 1. Unwrap Annotated
+        if get_origin(ann) is Annotated:
+            ann = get_args(ann)[0]
+
+        # 2. Union / Optional recursion early (so inner detection uses meta checks)
+        origin = get_origin(ann)
+        if origin is Union:
+            return any(
+                is_ndarray_annotation(a) for a in get_args(ann) if a is not type(None)
+            )
+
+        # 3. Meta-class detection (parameterised NDArray annotations are instances of NDArrayMeta)
+        # this is due to the fact that NDArray we import is from the ndarray.pyi stub file, i.e.
+        # `NDArray = TShape | TDtype | H5ArrayPath | typing.Tuple[typing.Union[pathlib.Path, str], str] | H5Proxy | Numpyndarray`
+        # this is different from the actual NDArray class in numpydantic.ndarray.py
+        try:
+            # Parameterised NDArray object itself is NOT a class, but its type is NDArrayMeta
+            if isinstance(ann, NDArrayMeta):  # type: ignore[arg-type]
+                return True
+        except Exception:
+            pass
+
+        # 4. Direct identity (bare NDArray generic)
+        try:
+            if ann is NDArray:  # type: ignore[comparison-overlap]
+                return True
+        except Exception:
+            pass
+
+        # 5. Repr-based fallback (covers cases where origin/meta detection fails silently)
+        # `NDArray[Shape["2,3"], np.float32]` would look like this when repr()'d
+        # NDArray[Shape['2, 3'], <class 'numpy.float32'>]
+        try:
+            ann_str = repr(ann)
+            if ann_str.startswith("NDArray[") or ann_str == "NDArray":
+                return True
+        except Exception:
+            pass
+
+        # 6. Plain numpy ndarray annotation
+        try:
+            if ann is np.ndarray:
+                return True
+        except Exception:
+            pass
+        return False
+    except Exception:
+        return False
+
+
+def parse_ndarray_annotation(
+    ann: Any,
+) -> Tuple[Optional[Tuple[Any, ...]], Optional[Any]]:
+    """Parse an NDArray annotation returning (shape_spec, dtype_spec).
+
+    shape_spec: tuple of shape elements (may include symbolic strings) or None
+    dtype_spec: numpy dtype object or Python type / None
+    """
+    if not is_ndarray_annotation(ann):
+        return None, None
+    try:
+        # Unwrap Annotated -> first arg
+        if get_origin(ann) is Annotated:
+            ann = get_args(ann)[0]
+        # Unwrap Optional/Union by selecting first NDArray-like member
+        if get_origin(ann) is Union:
+            for a in get_args(ann):
+                if a is type(None):
+                    continue
+                if is_ndarray_annotation(a):
+                    ann = a
+                    break
+
+        # Direct NDArrayMeta path: parameterised NDArray objects carry __args__ = (ShapeSpec, DTypeSpec)
+        if isinstance(ann, NDArrayMeta):  # type: ignore[name-defined]
+            raw_args = getattr(ann, "__args__", ()) or ()
+        else:
+            # Fallback: typing.get_args for any residual generic-like wrappers (usually empty for NDArray)
+            raw_args = get_args(ann) or ()
+
+        if len(raw_args) < 2:
+            return None, None
+        shape_arg, dtype_arg = raw_args[0], raw_args[1]
+
+        # Extract shape elements (restricted semantics):
+        # Only two accepted patterns for shape_arg:
+        #   1. Shape["2,2"] (or similar) -> an object exposing __args__ with the dimension tokens
+        #   2. A plain string literal "2,2" (after Literal[...] evaluation) -> split on ','
+        # Any other form now raises to surface unexpected annotation forms early.
+        shape_spec: Optional[Tuple[Any, ...]] = None
+        try:
+            if hasattr(shape_arg, "__args__") and getattr(shape_arg, "__args__"):
+                raw_parts = tuple(getattr(shape_arg, "__args__"))  # type: ignore
+                shape_spec = tuple(str(p).strip() for p in raw_parts)
+            elif isinstance(shape_arg, str):
+                if "," in shape_arg:
+                    shape_spec = tuple(part.strip() for part in shape_arg.split(","))
+                else:
+                    shape_spec = (shape_arg,)
+            else:
+                raise ValueError(
+                    f"Unsupported NDArray shape annotation component: {shape_arg!r}. Expected Shape[\"a,b\"] or string literal 'a,b'."
+                )
+        except Exception as e:
+            raise ValueError(
+                f"Failed parsing NDArray shape annotation: {shape_arg!r} ({e})"
+            ) from e
+
+        # DType resolution: try numpy dtype coercion first
+        dtype_spec: Optional[Any] = None
+        try:
+            if dtype_arg is not None:
+                try:
+                    dtype_spec = np.dtype(dtype_arg)  # type: ignore
+                except Exception:
+                    dtype_spec = dtype_arg
+        except Exception:
+            dtype_spec = None
+        return shape_spec, dtype_spec
+    except Exception:
+        return None, None
+
+
+def encode_ndarray(arr) -> str:
+    """Encode numpy ndarray to canonical JSON (base64 value form).
+
+    New canonical form (v2):
+        {"type":"numpy","dtype":"<dtype>","shape":[d1,d2,...],"value":"<base64-bytes>"}
+
+    Rationale:
+      - Reduces JSON size for large, dense arrays (compared to nested lists)
+      - Avoids Python float -> JSON number expansion overhead
+      - Preserves dtype exactly (no coercion via JSON parser)
+    """
+    if not isinstance(arr, np.ndarray):  # type: ignore
+        arr = np.asarray(arr)
+    try:
+        raw = base64.b64encode(arr.tobytes()).decode("ascii")
+        payload = {
+            "type": "numpy",
+            "dtype": str(arr.dtype),
+            "shape": list(arr.shape),
+            "value": raw,
+        }
+        return json.dumps(payload, separators=(",", ":"))
+    except Exception as e:  # pragma: no cover
+        raise RuntimeError(f"Failed NDArray base64 serialization: {e}") from e
+
+
+def decode_ndarray(json_str: str):
+    """Decode NDArray JSON supporting base64 format.
+
+    Accepted forms:
+      {"type":"numpy","dtype":"float64","shape":[...],"value":"<base64>"}
+    """
+    try:
+        payload = json.loads(json_str)
+    except Exception as e:  # pragma: no cover
+        raise ValueError(f"Invalid NDArray JSON: {e}") from e
+
+    if not isinstance(payload, dict):
+        raise ValueError("NDArray JSON payload must be an object")
+
+    dtype = payload.get("dtype")
+    if dtype is None:
+        raise ValueError("NDArray JSON missing 'dtype'")
+    try:
+        np.dtype(dtype)  # validate dtype
+    except Exception as e:
+        raise ValueError(f"Invalid dtype '{dtype}': {e}") from e
+
+    value = payload.get("value")
+    shape = payload.get("shape")
+
+    # New base64 path
+    if isinstance(value, str):
+        if shape is None:
+            raise ValueError("Base64 NDArray form requires 'shape'")
+        if not isinstance(shape, (list, tuple)) or not all(
+            isinstance(d, int) and d >= 0 for d in shape
+        ):
+            raise ValueError("Invalid 'shape' in NDArray JSON")
+        try:
+            raw = base64.b64decode(value)
+            arr = np.frombuffer(raw, dtype=dtype)
+            expected_size = int(np.prod(shape)) if shape else 1
+            if arr.size != expected_size:
+                raise ValueError(
+                    f"Byte length does not match expected size (got {arr.size}, expected {expected_size})"
+                )
+            arr = arr.reshape(tuple(shape))
+            if not arr.flags.writeable:  # type: ignore
+                arr = arr.copy()
+            return arr
+        except Exception as e:  # pragma: no cover
+            raise ValueError(f"Failed base64 NDArray decode: {e}") from e
+
+    raise ValueError("Unsupported NDArray JSON 'value' form")
+
+
+def validate_ndarray_shape_dtype(arr: np.ndarray, ann: Any) -> None:  # type: ignore
+    """Validate ndarray via numpydantic's own NDArray meta validation.
+
+    Instead of replicating shape/dtype checks, delegate to the NDArrayMeta
+    callable which internally invokes interface validation (shape + dtype).
+
+    Falls back silently when annotation isn't an NDArray; raises ValueError
+    with a concise message on failure.
+    """
+    if not is_ndarray_annotation(ann):
+        return
+
+    # Unwrap Annotated / Optional[NDArray]/Union[...] to find the NDArray spec object
+    target = ann
+    origin = get_origin(target)
+    if origin is Annotated:
+        target = get_args(target)[0]
+    if get_origin(target) is Union:
+        for a in get_args(target):
+            if a is type(None):
+                continue
+            if isinstance(a, NDArrayMeta):
+                target = a
+                break
+
+    if not isinstance(target, NDArrayMeta):  # safety net
+        return
+
+    try:
+        # NDArrayMeta.__call__ performs full validation using interface pipeline
+        target(arr)
+    except Exception as e:
+        raise ValueError(f"NDArray validation failed: {e}") from e
+
+
+# TODO think about a design that stores the hashed base64? might save space for large molecules?
+# def ndarray_hash(arr) -> str:
+#     try:
+#         if not isinstance(arr, np.ndarray):  # type: ignore
+#             arr = np.asarray(arr)
+#         h = hashlib.sha256(arr.tobytes()).hexdigest()
+#         return h
+#     except Exception:
+#         return ""
 
 
 def coerce_scalar(v: Any, tp: Any) -> Any:
@@ -188,7 +471,23 @@ def to_set(p: Any) -> Set[Any]:
     - list/tuple returns a set of its items.
     - Otherwise, wrap the value in a singleton set.
     """
-    if bool(p):
+    # Special-case numpy arrays: their truth value is ambiguous; treat empty size==0 as falsy
+    try:
+        if isinstance(p, np.ndarray) or (
+            getattr(p, "__class__", None)
+            and getattr(p.__class__, "__module__", "").startswith("numpy")
+            and hasattr(p, "shape")
+        ):
+            try:
+                size = int(getattr(p, "size", 0))
+            except Exception:
+                size = 1
+            if size == 0:
+                return set()
+            return {p}
+    except Exception:
+        pass
+    if p:  # rely on normal truthiness for everything else
         if isinstance(p, (set, frozenset)):
             return set(p)
         if isinstance(p, (list, tuple)):
@@ -734,11 +1033,6 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
             if args:
                 return process_annotation(args[0])
             # No args implies unparameterised generic; raise a clear error
-            from typing import (
-                _SpecialGenericAlias as _StdSpecialGenericAlias,
-                _TupleType as _StdTupleType,
-            )  # type: ignore
-
             if ann_type in (_StdSpecialGenericAlias, _StdTupleType):
                 raise FieldProcessingError(
                     f"Unsupported type as annotation for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. If it's a container type (e.g. `Tuple`, `List`, `Set`, `Dict`, etc.), please consider adding a type hint like `List[int]`, `Set[str]`, etc."

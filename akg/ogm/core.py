@@ -19,6 +19,7 @@ from typing import (
     get_args,
     get_origin,
 )
+from typing import Literal as TypingLiteral
 
 # =====================================================================================================================================================================
 # The content of this file is modified from the following repository (twa - The World Avatar, see https://github.com/TheWorldAvatar/baselib):
@@ -64,6 +65,7 @@ import math
 import time
 import warnings
 from datetime import datetime
+import numpy as np
 
 from pydantic import (
     BaseModel,
@@ -2323,11 +2325,9 @@ Inherits from: GraphBaseModel
                     cast_type = _dp_tp
                     try:
                         # If cast_type is not a plain type (e.g., typing.Literal), prefer str casting
-                        from typing import Literal as _TypingLiteral  # type: ignore
-
                         if (
                             not isinstance(cast_type, type)
-                            or cast_type is _TypingLiteral
+                            or cast_type is TypingLiteral
                         ):
                             cast_type = str
                     except Exception:
@@ -2335,6 +2335,32 @@ Inherits from: GraphBaseModel
 
                     # TODO NOTE optimise below, it's very ugly now...
                     _dp_field = [cast_type(_) for _ in props[dp_iri]]
+                    # Early decode for NDArray fields before container/scalar shaping
+                    try:
+                        field_info = None
+                        if hasattr(target_clz, "model_fields"):
+                            field_info = target_clz.model_fields.get(dp_dct["field"])
+                        if field_info is not None and ogm_utils.is_ndarray_annotation(
+                            field_info.annotation
+                        ):
+                            # Expect single JSON literal
+                            if len(_dp_field) == 1 and isinstance(_dp_field[0], str):
+                                try:
+                                    decoded = ogm_utils.decode_ndarray(_dp_field[0])
+                                    # Validate against annotation (shape & dtype)
+                                    try:
+                                        ogm_utils.validate_ndarray_shape_dtype(
+                                            decoded, field_info.annotation
+                                        )
+                                    except Exception as ve:
+                                        # Re-raise to trigger outer except and leave raw string (so pydantic errors clearly)
+                                        raise ve
+                                    _dp_field = [decoded]
+                                except Exception:
+                                    # On any decode/validation issue, leave the raw JSON string so model validation surfaces it
+                                    pass
+                    except Exception:
+                        pass
                     # Determine container vs scalar shaping only if annotation is available on model_fields
                     field_info = None
                     if hasattr(target_clz, "model_fields"):
@@ -2345,13 +2371,8 @@ Inherits from: GraphBaseModel
                         # Field is annotated with a typing construct (e.g., List[str], Union[str, ...], Literal['a','b']).
                         _ann = field_info.annotation
                         _ann_origin = get_origin(_ann)
-                        # Import locally to compare identity with typing.Literal
-                        try:
-                            from typing import Literal as _TypingLiteral  # type: ignore
-                        except Exception:
-                            _TypingLiteral = None  # type: ignore
-
-                        if _ann_origin == _TypingLiteral:
+                        # Compare identity with typing.Literal
+                        if _ann_origin == TypingLiteral:
                             # Literal[...] → treat as scalar, not a container
                             if len(_dp_field) == 1:
                                 _dp_field = _dp_field[0]
@@ -2367,7 +2388,7 @@ Inherits from: GraphBaseModel
                             _inner_type = get_args(_ann)[0]
                             _inner_origin = get_origin(_inner_type)
                             if bool(_inner_origin):
-                                if _inner_origin == _TypingLiteral:
+                                if _inner_origin == TypingLiteral:
                                     # Union[Literal[...], T] - treat as scalar
                                     if len(_dp_field) == 1:
                                         _dp_field = _dp_field[0]
@@ -2932,8 +2953,6 @@ Inherits from: GraphBaseModel
                         )
                         raise Exception(msg)
                     else:
-                        import warnings
-
                         prop_iri = None
                         if (
                             hasattr(self.__class__, "__irirefs__")
@@ -3012,8 +3031,6 @@ Inherits from: GraphBaseModel
                     )
                     raise Exception(msg)
                 if conflict and force_overwrite_local:
-                    import warnings
-
                     prop_iri = None
                     if (
                         hasattr(self.__class__, "__irirefs__")
@@ -3437,6 +3454,41 @@ Inherits from: GraphBaseModel
                             tup = tuple(coerced)
                         setattr(self, f, tup)
                 else:
+                    # NDArray detection: expect a single literal with custom datatype
+                    try:
+                        field_info = self.__class__.model_fields.get(f)
+                        ann = field_info.annotation if field_info else None
+                        if ann is not None and ogm_utils.is_ndarray_annotation(ann):
+                            lst = [o for _, _, o in g.triples((s, pred, None))]
+                            if not lst:
+                                continue
+                            lit = lst[0]
+                            if (
+                                getattr(lit, "datatype", None)
+                                == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
+                            ):
+                                payload = (
+                                    lit.toPython()
+                                    if hasattr(lit, "toPython")
+                                    else str(lit)
+                                )
+                                arr = ogm_utils.decode_ndarray(payload)
+                                setattr(self, f, arr)
+                                continue  # handled
+                    except Exception:
+                        pass
+                    # Strict schema mode: if an NDArray-typed literal is present but the field
+                    # is NOT annotated as an NDArray (the annotated path above would have consumed it),
+                    # raise an error to surface schema drift instead of silently decoding.
+                    lst = [o for _, _, o in g.triples((s, pred, None))]
+                    if any(
+                        getattr(l, "datatype", None)
+                        == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
+                        for l in lst
+                    ):
+                        raise ValueError(
+                            f"Found NDArray literal for field '{f}' but field annotation is not a numpydantic NDArray. Update the model annotation or remove the incompatible data."
+                        )
                     vals: List[Any] = []
                     for _, _, o in g.triples((s, pred, None)):
                         try:
@@ -3534,6 +3586,30 @@ Inherits from: GraphBaseModel
                     else (False, None)
                 )
 
+                # NDArray single-literal
+                if ann_to_check is not None and ogm_utils.is_ndarray_annotation(
+                    ann_to_check
+                ):
+                    arr_val = None
+                    try:
+                        arr_val = getattr(self, f)
+                        if arr_val is not None:
+                            json_payload = ogm_utils.encode_ndarray(arr_val)
+                            g.add(
+                                (
+                                    URIRef(self.instance_iri),
+                                    URIRef(prop.predicate_iri),
+                                    Literal(
+                                        json_payload,
+                                        datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI,
+                                    ),
+                                )
+                            )
+                            continue  # only skip generic path on success
+                    except Exception:
+                        # fall back to generic emission below
+                        pass
+
                 if is_tuple:
                     # Emit a single rdf:List node connected via the predicate
                     val = getattr(self, f)
@@ -3568,9 +3644,24 @@ Inherits from: GraphBaseModel
                     # no computed values for tuple-annotated fields
                 else:
                     # Resolve values (explicit or computed via @computed_field)
+                    current_val = getattr(self, f)
+                    # Fallback runtime check for numpy arrays if annotation-based detection missed
+                    if isinstance(current_val, np.ndarray):
+                        json_payload = ogm_utils.encode_ndarray(current_val)
+                        g.add(
+                            (
+                                URIRef(self.instance_iri),
+                                URIRef(prop.predicate_iri),
+                                Literal(
+                                    json_payload,
+                                    datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI,
+                                ),
+                            )
+                        )
+                        continue  # skip normal emission
                     prop_field = (
-                        ogm_utils.to_set(getattr(self, f))
-                        if getattr(self, f) is not None
+                        ogm_utils.to_set(current_val)
+                        if current_val is not None
                         else set()
                     )
                     for o in prop_field:
