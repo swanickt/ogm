@@ -2502,6 +2502,15 @@ Inherits from: GraphBaseModel
                         if ogm_utils.is_tuple_field(target_clz, k):
                             dp_shaped[k] = copy.deepcopy(v)
                         else:
+                            # Preserve numpy ndarray directly (no set wrapping) for NDArray-annotated fields
+                            try:
+                                field_info = target_clz.model_fields.get(k)
+                                ann = field_info.annotation if field_info else None
+                            except Exception:
+                                ann = None
+                            if ann is not None and ogm_utils.is_ndarray_annotation(ann):
+                                dp_shaped[k] = copy.deepcopy(v)
+                                continue
                             dp_shaped[k] = ogm_utils.to_set(copy.deepcopy(v))
                     except Exception:
                         dp_shaped[k] = ogm_utils.to_set(copy.deepcopy(v))
@@ -3362,6 +3371,13 @@ Inherits from: GraphBaseModel
         """
         s = URIRef(self.instance_iri)
 
+        # Batch NDArray assignment collection
+        # We first collect all NDArray payloads instead of setattr immediately to avoid
+        # triggering model-level validators with half-populated dependent arrays (e.g. two interdependent arrays).
+        pending_ndarrays: Dict[str, np.ndarray] = {}
+        # Track which fields are NDArray-annotated for a quick second pass
+        ndarray_fields: Set[str] = set()
+
         # object and data properties
         for f, prop_iri in (self.__irirefs__ or {}).items():
             pred = URIRef(prop_iri)
@@ -3489,51 +3505,61 @@ Inherits from: GraphBaseModel
                             tup = tuple(coerced)
                         setattr(self, f, tup)
                 else:
-                    # NDArray detection: expect a single literal with custom datatype
-                    try:
-                        field_info = self.__class__.model_fields.get(f)
-                        ann = field_info.annotation if field_info else None
-                        # Fallback: support computed field NDArray return types (not stored in model_fields)
-                        if ann is None and hasattr(
-                            self.__class__, "model_computed_fields"
-                        ):
+                    # Potential NDArray path (deferred assignment)
+                    field_info = self.__class__.model_fields.get(f)
+                    ann = field_info.annotation if field_info else None
+                    if ann is None and hasattr(self.__class__, "model_computed_fields"):
+                        try:
                             cfield = self.__class__.model_computed_fields.get(f)  # type: ignore[attr-defined]
                             if cfield is not None:
                                 ann = getattr(cfield, "return_type", None)
-                        if ann is not None and ogm_utils.is_ndarray_annotation(ann):
-                            lst = [o for _, _, o in g.triples((s, pred, None))]
-                            if not lst:
-                                continue
+                        except Exception:
+                            ann = ann
+                    is_nd = ann is not None and ogm_utils.is_ndarray_annotation(ann)
+                    if is_nd:
+                        ndarray_fields.add(f)
+                        lst = [o for _, _, o in g.triples((s, pred, None))]
+                        if (
+                            lst
+                            and getattr(lst[0], "datatype", None)
+                            == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
+                        ):
                             lit = lst[0]
-                            if (
-                                getattr(lit, "datatype", None)
-                                == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
+                            payload = str(lit)
+                            # Minimal defensive normalization
+                            if not (
+                                isinstance(payload, str) and payload.startswith("{")
                             ):
-                                # Only assign if it's a real model field; for computed fields we skip assignment
-                                if field_info is not None:
-                                    payload = (
-                                        lit.toPython()
-                                        if hasattr(lit, "toPython")
-                                        else str(lit)
-                                    )
-                                    arr = ogm_utils.decode_ndarray(payload)
-                                    setattr(self, f, arr)
-                                # Whether assigned or skipped (computed), treat as handled
-                                continue  # handled
-                    except Exception:
-                        pass
-                    # Strict schema mode: if an NDArray-typed literal is present but the field
-                    # is NOT annotated as an NDArray (the annotated path above would have consumed it),
-                    # raise an error to surface schema drift instead of silently decoding.
+                                payload = str(lit)
+                            try:
+                                arr = ogm_utils.decode_ndarray(payload)
+                                pending_ndarrays[f] = arr
+                            except Exception as e:
+                                raise ValueError(
+                                    f"Failed to decode NDArray literal for field {f}: {e}"
+                                ) from e
+                        continue  # always continue; real assignment deferred
+                    # Non NDArray path continues with legacy scalar/multi-value ingestion
                     lst = [o for _, _, o in g.triples((s, pred, None))]
-                    if any(
+                    if lst and any(
                         getattr(l, "datatype", None)
                         == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
                         for l in lst
                     ):
-                        raise ValueError(
-                            f"Found NDArray literal for field '{f}' but field annotation is not a numpydantic NDArray. Update the model annotation or remove the incompatible data."
-                        )
+                        # Schema drift: literal present but field not annotated as NDArray
+                        lit = lst[0]
+                        payload = str(lit)
+                        try:
+                            arr = ogm_utils.decode_ndarray(payload)
+                            pending_ndarrays[f] = (
+                                arr  # still defer, then assign as best effort
+                            )
+                            ndarray_fields.add(f)
+                            continue
+                        except Exception:
+                            raise ValueError(
+                                f"payload {payload} Found NDArray literal for field '{f}' but field annotation is not a numpydantic NDArray and fallback decode failed."
+                            )
                     vals: List[Any] = []
                     for _, _, o in g.triples((s, pred, None)):
                         try:
@@ -3554,6 +3580,31 @@ Inherits from: GraphBaseModel
                     ann = self.__class__.model_fields[f].annotation
                     value = ogm_utils.shape_from_annotation(casted, ann)
                     setattr(self, f, value)
+
+        # ----- Batch assign NDArray fields (ensuring inter-field consistency) -----
+        if pending_ndarrays:
+            # Deterministic generic ordering: simply sort field names.
+            ordered = sorted(pending_ndarrays.keys())
+            # Internal attribute mutation (bypass per-field validation) – full model validation after.
+            for f in ordered:
+                try:
+                    object.__setattr__(self, f, pending_ndarrays[f])
+                except Exception as e:
+                    raise ValueError(
+                        f"Failed bulk-setting NDArray field {f}: {e}"
+                    ) from e
+            # Trigger full validation once all dependent arrays are in place.
+            try:
+                data = self.model_dump()
+                for f in pending_ndarrays:
+                    data[f] = pending_ndarrays[f]
+                refreshed = self.__class__(**data)
+                for f in pending_ndarrays:
+                    object.__setattr__(self, f, getattr(refreshed, f))
+            except Exception as e:
+                raise ValueError(
+                    f"Failed validating batched NDArray assignment: {e}"
+                ) from e
 
         # rdfs fields
         labels = set()

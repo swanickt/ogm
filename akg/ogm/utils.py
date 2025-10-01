@@ -109,16 +109,16 @@ def is_ndarray_annotation(ann: Any) -> bool:
         6. Plain numpy ndarray identity
     """
     try:
-        # 1. Unwrap Annotated
-        if get_origin(ann) is Annotated:
-            ann = get_args(ann)[0]
-
-        # 2. Union / Optional recursion early (so inner detection uses meta checks)
+        # 1. Union / Optional early
         origin = get_origin(ann)
         if origin is Union:
             return any(
                 is_ndarray_annotation(a) for a in get_args(ann) if a is not type(None)
             )
+
+        # 2. Unwrap Annotated after removing Union wrapper; typical pattern Annotated[NDArray[...], ...]
+        if get_origin(ann) is Annotated:
+            ann = get_args(ann)[0]
 
         # 3. Meta-class detection (parameterised NDArray annotations are instances of NDArrayMeta)
         # this is due to the fact that NDArray we import is from the ndarray.pyi stub file, i.e.
@@ -501,6 +501,11 @@ def to_set(p: Any) -> Set[Any]:
             return {p}
     except Exception:
         pass
+    # Avoid ambiguous truth-value evaluation for numpy arrays that slipped past earlier block
+    if isinstance(p, np.ndarray):
+        size = int(getattr(p, "size", 0))
+        return set() if size == 0 else {p}
+    # Standard truthiness for scalars/containers
     if p:  # rely on normal truthiness for everything else
         if isinstance(p, (set, frozenset)):
             return set(p)

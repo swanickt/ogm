@@ -127,8 +127,15 @@ def extract_field_values_from_subject_graph(
             else:
                 vals: Set[Any] = set()
                 for _, _, o in g.triples((s, pred, None)):
+                    # Preserve NDArray custom datatype literals verbatim (avoid rdflib decoding oddities)
                     try:
-                        vals.add(o.toPython())
+                        if (
+                            getattr(o, "datatype", None)
+                            == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
+                        ):
+                            vals.add(o)  # keep Literal
+                        else:
+                            vals.add(o.toPython())
                     except Exception:
                         vals.add(o)
                 result[f] = vals
@@ -195,6 +202,27 @@ def build_subject_graph_from_mapping(
                     continue
                 build_rdf_list(g, s, pred, seq)
             else:
+                # Direct NDArray handling (avoid hashing numpy arrays in to_set)
+                try:
+                    import numpy as _np  # local import, lazy
+
+                    if isinstance(val, _np.ndarray):
+                        # Use dedicated NDArray JSON encoding with custom datatype
+                        payload = ogm_utils.encode_ndarray(val)
+                        from rdflib import Literal as _Lit
+
+                        g.add(
+                            (
+                                s,
+                                pred,
+                                _Lit(
+                                    payload, datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI
+                                ),
+                            )
+                        )
+                        continue
+                except Exception:
+                    pass
                 for item in ogm_utils.to_set(val):
                     g.add((s, pred, ogm_utils.make_literal(item)))
 
