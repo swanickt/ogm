@@ -374,17 +374,42 @@ class KnowledgeGraph(BaseModel):
                     origin = get_origin(tp)
                     if introspection.is_union_origin(origin):
                         for union_member in get_args(tp):
-                            property_domain_range_lookup[p_iri]["rdfs_range"].add(
-                                union_member.rdf_type
-                                if issubclass(info["type"], ObjectProperty)
-                                else ogm_utils.cast_python_to_xsd(union_member)
-                            )
+                            if issubclass(info["type"], ObjectProperty):
+                                # object property: skip NoneType members; expect classes with rdf_type
+                                if union_member is type(None):
+                                    continue
+                                property_domain_range_lookup[p_iri]["rdfs_range"].add(
+                                    union_member.rdf_type
+                                )
+                            else:
+                                # data property: map python type to XSD; skip NoneType and unmappable
+                                if union_member is type(None):
+                                    continue
+                                dt = ogm_utils.cast_python_to_xsd(union_member)
+                                if dt is not None:
+                                    property_domain_range_lookup[p_iri][
+                                        "rdfs_range"
+                                    ].add(dt)
                     else:
-                        property_domain_range_lookup[p_iri]["rdfs_range"].add(
-                            tp.rdf_type
-                            if issubclass(info["type"], ObjectProperty)
-                            else ogm_utils.cast_python_to_xsd(tp)
-                        )
+                        if issubclass(info["type"], ObjectProperty):
+                            # If tp is a container (e.g., list[Cls], set[Cls], tuple[Cls,...]), derive the element class for range
+                            orig = get_origin(tp)
+                            if orig in (list, set, frozenset, tuple):
+                                args = get_args(tp) or []
+                                if args:
+                                    base = args[0]
+                            else:
+                                base = tp
+                            base: Type[GraphBaseModel]  # type hint
+                            property_domain_range_lookup[p_iri]["rdfs_range"].add(
+                                base.rdf_type
+                            )
+                        else:
+                            dt = ogm_utils.cast_python_to_xsd(tp)
+                            if dt is not None:
+                                property_domain_range_lookup[p_iri]["rdfs_range"].add(
+                                    dt
+                                )
                 except Exception as e:
                     raise Exception(
                         f"Error constructing property domain/range for {p_iri} and field {tp}: {e}"
