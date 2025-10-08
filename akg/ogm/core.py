@@ -59,11 +59,15 @@ import base64
 import copy
 import enum
 import hashlib
+import logging
 import math
 import time
 import warnings
 from datetime import datetime
 import numpy as np
+
+# Configure logger for OGM module
+logger = logging.getLogger(__name__)
 
 from pydantic import (
     BaseModel,
@@ -333,6 +337,7 @@ class KnowledgeGraph(BaseModel):
                     min_card,
                     max_card,
                     constraint_metadata,
+                    analysis_cached,  # Use cached analysis if available
                 ) = onto_cls.get_field_info_for_ogm(info["field"])
 
                 # store constraint metadata for this property and domain
@@ -341,64 +346,70 @@ class KnowledgeGraph(BaseModel):
                         onto_cls.rdf_type
                     ] = constraint_metadata
                 try:
-                    # NDArray special-case: treat as custom JSON-encoded datatype
-                    # We detect using the original field annotation (not the unpacked base type)
-                    # because unpack_field_info currently reduces to scalar element types and
-                    # does not retain structured NDArray metadata.
-                    field_name = info["field"]
-                    field_info_obj = getattr(onto_cls, "model_fields", {}).get(
-                        field_name
-                    )
-                    # ComputedField: check model_computed_fields mapping for return_type
-                    ann_for_nd = None
-                    if field_info_obj is None:
-                        computed_map = getattr(onto_cls, "model_computed_fields", {})
-                        cfi = computed_map.get(field_name)
-                        if cfi is not None:
-                            ann_for_nd = getattr(cfi, "return_type", None)
-                    else:
-                        ann_for_nd = getattr(field_info_obj, "annotation", None)
+                    # Use cached analysis; do not recompute here
+                    analysis_tp = analysis_cached
 
-                    # Short-circuit NDArray via centralized analyzer
-                    if (
-                        ann_for_nd is not None
-                        and not issubclass(info["type"], ObjectProperty)
-                        and ogm_utils.analyze_annotation(ann_for_nd).is_ndarray
+                    # NDArray special-case: use analysis result for data properties
+                    if analysis_tp.is_ndarray and not issubclass(
+                        info["type"], ObjectProperty
                     ):
                         property_domain_range_lookup[p_iri]["rdfs_range"].add(
                             ogm_utils.AKG_NDARRAY_DATATYPE_IRI
                         )
                         continue
-                    # handle Union types via analyzer
-                    analysis_tp = ogm_utils.analyze_annotation(tp)
-                    if analysis_tp.union_args:
-                        for union_member in analysis_tp.union_args:
-                            if issubclass(info["type"], ObjectProperty):
-                                property_domain_range_lookup[p_iri]["rdfs_range"].add(
-                                    union_member.rdf_type
-                                )
-                            else:
-                                dt = ogm_utils.cast_python_to_xsd(union_member)
-                                if dt is not None:
-                                    property_domain_range_lookup[p_iri][
-                                        "rdfs_range"
-                                    ].add(dt)
-                    else:
+
+                    # Derive ranges using cached union/container analysis; avoid bespoke resolvers
+                    union_members: Iterable[Any] = (
+                        tuple(analysis_tp.union_args)
+                        if analysis_tp and analysis_tp.union_args
+                        else (tp,)
+                    )
+
+                    for alt in union_members:
                         if issubclass(info["type"], ObjectProperty):
-                            # Use centralized analyzer to derive element class for range
-                            analysis = ogm_utils.analyze_annotation(tp)
-                            base = (
-                                analysis.element_type if analysis.is_container else tp
-                            )
-                            base: Type[GraphBaseModel]  # type hint
-                            property_domain_range_lookup[p_iri]["rdfs_range"].add(
-                                base.rdf_type
-                            )
-                        else:
-                            dt = ogm_utils.cast_python_to_xsd(tp)
-                            if dt is not None:
+                            # Prefer directly resolved classes
+                            base = ogm_utils.unwrap_container_element_type(alt)
+                            if isinstance(base, type) and issubclass(
+                                base, GraphBaseModel
+                            ):
                                 property_domain_range_lookup[p_iri]["rdfs_range"].add(
-                                    dt
+                                    base.rdf_type
+                                )
+                                continue
+                            # Fallback: resolve by class name via registry if forward ref remains
+                            name = (
+                                base
+                                if isinstance(base, str)
+                                else getattr(base, "__forward_arg__", None)
+                            )
+                            if isinstance(name, str) and KnowledgeGraph.class_lookup:
+                                for cls_obj in KnowledgeGraph.class_lookup.values():
+                                    if cls_obj.__name__ == name:
+                                        property_domain_range_lookup[p_iri][
+                                            "rdfs_range"
+                                        ].add(cls_obj.rdf_type)
+                                        break
+                        else:
+                            # Data property: map alt to XSD using simple type checks
+                            base = ogm_utils.unwrap_container_element_type(alt)
+                            # Handle typing.Literal[...] specially
+                            if get_origin(base) is TypingLiteral:
+                                try:
+                                    b_type, _ = ogm_utils.process_literal_annotation(
+                                        base, "<unknown>"
+                                    )
+                                    xsd_iri = ogm_utils.cast_python_to_xsd(b_type)
+                                    if xsd_iri is not None:
+                                        property_domain_range_lookup[p_iri][
+                                            "rdfs_range"
+                                        ].add(xsd_iri)
+                                    continue
+                                except Exception:
+                                    pass
+                            xsd_iri = ogm_utils.cast_python_to_xsd(base)
+                            if xsd_iri is not None:
+                                property_domain_range_lookup[p_iri]["rdfs_range"].add(
+                                    xsd_iri
                                 )
                 except Exception as e:
                     raise Exception(
@@ -745,8 +756,11 @@ class BaseOntology(BaseModel):
             # Ensure pydantic has built fields and computed fields for this class
             try:
                 model_clz.model_rebuild(force=True)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(
+                    f"Failed to rebuild model for class {model_clz.__name__}: {e}. "
+                    f"This may cause issues with field introspection."
+                )
 
             # process each field
             for field_name, prop_class in iri_mappings.items():
@@ -1169,7 +1183,7 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
         object_lookup: ClassVar[Optional[Dict[str, "GraphBaseModel"]]]
         __irirefs__: ClassVar[Optional[Dict[str, str]]]
         __field_info_cache__: ClassVar[
-            Optional[Dict[str, Tuple[Type, int, int, List[Any]]]]
+            Optional[Dict[str, Tuple[Type, int, int, List[Any], Any]]]
         ]
 
     class Config:
@@ -1205,8 +1219,12 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
     rdfs_label: SkipJsonSchema[Optional[Set[str]]] = Field(default_factory=set)
     instance_iri: SkipJsonSchema[str] = Field(default="")
     __irirefs__: ClassVar[Dict[str, str]] = None
-    # __field_info_cache__ - cache for processed field information: {field_name: (unpacked_type, min_cardinality, max_cardinality, constraint_metadata)}
-    __field_info_cache__: ClassVar[Dict[str, Tuple[Type, int, int, List[Any]]]] = None
+    # __field_info_cache__ - cache for processed field information:
+    # {field_name: (unpacked_type, min_cardinality, max_cardinality, constraint_metadata, annotation_analysis)}
+    # annotation_analysis is an AnnotationAnalysis object containing container shape, optional flag, etc.
+    __field_info_cache__: ClassVar[Dict[str, Tuple[Type, int, int, List[Any], Any]]] = (
+        None
+    )
     # Graph snapshot cache of last-known state (full materialized graph)
     _latest_cache_graph: Graph = PrivateAttr(default_factory=Graph)
     _exist_in_kg: bool = PrivateAttr(default=False)
@@ -1241,7 +1259,8 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
             if callable(attr):
                 return attr
         except AttributeError:
-            pass
+            # Not a method, continue to field check
+            logger.debug(f"Attribute '{name}' is not a method or doesn't exist")
 
         # check if this is a shallow object trying to access a field
         try:
@@ -1257,7 +1276,10 @@ class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
                     )
         except (AttributeError, KeyError):
             # if _state doesn't exist yet (during initialisation), allow access
-            pass
+            logger.debug(
+                f"State check skipped for attribute '{name}' "
+                f"(_state not yet initialized, likely during object construction)"
+            )
 
         return super().__getattribute__(name)
 
@@ -1431,27 +1453,80 @@ Inherits from: GraphBaseModel
                                 max_card,
                                 constraint_metadata,
                             ) = ogm_utils.unpack_field_info(field_name, field_info)
+
+                            # Also compute and cache the annotation analysis
+                            try:
+                                analysis = ogm_utils.analyze_annotation(
+                                    field_info.annotation
+                                )
+                            except Exception as e:
+                                # if analysis fails (e.g., forward refs), use None; can be recomputed lazily later
+                                logger.debug(
+                                    f"Failed to analyze annotation for field '{field_name}' in class '{cls.__name__}': {e}. "
+                                    f"Will retry lazily when needed."
+                                )
+                                analysis = None
+
                             cls.__field_info_cache__[field_name] = (
                                 unpacked_type,
                                 min_card,
                                 max_card,
                                 constraint_metadata,
+                                analysis,  # Add analysis as 5th element
                             )
-                        except Exception:
+                        except Exception as e:
                             # log the error but don't fail class creation
                             # some fields might have forward references that aren't resolved yet
-                            pass
+                            logger.debug(
+                                f"Failed to unpack field info for '{field_name}' in class '{cls.__name__}': {e}. "
+                                f"Field cache will be incomplete for this field."
+                            )
+                # Also precompute cache for computed fields mapped via @irirefs
+                computed_map = cls.model_computed_fields
+                for field_name in fields_to_process:
+                    if field_name in cls.__field_info_cache__:
+                        continue
+                    if field_name in computed_map:
+                        cfi = computed_map[field_name]
+                        ret_type = cfi.return_type
+                        base_type, min_card, max_card, constraint_metadata = (
+                            ogm_utils.unpack_computed_field_info(field_name, ret_type)
+                        )
+                        # unwrap object property container base type when necessary
+                        prop_iri = cls.__irirefs__.get(field_name)
+                        prop_cls = (
+                            KnowledgeGraph.property_lookup.get(prop_iri)
+                            if prop_iri and KnowledgeGraph.property_lookup
+                            else None
+                        )
+                        if prop_cls is not None and issubclass(
+                            prop_cls, ObjectProperty
+                        ):
+                            base_type = ogm_utils.unwrap_container_element_type(
+                                base_type
+                            )
+                        analysis = ogm_utils.analyze_annotation(ret_type)
+                        cls.__field_info_cache__[field_name] = (
+                            base_type,
+                            min_card,
+                            max_card,
+                            constraint_metadata,
+                            analysis,
+                        )
             except Exception:
                 # if processing fails, we'll try again later in get_field_info_for_ogm
                 pass
         else:
             # model_fields not ready yet - this is normal during class creation for complex inheritance
-            pass
+            logger.debug(
+                f"model_fields not available yet for class '{cls.__name__}'. "
+                f"Field info cache will be populated later."
+            )
 
     @classmethod
     def get_field_info_for_ogm(
         cls, field_name: str
-    ) -> Tuple[Type, int, int, List[Any]]:
+    ) -> Tuple[Type, int, int, List[Any], Any]:
         """
         Get cached field information of a given field name for used by OGM.
 
@@ -1459,7 +1534,12 @@ Inherits from: GraphBaseModel
             field_name: Name of the field to get information for
 
         Returns:
-            Tuple of (unpacked_type, min_cardinality, max_cardinality, constraint_metadata)
+            Tuple of (unpacked_type, min_cardinality, max_cardinality, constraint_metadata, annotation_analysis)
+            - unpacked_type: The base type after unwrapping containers/Optional
+            - min_cardinality: Minimum cardinality constraint
+            - max_cardinality: Maximum cardinality constraint
+            - constraint_metadata: List of constraint metadata objects
+            - annotation_analysis: AnnotationAnalysis object with container shape info (or None if unavailable)
 
         Raises:
             KeyError: If field is not found
@@ -1483,32 +1563,14 @@ Inherits from: GraphBaseModel
                     parent_annotation = parent_cls.model_fields[field_name].annotation
                     current_annotation = cls.model_fields[field_name].annotation
                     if parent_annotation != current_annotation:
-                        # field is overridden, reprocess it
-                        try:
-                            (
-                                unpacked_type,
-                                min_card,
-                                max_card,
-                                constraint_metadata,
-                            ) = ogm_utils.unpack_field_info(
-                                field_name, cls.model_fields[field_name]
-                            )
-                            cls.__field_info_cache__[field_name] = (
-                                unpacked_type,
-                                min_card,
-                                max_card,
-                                constraint_metadata,
-                            )
-                            break
-                        except Exception as e:
-                            raise ValueError(
-                                f"Could not process overridden field '{field_name} ({cls.model_fields[field_name].annotation})' in class {cls.__name__}: {e}"
-                            )
+                        # field is overridden, refresh cache via centralized processor
+                        cls._process_field_info_cache()
+                        break
 
         if field_name in cls.__field_info_cache__:
             return cls.__field_info_cache__[field_name]
 
-        # if not in cache, try to process it now (might be a new field or forward ref now resolved)
+        # if not in cache, try to populate it now (might be a new field or forward ref now resolved)
         if field_name in cls.__irirefs__:
             # ensure model_fields are available
             if not hasattr(cls, "model_fields") or not cls.model_fields:
@@ -1516,76 +1578,14 @@ Inherits from: GraphBaseModel
                 try:
                     cls.model_rebuild(force=True)
                 except Exception:
-                    pass  # continue anyway
-
-            if hasattr(cls, "model_fields") and field_name in cls.model_fields:
-                try:
-                    (
-                        unpacked_type,
-                        min_card,
-                        max_card,
-                        constraint_metadata,
-                    ) = ogm_utils.unpack_field_info(
-                        field_name, cls.model_fields[field_name]
-                    )
-                    cls.__field_info_cache__[field_name] = (
-                        unpacked_type,
-                        min_card,
-                        max_card,
-                        constraint_metadata,
-                    )
-                    return (
-                        unpacked_type,
-                        min_card,
-                        max_card,
-                        constraint_metadata,
-                    )
-                except Exception as e:
-                    raise ValueError(
-                        f"Could not process field '{field_name}' ({cls.model_fields[field_name].annotation}) in class {cls.__name__}: {e}"
-                    )
-            else:
-                # Support Pydantic computed fields mapped via @irirefs
-                try:
-                    computed_map = cls.model_computed_fields  # returns {} by default
-
-                    if field_name in computed_map:
-                        # Extract return type from ComputedFieldInfo when available and unpack
-                        cfi = computed_map[field_name]
-                        ret_type = getattr(cfi, "return_type", None)
-                        base_type, min_card, max_card, constraint_metadata = (
-                            ogm_utils.unpack_computed_field_info(field_name, ret_type)
-                        )
-                        # If this computed field is mapped to an ObjectProperty, unwrap container
-                        # return types to their element GraphBaseModel type so downstream pull/shallow
-                        # logic can instantiate objects instead of attempting list.shallow_construct.
-                        try:
-                            prop_iri = cls.__irirefs__.get(field_name)
-                            prop_cls = (
-                                KnowledgeGraph.property_lookup.get(prop_iri)
-                                if prop_iri and KnowledgeGraph.property_lookup
-                                else None
-                            )
-                            if prop_cls is not None and issubclass(
-                                prop_cls, ObjectProperty
-                            ):
-                                base_type = ogm_utils.unwrap_container_element_type(
-                                    base_type
-                                )
-                        except Exception:
-                            # If anything fails during unwrapping, keep original base_type
-                            pass
-                        result = (base_type, min_card, max_card, constraint_metadata)
-                        # cache and return
-                        cls.__field_info_cache__[field_name] = result
-                        return result
-                except Exception:
-                    # If anything goes wrong while resolving computed fields, fall through to KeyError below
                     pass
-
-                raise KeyError(
-                    f"Field '{field_name}' not found in model_fields or model_computed_fields for class {cls.__name__}"
-                )
+            # refresh the entire cache using centralized processing (covers computed fields too)
+            cls._process_field_info_cache()
+            if field_name in cls.__field_info_cache__:
+                return cls.__field_info_cache__[field_name]
+            raise KeyError(
+                f"Field '{field_name}' not found in model_fields or model_computed_fields for class {cls.__name__}"
+            )
 
         raise KeyError(
             f"Field '{field_name}' not found in __irirefs__ for class {cls.__name__}"
@@ -2107,28 +2107,32 @@ Inherits from: GraphBaseModel
             data_properties_dict = {}
             for dp_iri, dp_dct in dps.items():
                 if dp_iri in props:
+                    # Quick detection: property values look like blank-node ids (rdflib serializes BNodes as 'N...')
+                    # In SPARQL results, this indicates the object is a list head; enable tuple parsing path.
+                    is_bnode_head_list = False
+                    try:
+                        vals_for_pred = props.get(dp_iri) or []
+                        is_bnode_head_list = bool(vals_for_pred) and all(
+                            isinstance(v, str) and v.startswith("N")
+                            for v in vals_for_pred
+                        )
+                    except Exception:
+                        is_bnode_head_list = False
+
                     # If this field is a tuple-annotated data property, directly query rdf:List via a single
                     # property-path SPARQL to retrieve ordered elements (works for local and remote clients).
                     is_tuple_ann = False
                     tuple_args = None
-                    try:
-                        # Only attempt tuple handling if this is a declared model field
-                        if (
-                            hasattr(target_clz, "model_fields")
-                            and dp_dct["field"] in target_clz.model_fields
-                        ):
-                            _ann_check = target_clz.model_fields[
-                                dp_dct["field"]
-                            ].annotation
-                            is_tuple_ann, tuple_args = ogm_utils.is_tuple_annotation(
-                                _ann_check
-                            )
-                    except Exception:
-                        # Annotation unavailable or unparsable - treat as non-tuple field
-                        is_tuple_ann = False
-                        tuple_args = None
-
+                    # Prefer cached field analysis from __field_info_cache__
+                    analysis = target_clz.get_field_info_for_ogm(dp_dct["field"])[4]
+                    # Treat as tuple if the container origin is tuple
+                    is_tuple_ann = analysis.container_origin is tuple
                     if is_tuple_ann:
+                        # Inspect annotation args for element type(s)
+                        ann_check = target_clz.model_fields[dp_dct["field"]].annotation
+                        _, tuple_args = ogm_utils.is_tuple_annotation(ann_check)
+
+                    if is_tuple_ann or is_bnode_head_list:
                         elem_type = ogm_utils.tuple_element_type_from_args(
                             tuple_args or ()
                         )
@@ -2165,8 +2169,11 @@ Inherits from: GraphBaseModel
                                                     )
                                                 else:
                                                     v = elem_type(v)
-                                            except Exception:
-                                                pass
+                                            except Exception as e:
+                                                logger.warning(
+                                                    f"Failed to cast value {v} to type {elem_type} "
+                                                    f"for field '{dp_dct['field']}': {e}. Using original value."
+                                                )
                                         values_local.append(v)
                                     node = g.value(node, RDF.rest)
                                     if node is None:
@@ -2381,12 +2388,19 @@ Inherits from: GraphBaseModel
                     _dp_field = [cast_type(_) for _ in props[dp_iri]]
                     # Early decode for NDArray fields before container/scalar shaping
                     try:
-                        field_info = None
-                        if hasattr(target_clz, "model_fields"):
-                            field_info = target_clz.model_fields.get(dp_dct["field"])
-                        if field_info is not None and ogm_utils.is_ndarray_annotation(
-                            field_info.annotation
+                        nd_field = False
+                        if (
+                            hasattr(target_clz, "model_fields")
+                            and dp_dct["field"] in target_clz.model_fields
                         ):
+                            try:
+                                analysis = target_clz.get_field_info_for_ogm(
+                                    dp_dct["field"]
+                                )[4]
+                                nd_field = bool(analysis.is_ndarray)
+                            except Exception:
+                                nd_field = False
+                        if nd_field:
                             # Expect single JSON literal
                             if len(_dp_field) == 1 and isinstance(_dp_field[0], str):
                                 try:
@@ -2394,7 +2408,10 @@ Inherits from: GraphBaseModel
                                     # Validate against annotation (shape & dtype)
                                     try:
                                         ogm_utils.validate_ndarray_shape_dtype(
-                                            decoded, field_info.annotation
+                                            decoded,
+                                            target_clz.model_fields[
+                                                dp_dct["field"]
+                                            ].annotation,
                                         )
                                     except Exception as ve:
                                         # Re-raise to trigger outer except and leave raw string (so pydantic errors clearly)
@@ -2410,7 +2427,7 @@ Inherits from: GraphBaseModel
                     if hasattr(target_clz, "model_fields"):
                         field_info = target_clz.model_fields.get(dp_dct["field"])
                     if field_info is not None:
-                        analysis = ogm_utils.analyze_annotation(field_info.annotation)
+                        analysis = target_clz.get_field_info_for_ogm(dp_dct["field"])[4]
                         if (
                             analysis.is_container
                             and analysis.container_origin is not None
@@ -2673,7 +2690,7 @@ Inherits from: GraphBaseModel
         # add cardinality for object and data properties
         for prop_iri, prop_dct in cls.get_object_and_data_properties().items():
             prop = prop_dct["type"]
-            tp, min_car, max_car, constraint_metadata = cls.get_field_info_for_ogm(
+            tp, min_car, max_car, constraint_metadata, _ = cls.get_field_info_for_ogm(
                 prop_dct["field"]
             )
             if any([bool(min_car), max_car not in (None, math.inf, float("inf"))]):
@@ -2716,12 +2733,13 @@ Inherits from: GraphBaseModel
                 else:
                     # Datatype property: qualify onDataRange with the datatype or a union of datatypes
                     dtype_node = None
-                    analysis = ogm_utils.analyze_annotation(tp)
-                    if analysis.union_args:
+                    analysis = cls.get_field_info_for_ogm(prop_dct["field"])[4]
+                    if analysis and analysis.union_args:
                         # Build union of data ranges from union alternatives (already non-None)
-                        dtype_iris = [
-                            ogm_utils.cast_python_to_xsd(a) for a in analysis.union_args
-                        ]
+                        dtype_iris = []
+                        for a in analysis.union_args:
+                            base = ogm_utils.unwrap_container_element_type(a)
+                            dtype_iris.append(ogm_utils.cast_python_to_xsd(base))
                         dtype_uris = [URIRef(d) for d in dtype_iris if d is not None]
                         if len(dtype_uris) == 1:
                             dtype_node = dtype_uris[0]
@@ -2788,7 +2806,7 @@ Inherits from: GraphBaseModel
 
             # get the current class's field type
             try:
-                current_type, _, _, _ = cls.get_field_info_for_ogm(field_name)
+                current_type, _, _, _, _ = cls.get_field_info_for_ogm(field_name)
             except (ValueError, KeyError):
                 # skip fields that can't be processed (might have forward refs or other issues)
                 continue
@@ -2804,7 +2822,7 @@ Inherits from: GraphBaseModel
                     and field_name in parent_cls.model_fields
                 ):
                     try:
-                        parent_type, _, _, _ = parent_cls.get_field_info_for_ogm(
+                        parent_type, _, _, _, _ = parent_cls.get_field_info_for_ogm(
                             field_name
                         )
                         break  # use the first parent that defines this field
@@ -2868,10 +2886,9 @@ Inherits from: GraphBaseModel
         for f, prop_iri in self.__irirefs__.items():
             prop = KnowledgeGraph.property_lookup[prop_iri]
             if issubclass(prop, ObjectProperty):
+                field_value = getattr(self, f)
                 objs = (
-                    ogm_utils.to_set(getattr(self, f))
-                    if getattr(self, f) is not None
-                    else set()
+                    ogm_utils.to_set(field_value) if field_value is not None else set()
                 )
                 for o in objs:
                     if (
@@ -2888,8 +2905,12 @@ Inherits from: GraphBaseModel
             # previous dict-based _latest_cache semantics: one-hop view without
             # recursively embedding children, avoiding duplicated cross-subgraphs.
             self._latest_cache_graph = self._materialize_graph(0)
-        except Exception:
+        except Exception as e:
             # if graph materialization fails for any reason, fall back to empty graph
+            logger.warning(
+                f"Failed to materialize graph cache for {self.instance_iri}: {e}. "
+                f"Cache will be empty, which may affect change detection."
+            )
             self._latest_cache_graph = Graph()
 
     def revert_local_changes(self):
@@ -2914,8 +2935,11 @@ Inherits from: GraphBaseModel
             self.__irirefs__,
             KnowledgeGraph.property_lookup,
             self.rdf_type,
-            is_tuple_field=lambda fname: ogm_utils.is_tuple_field(
-                self.__class__, fname
+            is_tuple_field=lambda fname: (
+                self.__class__.get_field_info_for_ogm(fname)[4].container_origin
+                is tuple
+                if fname in self.__class__.model_fields
+                else ogm_utils.is_tuple_field(self.__class__, fname)
             ),
         )
         cached_graph = self._latest_cache_graph  # already depth-0
@@ -3098,8 +3122,11 @@ Inherits from: GraphBaseModel
                 self.__irirefs__,
                 KnowledgeGraph.property_lookup,
                 self.rdf_type,
-                is_tuple_field=lambda fname: ogm_utils.is_tuple_field(
-                    self.__class__, fname
+                is_tuple_field=lambda fname: (
+                    self.__class__.get_field_info_for_ogm(fname)[4].container_origin
+                    is tuple
+                    if fname in self.__class__.model_fields
+                    else ogm_utils.is_tuple_field(self.__class__, fname)
                 ),
             ),
             flag_connect_object,
@@ -3183,8 +3210,11 @@ Inherits from: GraphBaseModel
                     if isinstance(obj, GraphBaseModel):
                         try:
                             obj._latest_cache_graph = obj._materialize_graph(0)
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            logger.warning(
+                                f"Failed to refresh graph cache for object {iri} after push: {e}. "
+                                f"Cache may be stale."
+                            )
                 return g_to_remove, g_to_add
             except Exception as e:
                 if attempt < maximum_retry:
@@ -3240,22 +3270,19 @@ Inherits from: GraphBaseModel
         # 2) Recurse into connected objects if requested
         if recursive_depth != 0:
             next_depth = max(recursive_depth - 1, 0) if recursive_depth > -1 else -1
-            for f, prop_iri in getattr(self.__class__, "__irirefs__", {}).items():
+            for f, prop_iri in (self.__class__.__irirefs__ or {}).items():
                 prop = KnowledgeGraph.property_lookup.get(prop_iri)
                 if not prop or not issubclass(prop, ObjectProperty):
                     continue
                 # union of current and cached child IRIs
+                field_value = getattr(self, f)
                 current_vals = (
-                    ogm_utils.to_set(getattr(self, f))
-                    if getattr(self, f) is not None
-                    else set()
+                    ogm_utils.to_set(field_value) if field_value is not None else set()
                 )
                 current_iris: Set[str] = set()
                 for v in current_vals:
                     # Handle either object instances with instance_iri or raw IRI strings
-                    if hasattr(v, "instance_iri") and isinstance(
-                        getattr(v, "instance_iri"), str
-                    ):
+                    if hasattr(v, "instance_iri") and isinstance(v.instance_iri, str):
                         current_iris.add(v.instance_iri)
                     elif isinstance(v, str):
                         current_iris.add(ogm_utils.trim_iri(v))
@@ -3275,7 +3302,7 @@ Inherits from: GraphBaseModel
                 all_iris = current_iris | cached_iris
                 # get declared target class for this field
                 try:
-                    target_cls, _, _, _ = self.__class__.get_field_info_for_ogm(f)
+                    target_cls, _, _, _, _ = self.__class__.get_field_info_for_ogm(f)
                 except Exception:
                     target_cls = None
                 for iri in all_iris:
@@ -3327,11 +3354,8 @@ Inherits from: GraphBaseModel
             prop = KnowledgeGraph.property_lookup.get(prop_iri)
             if not prop or not issubclass(prop, ObjectProperty):
                 continue
-            objs = (
-                ogm_utils.to_set(getattr(self, f))
-                if getattr(self, f) is not None
-                else set()
-            )
+            field_value = getattr(self, f)
+            objs = ogm_utils.to_set(field_value) if field_value is not None else set()
             for o in objs:
                 if isinstance(o, GraphBaseModel):
                     # only traverse into non-shallow children
@@ -3389,7 +3413,7 @@ Inherits from: GraphBaseModel
                     ann = self.__class__.get_field_info_for_ogm(f)[0]
                 # resolve the target class type for this field
                 try:
-                    target_cls, _, _, _ = self.__class__.get_field_info_for_ogm(f)
+                    target_cls, _, _, _, _ = self.__class__.get_field_info_for_ogm(f)
                 except Exception:
                     target_cls = GraphBaseModel  # fallback
                 objs: List[Any] = []
@@ -3666,11 +3690,12 @@ Inherits from: GraphBaseModel
                     else (False, None)
                 )
 
-                # NDArray single-literal
-                is_ndarray_ann = (
-                    ann_to_check is not None
-                    and ogm_utils.analyze_annotation(ann_to_check).is_ndarray
-                )
+                # NDArray single-literal (use cached analysis when available)
+                try:
+                    analysis = self.__class__.get_field_info_for_ogm(f)[4]
+                    is_ndarray_ann = bool(analysis and analysis.is_ndarray)
+                except Exception:
+                    is_ndarray_ann = False
                 if is_ndarray_ann:
                     try:
                         arr_val = getattr(self, f, None)

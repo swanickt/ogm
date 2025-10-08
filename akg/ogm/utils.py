@@ -22,6 +22,7 @@ import uuid
 import copy
 import enum
 import collections
+import logging
 
 import rdflib
 import base64
@@ -45,6 +46,9 @@ from akg.ogm.exceptions import (
     UnsupportedFieldTypeError,
 )
 
+# Configure logger for utils module
+logger = logging.getLogger(__name__)
+
 
 class EnumConstraint:
     """Lightweight constraint to represent typing.Literal enumerations.
@@ -57,6 +61,63 @@ class EnumConstraint:
     def __init__(self, values: List[Any]):
         # store as tuple for immutability during export/aggregation
         self.values = tuple(values)
+
+
+def process_literal_annotation(
+    ann: Any, field_name: str
+) -> Tuple[type, EnumConstraint]:
+    """Given a typing.Literal[...] annotation, return (base_type, EnumConstraint).
+
+    Supports homogeneous Literal of str/int/float/bool. Raises UnsupportedFieldTypeError
+    when values are empty or heterogeneous.
+    """
+    allowed = list(get_args(ann))
+    if not allowed:
+        raise UnsupportedFieldTypeError(field_name or "<unknown>", ann, "Empty Literal")
+    base_types = {type(v) for v in allowed}
+    if base_types <= {bool}:
+        base_type = bool
+    elif base_types <= {str}:
+        base_type = str
+    elif base_types <= {int} or base_types <= {bool, int}:
+        # allow mix of bool/int since bool is subclass of int
+        base_type = int
+    elif base_types <= {float}:
+        base_type = float
+    else:
+        raise UnsupportedFieldTypeError(
+            field_name or "<unknown>",
+            ann,
+            "Literal must be homogeneous of str/int/float/bool",
+        )
+    return base_type, EnumConstraint(allowed)
+
+
+# ---------------------------------------------------------------------------
+# Unified helpers for container-related error messages
+# ---------------------------------------------------------------------------
+
+
+def raise_unparameterised_container_error(field_name: str, annotation: Any) -> None:
+    """Raise a consistent error for bare container types like list/set/tuple/dict."""
+    raise FieldProcessingError(
+        f"Unparameterised container type for field (name: {field_name}, annotation: {annotation}) in OGM. "
+        "If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc."
+    )
+
+
+def raise_container_generic_alias_error(field_name: str, annotation: Any) -> None:
+    """Raise an error for unsupported bare typing aliases like Tuple, List, Set, Dict without parameters."""
+    raise FieldProcessingError(
+        f"Unsupported type as annotation for field (name: {field_name}, annotation: {annotation}) in OGM. "
+        "If it's a container type (e.g. `Tuple`, `List`, `Set`, `Dict`, etc.), please consider adding a type hint like `List[int]`, `Set[str]`, etc."
+    )
+
+
+def raise_dict_mapping_unsupported_error(field_name: str, annotation: Any) -> None:
+    """Raise a consistent error for Mapping/Dict container annotations which are currently unsupported."""
+    # Preserve the original exception type to avoid breaking callers/tests
+    raise UnsupportedFieldTypeError(field_name, annotation, "dict type")
 
 
 def make_literal(
@@ -129,15 +190,15 @@ def is_ndarray_annotation(ann: Any) -> bool:
             # Parameterised NDArray object itself is NOT a class, but its type is NDArrayMeta
             if isinstance(ann, NDArrayMeta):  # type: ignore[arg-type]
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"NDArrayMeta instance check failed: {e}")
 
         # 4. Direct identity (bare NDArray generic)
         try:
             if ann is NDArray:  # type: ignore[comparison-overlap]
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"NDArray identity check failed: {e}")
 
         # 5. Repr-based fallback (covers cases where origin/meta detection fails silently)
         # `NDArray[Shape["2,3"], np.float32]` would look like this when repr()'d
@@ -146,17 +207,18 @@ def is_ndarray_annotation(ann: Any) -> bool:
             ann_str = repr(ann)
             if ann_str.startswith("NDArray[") or ann_str == "NDArray":
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"NDArray repr check failed: {e}")
 
         # 6. Plain numpy ndarray annotation
         try:
             if ann is np.ndarray:
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"numpy.ndarray identity check failed: {e}")
         return False
-    except Exception:
+    except Exception as e:
+        logger.warning(f"is_ndarray_annotation failed for {ann}: {e}")
         return False
 
 
@@ -394,57 +456,82 @@ def shape_from_annotation(values: List[Any], ann: Any) -> Any:
     - If Union[T, ...], shape using the first alternative's container when it has one.
     - Otherwise, reduce to single value or keep list when multiple.
     """
-    # Treat typing.Literal[...] as scalar, not a container
+    # Prefer centralized analysis to avoid scattered get_origin/get_args logic
     try:
+        # Treat typing.Literal[...] as scalar, not a container
         if typing_objects.is_literal(get_origin(ann)):
             return values[0] if len(values) == 1 else (None if not values else values)
-    except Exception:
-        pass
-    origin = get_origin(ann)
-    if origin is not None and origin is not Union:
-        try:
-            return origin(values)
-        except Exception:
-            return values
-    if origin is Union:
-        # For Union[...] fields with no values in the KG, prefer returning an empty
-        # container if any alternative is a container type; otherwise None.
+
+        analysis = analyze_annotation(ann)
+
+        # Empty input handling
         if not values:
-            args0 = get_args(ann) or ()
-            for alt in args0:
-                alt_origin = get_origin(alt)
-                if alt_origin is list:
-                    try:
-                        return list(values)
-                    except Exception:
-                        return []
-                if alt_origin is set:
-                    try:
-                        return set(values)
-                    except Exception:
+            # If the chosen/main shape is a container, return an empty container of that type
+            if analysis.is_container:
+                if analysis.container_origin is list:
+                    return list()
+                if analysis.container_origin is set:
+                    return set()
+                if analysis.container_origin is tuple:
+                    return tuple()
+                if analysis.container_origin is frozenset:
+                    return frozenset()
+            # For Union[...] prefer an empty container if any alternative is a container; else None
+            if analysis.union_args:
+                for alt in analysis.union_args:
+                    alt_origin = get_origin(alt)
+                    if alt_origin is list:
+                        return list()
+                    if alt_origin is set:
                         return set()
-                if alt_origin is tuple:
-                    return tuple(values)
-            # No container alternative; fall back to None (e.g., Optional[Scalar])
+                    if alt_origin is tuple:
+                        return tuple()
+                    if alt_origin is frozenset:
+                        return frozenset()
+            # Optional[Scalar] or plain Scalar
             return None
-        args = get_args(ann)
-        inner = args[0] if args else Any
-        inner_origin = get_origin(inner)
-        # If inner is Literal[...] treat as scalar
-        try:
-            if typing_objects.is_literal(inner_origin):
-                return (
-                    values[0] if len(values) == 1 else (None if not values else values)
-                )
-        except Exception:
-            pass
-        if inner_origin is not None:
+
+        # Non-empty input
+        if analysis.is_container:
+            if analysis.container_origin is list:
+                return list(values)
+            if analysis.container_origin is set:
+                return set(values)
+            if analysis.container_origin is tuple:
+                return tuple(values)
+            if analysis.container_origin is frozenset:
+                return frozenset(values)
+            # Fallback to original values if unknown container type
+            return values
+
+        # Scalar or Union with scalar-first semantics
+        origin = get_origin(ann)
+        if origin is Union:
+            args = get_args(ann) or ()
+            inner = args[0] if args else Any
+            inner_origin = get_origin(inner)
+            # Literal first alt -> scalar semantics
             try:
-                return inner_origin(values)
-            except Exception:
-                return values
-        return values[0] if len(values) == 1 else None
-    return values[0] if len(values) == 1 else (None if not values else values)
+                if typing_objects.is_literal(inner_origin):
+                    return values[0] if len(values) == 1 else None
+            except Exception as e:
+                logger.debug(
+                    f"Failed to check Literal type for Union first alternative: {e}"
+                )
+            # If first alt is a container, construct that container type
+            if inner_origin is not None:
+                try:
+                    return inner_origin(values)
+                except Exception:
+                    return values
+            # First alt scalar -> single value or None on multiplicity
+            return values[0] if len(values) == 1 else None
+
+        # Plain scalar: single value; preserve original behavior for multi-valued
+        return values[0] if len(values) == 1 else (values if values else None)
+    except Exception:
+        # Conservative fallback mirroring legacy behavior
+        return values[0] if len(values) == 1 else (None if not values else values)
 
 
 # --- Shared helpers moved from core to avoid duplication ---
@@ -493,19 +580,17 @@ def to_set(p: Any) -> Set[Any]:
             and getattr(p.__class__, "__module__", "").startswith("numpy")
             and hasattr(p, "shape")
         ):
+            size = 0
             try:
                 size = int(getattr(p, "size", 0))
-            except Exception:
+            except Exception as e:
+                # If no size available, assume non-empty singleton
+                logger.debug(f"Failed to get numpy array size, assuming singleton: {e}")
                 size = 1
-            if size == 0:
-                return set()
-            return {p}
-    except Exception:
-        pass
-    # Avoid ambiguous truth-value evaluation for numpy arrays that slipped past earlier block
-    if isinstance(p, np.ndarray):
-        size = int(getattr(p, "size", 0))
-        return set() if size == 0 else {p}
+            return set() if size == 0 else {p}
+    except Exception as e:
+        # Fall through to standard truthiness semantics
+        logger.debug(f"Exception during numpy array special handling in to_set: {e}")
     # Standard truthiness for scalars/containers
     if p:  # rely on normal truthiness for everything else
         if isinstance(p, (set, frozenset)):
@@ -536,19 +621,26 @@ def build_fetched_mapping(
     dp_shaped: Dict[str, Any] = {}
     for k, v in (data_properties_dict or {}).items():
         try:
-            if is_tuple_field(owner_cls, k):
-                dp_shaped[k] = copy.deepcopy(v)
-            else:
-                # Preserve numpy ndarray directly (no set wrapping) for NDArray-annotated fields
-                try:
-                    field_info = getattr(owner_cls, "model_fields", {}).get(k)  # type: ignore[attr-defined]
-                    ann = field_info.annotation if field_info else None
-                except Exception:
-                    ann = None
-                if ann is not None and is_ndarray_annotation(ann):
+            # Inspect field annotation, if available, to decide shaping
+            try:
+                field_info = getattr(owner_cls, "model_fields", {}).get(k)  # type: ignore[attr-defined]
+                ann = field_info.annotation if field_info else None
+            except Exception:
+                ann = None
+
+            if ann is not None:
+                analysis = analyze_annotation(ann)
+                # Keep tuple-annotated fields as-is (tuple semantics)
+                if analysis.is_container and analysis.container_origin is tuple:
                     dp_shaped[k] = copy.deepcopy(v)
-                else:
-                    dp_shaped[k] = to_set(copy.deepcopy(v))
+                    continue
+                # Preserve NDArray-annotated fields directly (no set wrapping)
+                if analysis.is_ndarray:
+                    dp_shaped[k] = copy.deepcopy(v)
+                    continue
+
+            # Default: coerce to set semantics
+            dp_shaped[k] = to_set(copy.deepcopy(v))
         except Exception:
             dp_shaped[k] = to_set(copy.deepcopy(v))
 
@@ -670,13 +762,8 @@ def is_tuple_field(owner_cls: Any, field_name: str) -> bool:
         if field_info is None:
             return False
         ann = field_info.annotation
-        origin = get_origin(ann)
-        if origin is Annotated:
-            args = get_args(ann)
-            if args:
-                ann = args[0]
-        is_tup, _ = is_tuple_annotation(ann)
-        return is_tup
+        analysis = analyze_annotation(ann)
+        return bool(analysis.is_container and analysis.container_origin is tuple)
     except Exception:
         return False
 
@@ -823,6 +910,11 @@ def create_owl_data_one_of(g: Graph, values: List[Any]):
 
 
 def unpack_field_info(field_name: str, field_info: FieldInfo):
+    """Unpack a FieldInfo object to extract type, cardinality, and constraint metadata.
+
+    Returns:
+        Tuple[Type, int, int, List[Any]]: (unpacked_type, min_cardinality, max_cardinality, constraint_metadata)
+    """
     # TODO handle:
     # [] default values
     annotation = field_info.annotation
@@ -858,15 +950,38 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
                     else:
                         current_metadata.append(metadata_item)
 
-                # check if inner_type is a container type
+                # check if inner_type is a container type OR Optional[container]
                 inner_origin = get_origin(inner_type)
-                if inner_origin in (list, set, tuple, frozenset):
+                # detect Optional[Container[T]] where container-level metadata should apply
+                is_optional_container = False
+                container_alt: Any = None
+                if introspection.is_union_origin(inner_origin):
+                    for a in get_args(inner_type) or ():
+                        a_origin = get_origin(a)
+                        if a is not type(None) and a_origin in (
+                            list,
+                            set,
+                            tuple,
+                            frozenset,
+                        ):
+                            is_optional_container = True
+                            container_alt = a
+                            break
+                if (
+                    inner_origin in (list, set, tuple, frozenset)
+                    or is_optional_container
+                ):
                     # this is a container-level annotation like Annotated[list[...], Field(...)]
                     # the metadata applies to the container itself (cardinality constraints)
                     container_metadata.extend(current_metadata)
 
+                    # determine which type to unwrap: direct container or the non-None container alternative
+                    target_container = (
+                        inner_type if not is_optional_container else container_alt
+                    )
+
                     # recursively process the container's inner type
-                    container_args = get_args(inner_type)
+                    container_args = get_args(target_container)
                     if len(container_args) == 1:
                         (
                             inner_unwrapped,
@@ -878,20 +993,22 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
                         # because inner containers would be treated as elements at this level
 
                         # reconstruct the container type with unwrapped inner type
-                        if inner_origin is list:
+                        if get_origin(target_container) is list:
                             unwrapped_type = list[inner_unwrapped]
-                        elif inner_origin is set:
+                        elif get_origin(target_container) is set:
                             unwrapped_type = set[inner_unwrapped]
-                        elif inner_origin is tuple:
-                            if (
-                                len(container_args) == 2
-                                and container_args[1] is Ellipsis
-                            ):
+                        elif get_origin(target_container) is tuple:
+                            # consider variable-length tuple form Tuple[T, ...]
+                            t_args = get_args(target_container)
+                            if len(t_args) == 2 and t_args[1] is Ellipsis:
                                 unwrapped_type = tuple[inner_unwrapped, ...]
                             else:
                                 unwrapped_type = tuple[inner_unwrapped]
-                        elif inner_origin is frozenset:
+                        elif get_origin(target_container) is frozenset:
                             unwrapped_type = frozenset[inner_unwrapped]
+                        else:
+                            # fallback to original inner_type if unexpected
+                            unwrapped_type = inner_type
 
                         return (
                             unwrapped_type,
@@ -990,25 +1107,8 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
 
         # Literal type, e.g. Literal[1,2], Literal['a','b']
         elif typing_objects.is_literal(origin):
-            allowed = list(get_args(ann))
-            if not allowed:
-                raise UnsupportedFieldTypeError("<unknown>", ann, "Empty Literal")
-            base_types = {type(v) for v in allowed}
-            if base_types <= {bool}:
-                base_type = bool
-            elif base_types <= {str}:
-                base_type = str
-            elif base_types <= {int} or base_types <= {bool, int}:
-                base_type = int
-            elif base_types <= {float}:
-                base_type = float
-            else:
-                raise UnsupportedFieldTypeError(
-                    "<unknown>",
-                    ann,
-                    "Literal must be homogeneous of str/int/float/bool",
-                )
-            element_metadata.append(EnumConstraint(allowed))
+            base_type, enum_constraint = process_literal_annotation(ann, "<unknown>")
+            element_metadata.append(enum_constraint)
             return base_type, container_metadata, element_metadata
 
         # not an Annotated type or container with Annotated
@@ -1038,9 +1138,7 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
             else:
                 # this is most likely a `set`, `list`, `tuple`, `dict` or a `NoneType` by themselves
                 if unwrapped_ann in (set, list, tuple, dict):
-                    raise FieldProcessingError(
-                        f"Unparameterised container type for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc."
-                    )
+                    raise_unparameterised_container_error(field_name, unwrapped_ann)
                 else:
                     raise FieldProcessingError(
                         f"Unsupported type as annotation for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. Please provide a valid type hint. Or if you think this is a bug, please contact the developers."
@@ -1084,30 +1182,11 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
 
         # Literal type, e.g. Literal[1, 2, 3], Literal['a', 'b', 'c'], etc.
         if typing_objects.is_literal(origin):
-            # Extract allowed values and ensure homogeneous base type
-            allowed = list(get_args(unwrapped_ann))
-            if not allowed:
-                raise UnsupportedFieldTypeError(
-                    field_name, unwrapped_ann, "Empty Literal"
-                )
-            base_types = {type(v) for v in allowed}
-            # Allow bool/int/float/str; note bool is subclass of int, so check bool first
-            if base_types <= {bool}:
-                base_type = bool
-            elif base_types <= {str}:
-                base_type = str
-            elif base_types <= {int} or base_types <= {bool, int}:
-                base_type = int
-            elif base_types <= {float}:
-                base_type = float
-            else:
-                raise UnsupportedFieldTypeError(
-                    field_name,
-                    unwrapped_ann,
-                    "Literal must be homogeneous of str/int/float/bool",
-                )
+            base_type, enum_constraint = process_literal_annotation(
+                unwrapped_ann, field_name
+            )
             # Attach enumeration constraint to element metadata; caller will merge this upward
-            element_metadata.append(EnumConstraint(allowed))
+            element_metadata.append(enum_constraint)
             return base_type
 
         # Container and generic types via origin detection (robust across typing aliases)
@@ -1117,7 +1196,7 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
             # TODO handle dict and complex tuple
             # TODO handle non-set as rdf:List or rdf:Seq
             if origin in (dict, collections.abc.Mapping):
-                raise UnsupportedFieldTypeError(field_name, unwrapped_ann, "dict type")
+                raise_dict_mapping_unsupported_error(field_name, unwrapped_ann)
             # Tuple types: allow Tuple[T, ...] and homogeneous fixed-length tuples
             if origin is tuple:
                 args = get_args(unwrapped_ann)
@@ -1136,9 +1215,7 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
                     # homogeneous fixed-length tuple supported
                 else:
                     # bare tuple should have been caught earlier as unparameterised container
-                    raise FieldProcessingError(
-                        f"Unparameterised container type for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc."
-                    )
+                    raise_unparameterised_container_error(field_name, unwrapped_ann)
 
             # For other containers (list, set, frozenset, Sequence, Set, etc.), reduce to element type
             args = get_args(unwrapped_ann)
@@ -1146,9 +1223,7 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
                 return process_annotation(args[0])
             # No args implies unparameterised generic; raise a clear error
             if ann_type in (_StdSpecialGenericAlias, _StdTupleType):
-                raise FieldProcessingError(
-                    f"Unsupported type as annotation for field (name: {field_name}, annotation: {unwrapped_ann}) in OGM. If it's a container type (e.g. `Tuple`, `List`, `Set`, `Dict`, etc.), please consider adding a type hint like `List[int]`, `Set[str]`, etc."
-                )
+                raise_container_generic_alias_error(field_name, unwrapped_ann)
 
         # if the code reaches here, it means that the annotation is not processed correctly
         raise FieldProcessingError(
@@ -1175,9 +1250,7 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
                 # this is a maximum length constraint
                 if item.max_length is not None:
                     max_card = min(max_card, item.max_length)
-            else:
-                # this is not a cardinality constraint, so we ignore it
-                pass
+            # else: not a cardinality constraint, ignore it
         if min_card > max_card:
             raise FieldProcessingError(
                 f"Invalid cardinality constraints for field '{field_name}': min_cardinality ({min_card}) cannot be greater than max_cardinality ({max_card}). Metadata: {metadata}"
@@ -1191,78 +1264,22 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
         element_metadata,
     ) = extract_annotated_metadata(annotation)
 
-    # check if the original annotation (before unwrapping) represents a container type
-    # We need to look at the structure to determine if we have a container
-    original_is_container = False
+    # Use analyze_annotation to determine container nature for top-level heuristics
+    annotation_analysis = analyze_annotation(annotation)
+    original_is_container = annotation_analysis.is_container
 
-    # check if the original annotation is an Annotated container
-    if get_origin(annotation) is Annotated:
-        # get the first argument which is the actual type
-        args = get_args(annotation)
-        if len(args) >= 1:
-            inner_type = args[0]
-            if get_origin(inner_type) in (
-                list,
-                set,
-                tuple,
-                frozenset,
-                List,
-                Set,
-                Tuple,
-            ):
-                original_is_container = True
-    # check if the original annotation is directly a container type
-    elif get_origin(annotation) in (
-        list,
-        set,
-        tuple,
-        frozenset,
-        List,
-        Set,
-        Tuple,
-    ):
-        original_is_container = True
-    # check if the unwrapped annotation is a container type
-    elif get_origin(unwrapped_annotation) in (
-        list,
-        set,
-        tuple,
-        frozenset,
-        List,
-        Set,
-        Tuple,
-    ):
-        original_is_container = True
-    # check if this is a Union/Optional containing a container type
-    elif introspection.is_union_origin(get_origin(unwrapped_annotation)):
-        # check if any of the Union arguments (after unwrapping) is a container
-        union_args = get_args(unwrapped_annotation)
-        for union_arg in union_args:
-            if union_arg is not type(None):  # skip None type
-                if get_origin(union_arg) in (
-                    list,
-                    set,
-                    tuple,
-                    frozenset,
-                    List,
-                    Set,
-                    Tuple,
-                ):
-                    original_is_container = True
-                    break
-
-    # for container types, use container_metadata for cardinality constraints
-    # for non-container types, combine field metadata with element metadata
-    # NOTE element_metadata contains constraints for the elements inside containers
-    if original_is_container:
-        # this is a container type - use container metadata for cardinality
-        cardinality_metadata = list(field_info.metadata) + container_metadata
-    else:
-        # this is not a container type - use field metadata plus element metadata
-        cardinality_metadata = list(field_info.metadata) + element_metadata
-        # for non-container types, field_info.metadata should also be included in element_metadata
-        # this handles cases like Annotated[int, Field(gt=0, le=10)] where Pydantic has
-        # unwrapped the annotation to int and moved constraints to field_info.metadata
+    # For container types, prefer container_metadata for cardinality constraints.
+    # For non-containers, combine field metadata with element metadata.
+    # NOTE: element_metadata contains constraints for the elements inside containers.
+    # However, when an Optional[Container[T]] is present (via Union[..., None]),
+    # we must still honor container-level constraints even though the top-level
+    # analysis may not flag as container due to Annotated/Union wrapping.
+    cardinality_metadata = list(field_info.metadata) + (
+        container_metadata if original_is_container else element_metadata
+    )
+    if not original_is_container:
+        # For non-container types, also mirror field metadata into element_metadata
+        # for downstream consumers (e.g., OWL facet generation for scalars)
         element_metadata.extend(field_info.metadata)
 
     # process the unwrapped annotation to get the base type
@@ -1303,8 +1320,12 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
             if len(non_none_args) == 1:
                 inner_origin = get_origin(non_none_args[0])
                 if inner_origin in (list, set, frozenset, tuple):
-                    # Optional[Container[T]]: use container constraints for cardinality
-                    min_card, max_card = process_metadata(cardinality_metadata)
+                    # Optional[Container[T]]: use container constraints for cardinality;
+                    # ensure container-level metadata are considered even when
+                    # top-level analysis did not mark as container due to Annotated/Union
+                    min_card, max_card = process_metadata(
+                        list(field_info.metadata) + container_metadata
+                    )
                 else:
                     # Optional[Scalar]: 0..1
                     min_card, max_card = 0, 1
@@ -1333,27 +1354,27 @@ def unpack_computed_field_info(
     Constraint metadata is empty for computed fields by default.
     """
     try:
-        # Normalize return type
-        if return_type in (None, PydanticUndefined):
-            base_type = str
-        else:
-            base_type = return_type
+        # Normalize missing/undefined type
+        base_type = str if return_type in (None, PydanticUndefined) else return_type
 
-        min_card, max_card = 0, float("inf")
-        origin = get_origin(base_type)
-        args = get_args(base_type)
+        analysis = analyze_annotation(base_type)
 
-        if origin is Union:
-            # Optional or plain union: at most one value for the property
+        # Cardinality rules (conservative):
+        # - Optional/Union: 0..1
+        # - list/set/frozenset: 0..inf
+        # - tuple: 0..1 (composite single value)
+        # - scalars (including NDArray): 0..1
+        if get_origin(base_type) is Union or analysis.is_optional:
             min_card, max_card = 0, 1
-        elif origin in (list, set, frozenset):
-            # Multi-valued containers: allow any number
+        elif analysis.is_container and analysis.container_origin in (
+            list,
+            set,
+            frozenset,
+        ):
             min_card, max_card = 0, float("inf")
-        elif origin is tuple:
-            # Fixed-length and variadic tuples are treated as a single composite value
+        elif analysis.is_container and analysis.container_origin is tuple:
             min_card, max_card = 0, 1
         else:
-            # Bare scalar or unrecognized generic: single-valued
             min_card, max_card = 0, 1
 
         return (
