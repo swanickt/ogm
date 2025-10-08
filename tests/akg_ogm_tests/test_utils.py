@@ -20,6 +20,7 @@ import pytest
 import rdflib
 from annotated_types import Gt, Le, Len, MaxLen, MinLen
 from pydantic import Field
+from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 from pydantic import computed_field
 from rdflib import URIRef
@@ -38,6 +39,7 @@ from akg.ogm.utils import (
     EnumConstraint,
     unpack_field_info,
 )
+from akg.ogm import utils
 
 # ----------------------------------------------------------------------------------
 # Helpers
@@ -614,6 +616,65 @@ def test_literal_owl_export_and_instance_normalization():
     assert isinstance(lit, rdflib.Literal)
     assert lit.datatype is None  # str is untyped in rdflib
     assert lit.value == "pending"
+
+
+# ------------------------------------------------------------------------------
+# Literal processing unit tests (moved from test_literal_processing.py)
+# ------------------------------------------------------------------------------
+
+
+def test_process_literal_annotation_basic():
+    base_type, enum_constraint = utils.process_literal_annotation(Literal[1, 2, 3], "x")
+    assert base_type is int
+    assert tuple(enum_constraint.values) == (1, 2, 3)
+
+    base_type, enum_constraint = utils.process_literal_annotation(
+        Literal["a", "b"], "x"
+    )
+    assert base_type is str
+    assert tuple(enum_constraint.values) == ("a", "b")
+
+    base_type, enum_constraint = utils.process_literal_annotation(
+        Literal[True, False], "x"
+    )
+    assert base_type is bool
+    assert tuple(enum_constraint.values) == (True, False)
+
+    base_type, enum_constraint = utils.process_literal_annotation(
+        Literal[1.0, 2.5], "x"
+    )
+    assert base_type is float
+    assert tuple(enum_constraint.values) == (1.0, 2.5)
+
+
+def test_process_literal_annotation_heterogeneous_raises():
+    with pytest.raises(Exception):
+        utils.process_literal_annotation(Literal[1, "a"], "x")
+
+
+class M(BaseModel):
+    # Container-level Field with element-level Literal via Annotated
+    tags: Annotated[list[Literal["x", "y"]], Field(min_length=1)]
+
+
+def test_unpack_field_info_annotated_literal_merges_constraints():
+    # Get FieldInfo from model
+    field_info = M.model_fields["tags"]
+    # Invoke unpack_field_info
+    base_type, min_card, max_card, element_metadata = unpack_field_info(
+        "tags", field_info
+    )
+
+    # Container is list[...] so base_type should resolve to element type (str)
+    assert base_type is str
+    # Container-level min_length=1 -> min_card should be at least 1
+    assert min_card >= 1
+    # Max card for list defaults to inf when not constrained
+    assert max_card == float("inf")
+    # Element metadata should include EnumConstraint with values ("x", "y")
+    enums = [m for m in element_metadata if isinstance(m, EnumConstraint)]
+    assert enums, "EnumConstraint not found in element metadata"
+    assert tuple(enums[0].values) == ("x", "y")
 
 
 # ----------------------------------------------------------------------------------
@@ -1421,7 +1482,7 @@ class ComputedModel(GraphBaseModel):
 )
 def test_computed_field_cardinality_and_type(field_name, type_check, expected_card):
     """Ensure get_field_info_for_ogm resolves computed_field return types and cardinality."""
-    unpacked_type, min_card, max_card, constraint_metadata = (
+    unpacked_type, min_card, max_card, constraint_metadata, _ = (
         ComputedModel.get_field_info_for_ogm(field_name)
     )
     assert type_check(unpacked_type), (

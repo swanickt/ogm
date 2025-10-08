@@ -3297,7 +3297,7 @@ def test_field_type_override_owl_export():
 
     # verify that the parent class still has the original type
     parent_field_info = TestParentClass.get_field_info_for_ogm("has")
-    parent_unpacked_type, _, _, _ = parent_field_info
+    parent_unpacked_type, _, _, _, _ = parent_field_info
     assert parent_unpacked_type == TestTypeX, (
         f"Parent class field type changed unexpectedly: expected TestTypeX, got {parent_unpacked_type}"
     )
@@ -3429,7 +3429,7 @@ def test_field_type_override_owl_export():
     multi_child_field_info = TestMultipleInheritanceChildClass.get_field_info_for_ogm(
         "has"
     )
-    unpacked_type, min_card, max_card, constraint_metadata = multi_child_field_info
+    unpacked_type, min_card, max_card, constraint_metadata, _ = multi_child_field_info
 
     # the overridden field should point to TestTypeZ, not TestTypeX
     assert unpacked_type == TestTypeZ, (
@@ -3438,11 +3438,13 @@ def test_field_type_override_owl_export():
 
     # also verify for regular single inheritance child class
     child_field_info = TestChildClass.get_field_info_for_ogm("has")
+    unpacked_type, min_card, max_card, constraint_metadata, _ = child_field_info
     (
         unpacked_type_single,
         min_card_single,
         max_card_single,
         constraint_metadata_single,
+        _,
     ) = child_field_info
     assert unpacked_type_single == TestTypeZ, (
         f"Expected field type to be TestTypeZ for single inheritance, but got {unpacked_type_single}"
