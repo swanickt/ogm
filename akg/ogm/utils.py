@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import (
     Any,
+    Dict,
     List,
     Union,
     get_args,
@@ -513,6 +514,92 @@ def to_set(p: Any) -> Set[Any]:
             return set(p)
         return {p}
     return set()
+
+
+def build_fetched_mapping(
+    owner_cls: Any,
+    object_properties_dict: Dict[str, Any],
+    data_properties_dict: Dict[str, Any],
+    rdfs_properties_dict: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Assemble the unified 'fetched' mapping used by reconciliation.
+
+    Normalizes data properties to set semantics except for:
+    - tuple-annotated fields (kept as tuple)
+    - NDArray-annotated fields (kept as ndarray)
+
+    Object properties and rdfs properties are passed through as-is.
+
+    This mirrors the shaping performed in core.pull_from_kg to avoid code duplication
+    and keep both existing-instance and new-instance paths consistent.
+    """
+    dp_shaped: Dict[str, Any] = {}
+    for k, v in (data_properties_dict or {}).items():
+        try:
+            if is_tuple_field(owner_cls, k):
+                dp_shaped[k] = copy.deepcopy(v)
+            else:
+                # Preserve numpy ndarray directly (no set wrapping) for NDArray-annotated fields
+                try:
+                    field_info = getattr(owner_cls, "model_fields", {}).get(k)  # type: ignore[attr-defined]
+                    ann = field_info.annotation if field_info else None
+                except Exception:
+                    ann = None
+                if ann is not None and is_ndarray_annotation(ann):
+                    dp_shaped[k] = copy.deepcopy(v)
+                else:
+                    dp_shaped[k] = to_set(copy.deepcopy(v))
+        except Exception:
+            dp_shaped[k] = to_set(copy.deepcopy(v))
+
+    fetched: Dict[str, Any] = {}
+    fetched.update(object_properties_dict or {})
+    fetched.update(dp_shaped)
+    fetched.update(rdfs_properties_dict or {})
+    return fetched
+
+
+def shape_object_property(values: List[Any], owner_cls: Any, field_name: str) -> Any:
+    """Shape object-property values according to model field annotation or computed return_type.
+
+    Rules:
+    - If field is a declared model field: use its annotation to shape via shape_from_annotation.
+      Preserve existing behavior: if annotation expects a scalar (plain T or Union[T, ...] with scalar first alt),
+      raise ValueError when multiple values are present.
+    - Else if field is a computed_field: use return_type to shape via shape_from_annotation (no multiplicity error).
+    - Else: return list(values).
+    """
+    try:
+        model_fields = getattr(owner_cls, "model_fields", {}) or {}
+        if field_name in model_fields:
+            ann = model_fields[field_name].annotation
+            shaped = shape_from_annotation(list(values), ann)
+            origin = get_origin(ann)
+            if origin is Union:
+                args = get_args(ann) or (None,)
+                inner = args[0]
+                inner_origin = get_origin(inner)
+                if inner_origin is None and len(values) > 1:
+                    raise ValueError(
+                        f"Error: the object property {field_name} of class {owner_cls.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {model_fields[field_name]} ."
+                    )
+            elif origin is None:
+                if len(values) > 1:
+                    raise ValueError(
+                        f"Error: the object property {field_name} of class {owner_cls.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {model_fields[field_name]} ."
+                    )
+            return shaped
+
+        # Not a declared model field; try computed_field return_type
+        c_map = getattr(owner_cls, "model_computed_fields", {}) or {}
+        cfi = c_map.get(field_name)
+        ret = getattr(cfi, "return_type", None) if cfi else None
+        if ret is not None:
+            return shape_from_annotation(list(values), ret)
+        return list(values)
+    except Exception:
+        # Fallback to list on any unexpected condition
+        return list(values)
 
 
 def check_valid_url(url: str) -> str:
@@ -1333,3 +1420,88 @@ def unwrap_container_element_type(tp: Any) -> Any:
         return tp
     except Exception:
         return tp
+
+
+# ----------------------------------------------------------------------------
+# Small, central annotation analyzer to reduce container vs scalar branching
+# ----------------------------------------------------------------------------
+
+
+class AnnotationAnalysis(BaseModel):
+    """Lightweight summary of an annotation's container/scalar shape.
+
+    Fields:
+    - is_container: True if the main shape is a container (list/set/frozenset/tuple)
+    - container_origin: the typing origin (list, set, frozenset, tuple) or None
+    - element_type: the element type for containers, else the scalar/base type
+    - is_optional: True if Union[..., None]
+    - union_args: the non-None args for Union; empty tuple otherwise
+    - is_ndarray: True if the annotation denotes an NDArray
+    """
+
+    is_container: bool
+    container_origin: Optional[Any]
+    element_type: Any
+    is_optional: bool
+    union_args: Tuple[Any, ...]
+    is_ndarray: bool
+
+
+def analyze_annotation(ann: Any) -> AnnotationAnalysis:
+    """Analyze an annotation to extract container/scalar shape and flags.
+
+    - Unwrap Annotated
+    - Detect Optional/Union and collect non-None args
+    - Prefer a container alternative for container checks; else first non-None arg
+    - Derive element_type via unwrap_container_element_type
+    - Flag NDArray annotations
+    """
+    try:
+        original = ann
+        # Unwrap Annotated first for structural analysis
+        if get_origin(ann) is Annotated:
+            args = get_args(ann)
+            if args:
+                ann = args[0]
+
+        is_optional = False
+        chosen = ann
+        union_args: Tuple[Any, ...] = ()
+        origin = get_origin(ann)
+        if origin is Union:
+            args = tuple(get_args(ann))
+            non_none = tuple(a for a in args if a is not type(None))
+            union_args = non_none
+            is_optional = len(non_none) != len(args)
+            # Choose a representative: prefer a container alt if any
+            chosen = non_none[0] if non_none else ann
+            for a in non_none:
+                a_origin = get_origin(a)
+                if a_origin in (list, set, frozenset, tuple):
+                    chosen = a
+                    break
+
+        chosen_origin = get_origin(chosen)
+        is_container = chosen_origin in (list, set, frozenset, tuple)
+        container_origin = chosen_origin if is_container else None
+        element_type = unwrap_container_element_type(chosen)
+        ndarray_flag = is_ndarray_annotation(original)
+
+        return AnnotationAnalysis(
+            is_container=is_container,
+            container_origin=container_origin,
+            element_type=element_type,
+            is_optional=is_optional,
+            union_args=union_args,
+            is_ndarray=ndarray_flag,
+        )
+    except Exception:
+        # Conservative fallback: scalar, non-optional, not ndarray
+        return AnnotationAnalysis(
+            is_container=False,
+            container_origin=None,
+            element_type=ann,
+            is_optional=False,
+            union_args=(),
+            is_ndarray=is_ndarray_annotation(ann),
+        )

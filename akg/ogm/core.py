@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import (
     TYPE_CHECKING,
-    Annotated,
     Any,
     Callable,
     ClassVar,
@@ -51,7 +50,6 @@ try:
 except ImportError:
     ParamSpec = TypeVar
 
-from typing_inspection import introspection
 
 # Type variables for better type inference
 GraphBaseModelT = TypeVar("GraphBaseModelT", bound="GraphBaseModel")
@@ -361,30 +359,25 @@ class KnowledgeGraph(BaseModel):
                     else:
                         ann_for_nd = getattr(field_info_obj, "annotation", None)
 
+                    # Short-circuit NDArray via centralized analyzer
                     if (
                         ann_for_nd is not None
                         and not issubclass(info["type"], ObjectProperty)
-                        and ogm_utils.is_ndarray_annotation(ann_for_nd)
+                        and ogm_utils.analyze_annotation(ann_for_nd).is_ndarray
                     ):
                         property_domain_range_lookup[p_iri]["rdfs_range"].add(
                             ogm_utils.AKG_NDARRAY_DATATYPE_IRI
                         )
                         continue
-                    # handle Union types
-                    origin = get_origin(tp)
-                    if introspection.is_union_origin(origin):
-                        for union_member in get_args(tp):
+                    # handle Union types via analyzer
+                    analysis_tp = ogm_utils.analyze_annotation(tp)
+                    if analysis_tp.union_args:
+                        for union_member in analysis_tp.union_args:
                             if issubclass(info["type"], ObjectProperty):
-                                # object property: skip NoneType members; expect classes with rdf_type
-                                if union_member is type(None):
-                                    continue
                                 property_domain_range_lookup[p_iri]["rdfs_range"].add(
                                     union_member.rdf_type
                                 )
                             else:
-                                # data property: map python type to XSD; skip NoneType and unmappable
-                                if union_member is type(None):
-                                    continue
                                 dt = ogm_utils.cast_python_to_xsd(union_member)
                                 if dt is not None:
                                     property_domain_range_lookup[p_iri][
@@ -392,14 +385,11 @@ class KnowledgeGraph(BaseModel):
                                     ].add(dt)
                     else:
                         if issubclass(info["type"], ObjectProperty):
-                            # If tp is a container (e.g., list[Cls], set[Cls], tuple[Cls,...]), derive the element class for range
-                            orig = get_origin(tp)
-                            if orig in (list, set, frozenset, tuple):
-                                args = get_args(tp) or []
-                                if args:
-                                    base = args[0]
-                            else:
-                                base = tp
+                            # Use centralized analyzer to derive element class for range
+                            analysis = ogm_utils.analyze_annotation(tp)
+                            base = (
+                                analysis.element_type if analysis.is_container else tp
+                            )
                             base: Type[GraphBaseModel]  # type hint
                             property_domain_range_lookup[p_iri]["rdfs_range"].add(
                                 base.rdf_type
@@ -2107,47 +2097,10 @@ Inherits from: GraphBaseModel
                             for _o_i in props[op_iri]
                         ]
 
-                    # cast to appropriate container or scalar based on annotation (model field) or computed field return_type
-                    if (
-                        hasattr(target_clz, "model_fields")
-                        and op_dct["field"] in target_clz.model_fields
-                    ):
-                        annotation = target_clz.model_fields[op_dct["field"]].annotation
-                        # Use shared shaping helper for containers/scalars
-                        shaped = ogm_utils.shape_from_annotation(
-                            list(_op_field), annotation
-                        )
-                        # Preserve current behavior: raise on multiple values when annotation expects a scalar
-                        origin = get_origin(annotation)
-                        if origin is Union:
-                            inner = (get_args(annotation) or (None,))[0]
-                            inner_origin = get_origin(inner)
-                            if inner_origin is None and len(_op_field) > 1:
-                                raise ValueError(
-                                    f"Error: the object property {op_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[op_dct['field']]} ."
-                                )
-                        elif origin is None:
-                            if len(_op_field) > 1:
-                                raise ValueError(
-                                    f"Error: the object property {op_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[op_dct['field']]} ."
-                                )
-                        _op_field = shaped
-                    else:
-                        # Not a declared model field; try to shape using computed_field return_type
-                        try:
-                            c_map = getattr(target_clz, "model_computed_fields", {})
-                            cfi = c_map.get(op_dct["field"]) if c_map else None
-                            ret = getattr(cfi, "return_type", None)
-                            if ret is not None:
-                                _op_field = ogm_utils.shape_from_annotation(
-                                    list(_op_field), ret
-                                )
-                            else:
-                                # No annotation available; default to list
-                                _op_field = list(_op_field)
-                        except Exception:
-                            # Fallback: treat as list
-                            _op_field = list(_op_field)
+                    # Shape object property using shared helper (model annotation or computed return_type)
+                    _op_field = ogm_utils.shape_object_property(
+                        list(_op_field), target_clz, op_dct["field"]
+                    )
                     object_properties_dict[op_dct["field"]] = _op_field
             # here we handle data properties (data_properties_dict is a fetch of the remote KG)
             # TODO NOTE optimise below, it's very ugly now...
@@ -2452,52 +2405,30 @@ Inherits from: GraphBaseModel
                                     pass
                     except Exception:
                         pass
-                    # Determine container vs scalar shaping only if annotation is available on model_fields
+                    # Determine container vs scalar shaping using centralized analyzer (when annotation is available)
                     field_info = None
                     if hasattr(target_clz, "model_fields"):
                         field_info = target_clz.model_fields.get(dp_dct["field"])
-                    if field_info is not None and bool(
-                        get_origin(field_info.annotation)
-                    ):
-                        # Field is annotated with a typing construct (e.g., List[str], Union[str, ...], Literal['a','b']).
-                        _ann = field_info.annotation
-                        _ann_origin = get_origin(_ann)
-                        # Compare identity with typing.Literal
-                        if _ann_origin == TypingLiteral:
-                            # Literal[...] → treat as scalar, not a container
+                    if field_info is not None:
+                        analysis = ogm_utils.analyze_annotation(field_info.annotation)
+                        if (
+                            analysis.is_container
+                            and analysis.container_origin is not None
+                        ):
+                            # Cast list to declared container type (list/set/tuple/frozenset)
+                            try:
+                                _dp_field = analysis.container_origin(_dp_field)
+                            except Exception:
+                                # Fallback to list on unexpected container construction issues
+                                _dp_field = list(_dp_field)
+                        else:
+                            # Scalar or Literal-like: enforce single value
                             if len(_dp_field) == 1:
                                 _dp_field = _dp_field[0]
                             else:
                                 raise ValueError(
                                     f"Error: the data property {dp_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[dp_dct['field']]}."
                                 )
-                        elif _ann_origin is not Union:
-                            # Container type like list[str], set[str] - cast list to container
-                            _dp_field = _ann_origin(_dp_field)
-                        else:
-                            # Union[...] - inspect the first inner type
-                            _inner_type = get_args(_ann)[0]
-                            _inner_origin = get_origin(_inner_type)
-                            if bool(_inner_origin):
-                                if _inner_origin == TypingLiteral:
-                                    # Union[Literal[...], T] - treat as scalar
-                                    if len(_dp_field) == 1:
-                                        _dp_field = _dp_field[0]
-                                    else:
-                                        raise ValueError(
-                                            f"Error: the data property {dp_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[dp_dct['field']]}."
-                                        )
-                                else:
-                                    # Inner type is a container (e.g., list[str])
-                                    _dp_field = _inner_origin(_dp_field)
-                            else:
-                                # Inner type is scalar - expect single value
-                                if len(_dp_field) == 1:
-                                    _dp_field = _dp_field[0]
-                                else:
-                                    raise ValueError(
-                                        f"Error: the data property {dp_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[dp_dct['field']]}."
-                                    )
                     else:
                         # meaning that the field is simply the subclass of GraphBaseModel, e.g. MyClass
                         # If annotation unknown (e.g., computed_field not in model_fields), treat as scalar when single value
@@ -2541,37 +2472,17 @@ Inherits from: GraphBaseModel
                         )
                 # now collect all fetched values
                 try:
-                    fetched = {
-                        # k: ogm_utils.to_set([o.instance_iri for o in v] if not isinstance(v, GraphBaseModel) else v)
-                        k: v
-                        for k, v in object_properties_dict.items()
-                    }  # object properties
+                    fetched = ogm_utils.build_fetched_mapping(
+                        target_clz,
+                        object_properties_dict,
+                        data_properties_dict,
+                        rdfs_properties_dict,
+                    )
                 except Exception as e:
                     print("error")
                     raise ValueError(
-                        f"Error while pulling object properties for {inst.instance_iri}: {e} \n Queried object properties: {object_properties_dict}"
+                        f"Error while building fetched mapping for {inst.instance_iri}: {e} \n Object properties: {object_properties_dict} Data properties: {data_properties_dict}"
                     )
-                # Preserve tuple-annotated data properties as tuples (no set semantics)
-                dp_shaped: Dict[str, Any] = {}
-                for k, v in data_properties_dict.items():
-                    try:
-                        if ogm_utils.is_tuple_field(target_clz, k):
-                            dp_shaped[k] = copy.deepcopy(v)
-                        else:
-                            # Preserve numpy ndarray directly (no set wrapping) for NDArray-annotated fields
-                            try:
-                                field_info = target_clz.model_fields.get(k)
-                                ann = field_info.annotation if field_info else None
-                            except Exception:
-                                ann = None
-                            if ann is not None and ogm_utils.is_ndarray_annotation(ann):
-                                dp_shaped[k] = copy.deepcopy(v)
-                                continue
-                            dp_shaped[k] = ogm_utils.to_set(copy.deepcopy(v))
-                    except Exception:
-                        dp_shaped[k] = ogm_utils.to_set(copy.deepcopy(v))
-                fetched.update(dp_shaped)  # data properties
-                fetched.update(rdfs_properties_dict)  # rdfs properties
                 # compare it with cached values and local values for all object/data/rdfs properties
                 # if the object is already in the lookup, then update the object for those fields that are not modified in the python
                 try:
@@ -2599,12 +2510,14 @@ Inherits from: GraphBaseModel
                 )
                 # Reconcile according to fetched to populate computed fields and align caches
                 try:
+                    fetched = ogm_utils.build_fetched_mapping(
+                        target_clz,
+                        object_properties_dict,
+                        data_properties_dict,
+                        rdfs_properties_dict,
+                    )
                     inst._update_according_to_fetch(
-                        {
-                            **object_properties_dict,
-                            **data_properties_dict,
-                            **rdfs_properties_dict,
-                        },
+                        fetched,
                         flag_pull,
                         force_overwrite_local,
                     )
@@ -2803,12 +2716,11 @@ Inherits from: GraphBaseModel
                 else:
                     # Datatype property: qualify onDataRange with the datatype or a union of datatypes
                     dtype_node = None
-                    origin = get_origin(tp)
-                    if introspection.is_union_origin(origin):
-                        # Build union of data ranges (exclude NoneType if present)
-                        union_args = [a for a in get_args(tp) if a is not type(None)]
+                    analysis = ogm_utils.analyze_annotation(tp)
+                    if analysis.union_args:
+                        # Build union of data ranges from union alternatives (already non-None)
                         dtype_iris = [
-                            ogm_utils.cast_python_to_xsd(a) for a in union_args
+                            ogm_utils.cast_python_to_xsd(a) for a in analysis.union_args
                         ]
                         dtype_uris = [URIRef(d) for d in dtype_iris if d is not None]
                         if len(dtype_uris) == 1:
@@ -3475,7 +3387,6 @@ Inherits from: GraphBaseModel
                 else:
                     # derive from computed_field return_type
                     ann = self.__class__.get_field_info_for_ogm(f)[0]
-                origin = get_origin(ann)
                 # resolve the target class type for this field
                 try:
                     target_cls, _, _, _ = self.__class__.get_field_info_for_ogm(f)
@@ -3734,27 +3645,18 @@ Inherits from: GraphBaseModel
                         )
                     )
             elif issubclass(prop, DatatypeProperty):
-                # Determine if this data property is annotated as a tuple (rdf:List)
-                # Inspect original annotation (unwrap Annotated) to detect tuple containers
+                # Determine shape flags using centralized analyzer
                 ann_to_check = None
                 try:
                     field_info = self.__class__.model_fields.get(f)
                     if field_info is not None:
-                        ann = field_info.annotation
+                        ann_to_check = field_info.annotation
                     else:
                         # fallback: computed field return type
-                        cfi = getattr(self.__class__, "model_computed_fields", {}).get(
-                            f
+                        cfi = self.__class__.model_computed_fields[f]
+                        ann_to_check = (
+                            getattr(cfi, "return_type", None) if cfi else None
                         )
-                        ann = getattr(cfi, "return_type", None) if cfi else None
-                    if ann is not None:
-                        origin = get_origin(ann)
-                        if origin is Annotated:
-                            args = get_args(ann)
-                            if args:
-                                ann_to_check = args[0]
-                        else:
-                            ann_to_check = ann
                 except Exception:
                     ann_to_check = None
 
@@ -3765,9 +3667,11 @@ Inherits from: GraphBaseModel
                 )
 
                 # NDArray single-literal
-                if ann_to_check is not None and ogm_utils.is_ndarray_annotation(
-                    ann_to_check
-                ):
+                is_ndarray_ann = (
+                    ann_to_check is not None
+                    and ogm_utils.analyze_annotation(ann_to_check).is_ndarray
+                )
+                if is_ndarray_ann:
                     try:
                         arr_val = getattr(self, f, None)
                         if arr_val is not None:
