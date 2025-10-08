@@ -1566,6 +1566,25 @@ Inherits from: GraphBaseModel
                         base_type, min_card, max_card, constraint_metadata = (
                             ogm_utils.unpack_computed_field_info(field_name, ret_type)
                         )
+                        # If this computed field is mapped to an ObjectProperty, unwrap container
+                        # return types to their element GraphBaseModel type so downstream pull/shallow
+                        # logic can instantiate objects instead of attempting list.shallow_construct.
+                        try:
+                            prop_iri = cls.__irirefs__.get(field_name)
+                            prop_cls = (
+                                KnowledgeGraph.property_lookup.get(prop_iri)
+                                if prop_iri and KnowledgeGraph.property_lookup
+                                else None
+                            )
+                            if prop_cls is not None and issubclass(
+                                prop_cls, ObjectProperty
+                            ):
+                                base_type = ogm_utils.unwrap_container_element_type(
+                                    base_type
+                                )
+                        except Exception:
+                            # If anything fails during unwrapping, keep original base_type
+                            pass
                         result = (base_type, min_card, max_card, constraint_metadata)
                         # cache and return
                         cls.__field_info_cache__[field_name] = result
@@ -2088,35 +2107,47 @@ Inherits from: GraphBaseModel
                             for _o_i in props[op_iri]
                         ]
 
-                    # cast to appropriate container or scalar based on annotation
-                    annotation = target_clz.model_fields[op_dct["field"]].annotation
-                    if bool(get_origin(annotation)):
-                        if get_origin(annotation) is not Union:
-                            # container type, e.g. list[MyClass], set[MyClass]
-                            _op_field = get_origin(annotation)(_op_field)
-                        else:
-                            _inner_type = get_args(annotation)[0]
-                            if bool(get_origin(_inner_type)):
-                                # inner container type, e.g. list[MyClass]
-                                _op_field = get_origin(_inner_type)(_op_field)
-                            else:
-                                # inner scalar, expect single value
-                                if len(_op_field) == 1:
-                                    _op_field = _op_field[0]
-                                else:
-                                    raise ValueError(
-                                        f"Error: the object property {op_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[op_dct['field']]}."
-                                    )
+                    # cast to appropriate container or scalar based on annotation (model field) or computed field return_type
+                    if (
+                        hasattr(target_clz, "model_fields")
+                        and op_dct["field"] in target_clz.model_fields
+                    ):
+                        annotation = target_clz.model_fields[op_dct["field"]].annotation
+                        # Use shared shaping helper for containers/scalars
+                        shaped = ogm_utils.shape_from_annotation(
+                            list(_op_field), annotation
+                        )
+                        # Preserve current behavior: raise on multiple values when annotation expects a scalar
+                        origin = get_origin(annotation)
+                        if origin is Union:
+                            inner = (get_args(annotation) or (None,))[0]
+                            inner_origin = get_origin(inner)
+                            if inner_origin is None and len(_op_field) > 1:
+                                raise ValueError(
+                                    f"Error: the object property {op_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[op_dct['field']]} ."
+                                )
+                        elif origin is None:
+                            if len(_op_field) > 1:
+                                raise ValueError(
+                                    f"Error: the object property {op_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[op_dct['field']]} ."
+                                )
+                        _op_field = shaped
                     else:
-                        # Non-container annotation: treat as scalar, collapse list
-                        if len(_op_field) == 1:
-                            _op_field = _op_field[0]
-                        elif len(_op_field) == 0:
-                            _op_field = None
-                        else:
-                            raise ValueError(
-                                f"Error: the object property {op_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[op_dct['field']]} ."
-                            )
+                        # Not a declared model field; try to shape using computed_field return_type
+                        try:
+                            c_map = getattr(target_clz, "model_computed_fields", {})
+                            cfi = c_map.get(op_dct["field"]) if c_map else None
+                            ret = getattr(cfi, "return_type", None)
+                            if ret is not None:
+                                _op_field = ogm_utils.shape_from_annotation(
+                                    list(_op_field), ret
+                                )
+                            else:
+                                # No annotation available; default to list
+                                _op_field = list(_op_field)
+                        except Exception:
+                            # Fallback: treat as list
+                            _op_field = list(_op_field)
                     object_properties_dict[op_dct["field"]] = _op_field
             # here we handle data properties (data_properties_dict is a fetch of the remote KG)
             # TODO NOTE optimise below, it's very ugly now...
@@ -2566,6 +2597,20 @@ Inherits from: GraphBaseModel
                     **object_properties_dict,
                     **data_properties_dict,
                 )
+                # Reconcile according to fetched to populate computed fields and align caches
+                try:
+                    inst._update_according_to_fetch(
+                        {
+                            **object_properties_dict,
+                            **data_properties_dict,
+                            **rdfs_properties_dict,
+                        },
+                        flag_pull,
+                        force_overwrite_local,
+                    )
+                except Exception:
+                    # best-effort; proceed even if reconciliation fails
+                    pass
                 inst._create_cache()
                 # state management
                 inst._state = ObjectState.LOADED
@@ -3411,12 +3456,13 @@ Inherits from: GraphBaseModel
                 continue
 
             if issubclass(prop, ObjectProperty):
-                # Only process object properties that are declared model fields
-                # TODO is there a use case where object property would be a computed_field?
-                if (
-                    not hasattr(self.__class__, "model_fields")
-                    or f not in self.__class__.model_fields
-                ):
+                # Handle declared model fields OR computed fields mapped to object properties
+                is_model_field = f in self.__class__.model_fields
+                is_computed_field = False
+                if not is_model_field:
+                    computed_map = self.__class__.model_computed_fields
+                    is_computed_field = f in computed_map
+                if not (is_model_field or is_computed_field):
                     continue
                 iris = [
                     str(o)
@@ -3424,7 +3470,11 @@ Inherits from: GraphBaseModel
                     if isinstance(o, URIRef)
                 ]
                 # determine target container/scalar shape from annotation
-                ann = self.__class__.model_fields[f].annotation
+                if is_model_field:
+                    ann = self.__class__.model_fields[f].annotation
+                else:
+                    # derive from computed_field return_type
+                    ann = self.__class__.get_field_info_for_ogm(f)[0]
                 origin = get_origin(ann)
                 # resolve the target class type for this field
                 try:

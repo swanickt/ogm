@@ -1278,3 +1278,58 @@ def unpack_computed_field_info(
     except Exception:
         # Fallback: treat as string, 0..1
         return str, 0, 1, []
+
+
+# ----------------------------------------------------------------------------
+# Minimal shared type helpers to reduce boilerplate in core
+# ----------------------------------------------------------------------------
+
+
+def unwrap_container_element_type(tp: Any) -> Any:
+    """Return the element type T from common container annotations, else the type itself.
+
+    Handles:
+    - List[T], Set[T], FrozenSet[T]
+    - Tuple[T, ...] and homogeneous fixed-length Tuple[T, T, ...] -> T
+    - Optional[Container[T]] / Union[Container[T], None] -> T
+    - Annotated[<above>, ...] -> unwraps and recurses
+
+    If no element type can be determined, returns the input type unchanged.
+    """
+    try:
+        # Unwrap Annotated[...] first
+        if get_origin(tp) is Annotated:
+            args = get_args(tp)
+            if args:
+                return unwrap_container_element_type(args[0])
+
+        origin = get_origin(tp)
+        args = get_args(tp) or ()
+
+        if origin in (list, set, frozenset):
+            return args[0] if args else tp
+
+        if origin is tuple:
+            if len(args) == 2 and args[1] is Ellipsis:
+                return args[0]
+            if len(args) >= 1:
+                # Assume homogeneous tuple and use first arg
+                return args[0]
+            return tp
+
+        if origin is Union:
+            # Prefer a container alternative if present; otherwise first non-None
+            non_none = [a for a in args if a is not type(None)]
+            if not non_none:
+                return tp
+            # Try to find a container among non-none args
+            for alt in non_none:
+                alt_origin = get_origin(alt)
+                if alt_origin in (list, set, frozenset, tuple):
+                    return unwrap_container_element_type(alt)
+            # Otherwise, fall back to unwrapping the first alternative
+            return unwrap_container_element_type(non_none[0])
+
+        return tp
+    except Exception:
+        return tp
