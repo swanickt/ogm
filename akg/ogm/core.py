@@ -2128,9 +2128,16 @@ Inherits from: GraphBaseModel
                     # Treat as tuple if the container origin is tuple
                     is_tuple_ann = analysis.container_origin is tuple
                     if is_tuple_ann:
-                        # Inspect annotation args for element type(s)
-                        ann_check = target_clz.model_fields[dp_dct["field"]].annotation
-                        _, tuple_args = ogm_utils.is_tuple_annotation(ann_check)
+                        # Inspect annotation args for element type(s) from model field or computed field return type
+                        if dp_dct["field"] in target_clz.model_fields:
+                            ann_check = target_clz.model_fields[
+                                dp_dct["field"]
+                            ].annotation
+                        else:
+                            cfield = target_clz.model_computed_fields[dp_dct["field"]]
+                            ann_check = getattr(cfield, "return_type", None)
+                        if ann_check is not None:
+                            _, tuple_args = ogm_utils.is_tuple_annotation(ann_check)
 
                     if is_tuple_ann or is_bnode_head_list:
                         elem_type = ogm_utils.tuple_element_type_from_args(
@@ -3431,6 +3438,16 @@ Inherits from: GraphBaseModel
                     objs.append(obj)
                 # cast to appropriate container/scalar
                 value = ogm_utils.shape_from_annotation(objs, ann)
+                # For computed object properties without a setter, do not assign to avoid AttributeError.
+                # We still materialized/shallow-constructed target objects above to populate the graph, which is sufficient.
+                if not is_model_field:
+                    prop_obj = getattr(self.__class__, f, None)
+                    if (
+                        isinstance(prop_obj, property)
+                        and getattr(prop_obj, "fset", None) is None
+                    ):
+                        # skip assignment for read-only computed property
+                        continue
                 setattr(self, f, value)
             else:
                 # DatatypeProperty
@@ -3599,10 +3616,18 @@ Inherits from: GraphBaseModel
             for f in ordered:
                 try:
                     object.__setattr__(self, f, pending_ndarrays[f])
-                except Exception as e:
-                    raise ValueError(
-                        f"Failed bulk-setting NDArray field {f}: {e}"
-                    ) from e
+                except Exception:
+                    # Read-only or computed property without setter. Stash into a private backing dict
+                    try:
+                        backing = getattr(self, "_kg_computed_backing", None)
+                        if backing is None:
+                            object.__setattr__(self, "_kg_computed_backing", {})
+                            backing = getattr(self, "_kg_computed_backing")
+                        backing[f] = pending_ndarrays[f]
+                    except Exception as e2:
+                        raise ValueError(
+                            f"Failed bulk-setting NDArray field {f} and stashing to backing store: {e2}"
+                        ) from e2
             # Trigger full validation once all dependent arrays are in place.
             try:
                 data = self.model_dump()
@@ -3610,7 +3635,11 @@ Inherits from: GraphBaseModel
                     data[f] = pending_ndarrays[f]
                 refreshed = self.__class__(**data)
                 for f in pending_ndarrays:
-                    object.__setattr__(self, f, getattr(refreshed, f))
+                    try:
+                        object.__setattr__(self, f, getattr(refreshed, f))
+                    except Exception:
+                        # keep backing store value for read-only computed fields
+                        pass
             except Exception as e:
                 raise ValueError(
                     f"Failed validating batched NDArray assignment: {e}"
@@ -3690,15 +3719,20 @@ Inherits from: GraphBaseModel
                     else (False, None)
                 )
 
-                # NDArray single-literal (use cached analysis when available)
-                try:
-                    analysis = self.__class__.get_field_info_for_ogm(f)[4]
-                    is_ndarray_ann = bool(analysis and analysis.is_ndarray)
-                except Exception:
-                    is_ndarray_ann = False
+                # NDArray single-literal (detect from annotation or computed return_type)
+                is_ndarray_ann = (
+                    ogm_utils.is_ndarray_annotation(ann_to_check)
+                    if ann_to_check is not None
+                    else False
+                )
                 if is_ndarray_ann:
                     try:
                         arr_val = getattr(self, f, None)
+                        if arr_val is None:
+                            # fallback to KG backing for computed fields without setter
+                            backing = getattr(self, "_kg_computed_backing", None) or {}
+                            if f in backing:
+                                arr_val = backing[f]
                         if arr_val is not None:
                             json_payload = ogm_utils.encode_ndarray(arr_val)
                             g.add(
