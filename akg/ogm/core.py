@@ -2107,18 +2107,6 @@ Inherits from: GraphBaseModel
             data_properties_dict = {}
             for dp_iri, dp_dct in dps.items():
                 if dp_iri in props:
-                    # Quick detection: property values look like blank-node ids (rdflib serializes BNodes as 'N...')
-                    # In SPARQL results, this indicates the object is a list head; enable tuple parsing path.
-                    is_bnode_head_list = False
-                    try:
-                        vals_for_pred = props.get(dp_iri) or []
-                        is_bnode_head_list = bool(vals_for_pred) and all(
-                            isinstance(v, str) and v.startswith("N")
-                            for v in vals_for_pred
-                        )
-                    except Exception:
-                        is_bnode_head_list = False
-
                     # If this field is a tuple-annotated data property, directly query rdf:List via a single
                     # property-path SPARQL to retrieve ordered elements (works for local and remote clients).
                     is_tuple_ann = False
@@ -2139,7 +2127,7 @@ Inherits from: GraphBaseModel
                         if ann_check is not None:
                             _, tuple_args = ogm_utils.is_tuple_annotation(ann_check)
 
-                    if is_tuple_ann or is_bnode_head_list:
+                    if is_tuple_ann:
                         elem_type = ogm_utils.tuple_element_type_from_args(
                             tuple_args or ()
                         )

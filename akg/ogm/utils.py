@@ -1489,7 +1489,8 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
         chosen = ann
         union_args: Tuple[Any, ...] = ()
         origin = get_origin(ann)
-        if origin is Union:
+        # Handle both typing.Union and PEP 604 unions (e.g., T | None)
+        if introspection.is_union_origin(origin):
             args = tuple(get_args(ann))
             non_none = tuple(a for a in args if a is not type(None))
             union_args = non_none
