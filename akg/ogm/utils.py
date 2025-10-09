@@ -36,6 +36,7 @@ from typing_inspection import typing_objects
 from typing_inspection import introspection
 
 from rdflib import Literal, Graph, BNode
+from rdflib.collection import Collection  # type: ignore
 from pydantic import BaseModel
 from pydantic_core import PydanticUndefined
 from pydantic.fields import FieldInfo
@@ -909,6 +910,27 @@ def create_owl_data_one_of(g: Graph, values: List[Any]):
     return data_range
 
 
+def build_owl_union_node(
+    g: Graph, items: List[rdflib.term.Identifier], *, is_datatype: bool = False
+) -> rdflib.term.Identifier:
+    """Build an OWL unionOf node for the given items.
+
+    - Returns the single item directly when len(items) == 1
+    - Otherwise creates a blank node of OWL.Class (or RDFS.Datatype) with an owl:unionOf RDF list
+    """
+    if not items:
+        raise ValueError("Cannot build union node for empty items.")
+    if len(items) == 1:
+        return items[0]
+
+    holder = BNode()
+    head = BNode()
+    g.add((holder, RDF.type, RDFS.Datatype if is_datatype else OWL.Class))
+    g.add((holder, OWL.unionOf, head))
+    Collection(g, head, items)
+    return holder
+
+
 def unpack_field_info(field_name: str, field_info: FieldInfo):
     """Unpack a FieldInfo object to extract type, cardinality, and constraint metadata.
 
@@ -1507,6 +1529,17 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
         is_container = chosen_origin in (list, set, frozenset, tuple)
         container_origin = chosen_origin if is_container else None
         element_type = unwrap_container_element_type(chosen)
+
+        # If no top-level union was found but the container's element type is a Union
+        # (e.g., list[Union[X, Z]]), treat those union members as union_args for analysis.
+        if not union_args and is_container:
+            et_origin = get_origin(element_type)
+            if introspection.is_union_origin(et_origin):
+                et_args = tuple(
+                    a for a in get_args(element_type) if a is not type(None)
+                )
+                if et_args:
+                    union_args = et_args
         ndarray_flag = is_ndarray_annotation(original)
 
         return AnnotationAnalysis(

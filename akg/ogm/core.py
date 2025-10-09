@@ -15,7 +15,6 @@ from typing import (
     TypeVar,
     Union,
     cast,
-    get_args,
     get_origin,
 )
 from typing import Literal as TypingLiteral
@@ -73,7 +72,6 @@ from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
-    ValidationInfo,
     create_model,
 )
 from pydantic.errors import PydanticUndefinedAnnotation
@@ -798,13 +796,6 @@ class Owl(BaseOntology):
     base_url: ClassVar[str] = OWL_BASE_URL
 
 
-class Cardinality(BaseModel):
-    domain: str
-    range: Union[str, tuple[str, ...]]
-    min_cardinality: int = 0
-    max_cardinality: Optional[int] = None
-
-
 class RelationshipMetaclass(type(BaseModel)):
     """Metaclass for property definitions to handle class creation and registration."""
 
@@ -842,9 +833,6 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
     rdfs_comment_clz: ClassVar[Set[str]] = None
     rdfs_label_clz: ClassVar[Set[str]] = None
     rdfs_domain_range_pairs: ClassVar[Dict[str, Set[str]]] = None
-    _domain_range_cardinality: ClassVar[
-        Dict[Tuple[str, str], Tuple[int, Optional[int]]]
-    ] = None
 
     @classmethod
     def add_to_rdfs_domain_range_pairs(cls, rdfs_domain: str, range_key: str):
@@ -854,28 +842,6 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
         if rdfs_domain not in cls.rdfs_domain_range_pairs:
             cls.rdfs_domain_range_pairs[rdfs_domain] = set()
         cls.rdfs_domain_range_pairs[rdfs_domain].add(range_key)
-
-    @classmethod
-    def add_cardinality(cls, cardinality: Cardinality):
-        """Add a domain-range mapping with cardinality constraints."""
-        if cls._domain_range_cardinality is None:
-            cls._domain_range_cardinality = {}
-        if (
-            cardinality.domain,
-            cardinality.range,
-        ) in cls._domain_range_cardinality and not cls._domain_range_cardinality[
-            (cardinality.domain, cardinality.range)
-        ] == (
-            cardinality.min_cardinality,
-            cardinality.max_cardinality,
-        ):
-            raise ValueError(
-                f"Cardinality for domain {cardinality.domain} and range {cardinality.range} already exists with different values {cls._domain_range_cardinality[(cardinality.domain, cardinality.range)]}."
-            )
-        cls._domain_range_cardinality[(cardinality.domain, cardinality.range)] = (
-            cardinality.min_cardinality,
-            cardinality.max_cardinality,
-        )
 
     @classmethod
     def create_from_base(
@@ -973,189 +939,59 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
                 g.add((URIRef(property_iri), RDFS.label, Literal(label)))
         # add domain
         if len(rdfs_domain) == 0:
-            # it is possible that a property is defined without specifying its domain, so we only print a warning
             warnings.warn(
                 f"Warning: property {cls} has no domain to be added, i.e. it is not used by any classes!"
             )
-        elif len(rdfs_domain) > 1:
-            # union of class as domain
-            bn = BNode()
-            bn_union = BNode()
-            g.add((bn, RDF.type, OWL.Class))
-            g.add((bn, OWL.unionOf, bn_union))
-            bn_union_lst = [bn_union]
-            for d in rdfs_domain:
-                g.add((bn_union_lst[-1], RDF.first, URIRef(d)))
-                if len(bn_union_lst) < len(rdfs_domain):
-                    bn_union_new = BNode()
-                    g.add((bn_union_lst[-1], RDF.rest, bn_union_new))
-                    bn_union_lst.append(bn_union_new)
-                else:
-                    g.add((bn_union_lst[-1], RDF.rest, RDF.nil))
-            g.add((URIRef(property_iri), RDFS.domain, bn))
         else:
-            # single class as domain
-            for d in rdfs_domain:
-                g.add((URIRef(property_iri), RDFS.domain, URIRef(d)))
+            # sorted and unionized deterministically
+            domain_nodes = sorted((URIRef(d) for d in rdfs_domain), key=str)
+            domain_node = (
+                domain_nodes[0]
+                if len(domain_nodes) == 1
+                else ogm_utils.build_owl_union_node(g, domain_nodes, is_datatype=False)
+            )
+            g.add((URIRef(property_iri), RDFS.domain, domain_node))
+
         # add range
         if len(rdfs_range) == 0:
-            # it is possible that a property is defined without specifying its range, so we only print a warning
             warnings.warn(
                 f"Warning: property {cls} has no range to be added, i.e. it is not used by any classes!"
             )
         elif len(rdfs_range) == 1:
-            for r in rdfs_range:
-                # check if this is a data property with constraints
-                if not is_object_property and constraint_metadata:
-                    # for data properties, check constraints across domains
-                    domain_constraints = [
-                        constraint_metadata.get(domain, []) for domain in rdfs_domain
-                    ]
-                    has_constraints = any(domain_constraints)
-
-                    if has_constraints:
-                        # flatten constraints and detect enumeration constraints
-                        all_constraints = []
-                        enum_values = []
-                        for domain in rdfs_domain:
-                            cons = constraint_metadata.get(domain, [])
-                            if cons:
-                                for c in cons:
-                                    if isinstance(c, ogm_utils.EnumConstraint):
-                                        enum_values.extend(list(c.values))
-                                    else:
-                                        all_constraints.append(c)
-
-                        if enum_values:
-                            # enumeration takes precedence and is represented via owl:oneOf
-                            data_range = ogm_utils.create_owl_data_one_of(
-                                g, enum_values
-                            )
-                            g.add((URIRef(property_iri), RDFS.range, data_range))
-                        elif all_constraints:
-                            # numeric/string facets via restriction
-                            restriction = ogm_utils.create_owl_datatype_restriction(
-                                g, URIRef(r), all_constraints
-                            )
-                            g.add((URIRef(property_iri), RDFS.range, restriction))
-                        else:
-                            # constraints were present but only enums got filtered out and none left
-                            g.add((URIRef(property_iri), RDFS.range, URIRef(r)))
-                    else:
-                        g.add((URIRef(property_iri), RDFS.range, URIRef(r)))
-                else:
-                    g.add((URIRef(property_iri), RDFS.range, URIRef(r)))
+            # single range value
+            r = next(iter(rdfs_range))
+            # default to the plain range IRI; override if enum/restriction applies
+            range_node = URIRef(r)
+            if not is_object_property and constraint_metadata:
+                domain_constraints = [
+                    constraint_metadata.get(domain, []) for domain in rdfs_domain
+                ]
+                if any(domain_constraints):
+                    all_constraints = []
+                    enum_values = []
+                    for domain in rdfs_domain:
+                        for c in constraint_metadata.get(domain, []):
+                            if isinstance(c, ogm_utils.EnumConstraint):
+                                enum_values.extend(list(c.values))
+                            else:
+                                all_constraints.append(c)
+                    if enum_values:
+                        range_node = ogm_utils.create_owl_data_one_of(g, enum_values)
+                    elif all_constraints:
+                        range_node = ogm_utils.create_owl_datatype_restriction(
+                            g, URIRef(r), all_constraints
+                        )
+            g.add((URIRef(property_iri), RDFS.range, range_node))
         else:
-            # union of class as range
-            # TODO union of union won't work for now
-            # TODO handle constraints for union ranges
-            bn = BNode()
-            bn_union = BNode()
-            g.add((bn, RDF.type, OWL.Class))
-            g.add((bn, OWL.unionOf, bn_union))
-            bn_union_lst = [bn_union]
-            for r in rdfs_range:
-                g.add((bn_union_lst[-1], RDF.first, URIRef(r)))
-                if len(bn_union_lst) < len(rdfs_range):
-                    bn_union_new = BNode()
-                    g.add((bn_union_lst[-1], RDF.rest, bn_union_new))
-                    bn_union_lst.append(bn_union_new)
-                else:
-                    g.add((bn_union_lst[-1], RDF.rest, RDF.nil))
-            g.add((URIRef(property_iri), RDFS.range, bn))
+            range_nodes = sorted((URIRef(r) for r in rdfs_range), key=str)
+            range_node = ogm_utils.build_owl_union_node(
+                g, range_nodes, is_datatype=True
+            )
+            g.add((URIRef(property_iri), RDFS.range, range_node))
         return g
 
-    @classmethod
-    def _validate_before(cls, value: Any, info: ValidationInfo) -> Any:
-        """
-        Developer can overwrite this method to add custom validation.
 
-        Args:
-            value (Any): The value to be assigned to the field
-            info (ValidationInfo): Additional information can be used for validation,
-                e.g. info.field_name is the name of the field being validated
-
-        Returns:
-            Any: The validated value
-        """
-        # this makes sure the value is a list or set
-        # converting list to set and validating all the elements will be done by the validation process of pydantic
-        if not isinstance(value, set) and not isinstance(value, list):
-            value = [value]
-        return value
-
-
-class GraphModelMetaclass(type(BaseModel)):
-    def __new__(mcs, name, bases, namespace, **kwargs):
-        # store original fields before class creation
-        original_fields = namespace.get("__annotations__", {})
-
-        # create the class
-        cls = super().__new__(mcs, name, bases, namespace, **kwargs)
-
-        # store original field definitions for later reference
-        cls._original_fields = original_fields
-
-        # initialise field validators dictionary
-        cls._field_validators = {}
-
-        # apply any existing validators from the namespace
-        for key, value in namespace.items():
-            if hasattr(value, "_is_field_validator"):
-                field_name = getattr(value, "_field_name", None)
-                if field_name:
-                    cls._field_validators[field_name] = value
-
-        return cls
-
-    @staticmethod
-    def field_validator(field_name: str):
-        """
-        Decorator to mark a method as a field validator.
-
-        Args:
-            field_name: Name of the field to validate
-
-        Returns:
-            callable: Decorated validator function
-        """
-
-        def decorator(func):
-            func._is_field_validator = True
-            func._field_name = field_name
-            return func
-
-        return decorator
-
-    @classmethod
-    def _validate_field_name(cls, name: str) -> bool:
-        """Validate field name according to Python identifier rules."""
-        if not name.isidentifier():
-            raise ValueError(
-                f"Invalid field name '{name}'. Must be a valid Python identifier."
-            )
-        if name.startswith("_"):
-            raise ValueError(f"Field name '{name}' cannot start with underscore.")
-        return True
-
-    @classmethod
-    def _validate_field_type(cls, field_type: Any) -> bool:
-        """Validate that the field type is supported."""
-
-        # check if it's a supported property type
-        if issubclass(field_type, (ObjectProperty, DatatypeProperty)):
-            return True
-
-        # check if it's an Optional type
-        if get_origin(field_type) is Union:
-            args = get_args(field_type)
-            if len(args) == 2 and type(None) in args:
-                return cls._validate_field_type(args[0])
-
-        raise ValueError(f"Unsupported field type: {field_type}")
-
-
-class GraphBaseModel(BaseModel, metaclass=GraphModelMetaclass):
+class GraphBaseModel(BaseModel):
     """
     Base class for all the Python classes that are used to define the classes in ontology.
 
@@ -2789,6 +2625,14 @@ Inherits from: GraphBaseModel
         Args:
             g: The RDF graph to add restrictions to
         """
+        # Ensure this class is fully rebuilt to resolve any ForwardRef before analysis
+        try:
+            cls.model_rebuild(force=True)
+        except Exception as e:
+            logger.warning(
+                f"Failed to rebuild model for class {cls.__name__}: {e}.\n\nFor further information visit https://errors.pydantic.dev/2.11/u/undefined-annotation. This may cause issues with field introspection."
+            )
+
         if not cls.__irirefs__:
             return g
 
@@ -2816,6 +2660,13 @@ Inherits from: GraphBaseModel
                     and hasattr(parent_cls, "model_fields")
                     and field_name in parent_cls.model_fields
                 ):
+                    # Ensure parent model is rebuilt to resolve forward references
+                    try:
+                        parent_cls.model_rebuild(force=True)
+                    except Exception as e:
+                        logger.warning(
+                            f"Failed to rebuild model for class {parent_cls.__name__}: {e}.\n\nFor further information visit https://errors.pydantic.dev/2.11/u/undefined-annotation. This may cause issues with field introspection."
+                        )
                     try:
                         parent_type, _, _, _, _ = parent_cls.get_field_info_for_ogm(
                             field_name
@@ -2832,6 +2683,49 @@ Inherits from: GraphBaseModel
             ):
                 prop_cls = KnowledgeGraph.property_lookup.get(prop_iri)
                 if prop_cls and issubclass(prop_cls, ObjectProperty):
+                    # If the global property range minimizes to the child's type, skip redundant restriction
+                    try:
+                        pr_lookup = (
+                            KnowledgeGraph._construct_property_domain_range_lookup()
+                        )
+                        rr: set[str] = pr_lookup.get(prop_iri, {}).get(
+                            "rdfs_range", set()
+                        )
+
+                        def _minimize(ranges: set[str]) -> list[str]:
+                            mapping = {}
+                            for iri in ranges:
+                                cobj = (
+                                    KnowledgeGraph.class_lookup.get(iri)
+                                    if KnowledgeGraph.class_lookup
+                                    else None
+                                )
+                                mapping[iri] = cobj
+                            keep = set(mapping.keys())
+                            for ia, ca in mapping.items():
+                                if ca is None:
+                                    continue
+                                for ib, cb in mapping.items():
+                                    if ia == ib or cb is None:
+                                        continue
+                                    try:
+                                        if issubclass(cb, ca):
+                                            if ia in keep and ib in keep:
+                                                keep.discard(ia)
+                                    except Exception:
+                                        pass
+                            return sorted(keep, key=str)
+
+                        minimized = _minimize(rr) if rr else []
+                        if (
+                            len(minimized) == 1
+                            and minimized[0] == current_type.rdf_type
+                        ):
+                            # Redundant with property-level range; do not emit
+                            continue
+                    except Exception:
+                        # On any issue, fall back to emitting restriction
+                        pass
                     # create owl:allValuesFrom restriction for object properties
                     restriction = BNode()
                     g.add((restriction, RDF.type, OWL.Restriction))

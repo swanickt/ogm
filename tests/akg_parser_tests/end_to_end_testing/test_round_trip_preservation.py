@@ -156,7 +156,25 @@ def roundtrip_owl_isomorphism_check(
     normalize_graph(second_graph)
 
     if (not isomorphic(g1, g2)) or (not isomorphic(first_graph, second_graph)):
-        _, only1, only2 = graph_diff(g1, g2)
+        _, only1, only2 = graph_diff(first_graph, second_graph)
+        msg = []
+        if len(only1):
+            msg.append("Triples only in first export:\n" + only1.serialize(format=fmt))
+        if len(only2):
+            msg.append("Triples only in second export:\n" + only2.serialize(format=fmt))
+        pytest.fail("\n\n".join(msg))
+
+    if not isomorphic(g1, first_graph):
+        _, only1, only2 = graph_diff(g1, first_graph)
+        msg = []
+        if len(only1):
+            msg.append("Triples only in first export:\n" + only1.serialize(format=fmt))
+        if len(only2):
+            msg.append("Triples only in second export:\n" + only2.serialize(format=fmt))
+        pytest.fail("\n\n".join(msg))
+
+    if not isomorphic(g2, second_graph):
+        _, only1, only2 = graph_diff(g2, second_graph)
         msg = []
         if len(only1):
             msg.append("Triples only in first export:\n" + only1.serialize(format=fmt))
@@ -184,4 +202,5 @@ def roundtrip_owl_isomorphism_check(
 )
 def test_round_trip_preservation(tmp_path: Path, script_py, cls_name):
     BaseOntology.set_dev_mode()
-    roundtrip_owl_isomorphism_check(script_py, cls_name, tmp_path)
+    for i in range(10):
+        roundtrip_owl_isomorphism_check(script_py, cls_name, tmp_path)
