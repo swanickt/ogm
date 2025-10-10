@@ -41,10 +41,12 @@ def _trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
 
 class QueryClient(ABC):
     @abstractmethod
-    def query(self, q: str) -> List[Dict[str, Any]]:
+    def query(self, q: str, ask: bool = False) -> Union[bool, List[Dict[str, Any]]]:
         """
         Run a read/query operation (SPARQL or Cypher).
-        Returns a list of row-dicts: [{ var1: value1, var2: value2, … }, …].
+
+        For SELECT queries, returns a list of row-dicts: [{ var1: value1, var2: value2, … }, …].
+        For ASK queries (ask=True or when endpoint returns a boolean result), returns a bool.
         """
         pass
 
@@ -176,14 +178,29 @@ class SparqlClient(QueryClient):
         self.sparql = SPARQLWrapper(self.endpoint_url)
         self.sparql.setReturnFormat(JSON)
 
-    def query(self, q: str):
+    def query(self, q: str, ask: bool = False):
         self.sparql.setQuery(q)
         ret = self.sparql.query().convert()
-        # ret["results"]["bindings"] is a list of dicts with { var: { "value": str, ... } }
-        return [
-            {var: binding[var]["value"] for var in ret["head"]["vars"]}
-            for binding in ret["results"]["bindings"]
-        ]
+        # ASK queries may yield a JSON with a top-level boolean
+        if ask or (isinstance(ret, dict) and "boolean" in ret):
+            try:
+                return bool(ret["boolean"]) if isinstance(ret, dict) else bool(ret)
+            except Exception as e:
+                raise ValueError(f"Error parsing SPARQL ASK response: {e}")
+        # SELECT results: ret["results"]["bindings"] is a list of dicts with { var: { "value": str, ... } }
+        try:
+            vars_list = ret.get("head", {}).get("vars", [])
+            bindings = ret.get("results", {}).get("bindings", [])
+            rows: List[Dict[str, Any]] = []
+            for b in bindings:
+                row: Dict[str, Any] = {}
+                for v in vars_list:
+                    cell = b.get(v)
+                    row[v] = None if cell is None else cell.get("value")
+                rows.append(row)
+            return rows
+        except Exception as e:
+            raise ValueError(f"Error parsing SPARQL SELECT response: {e}")
 
     def update(self, u: str):
         self.sparql.setMethod("POST")
