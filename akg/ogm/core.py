@@ -1579,8 +1579,14 @@ Inherits from: GraphBaseModel
 
         finally:
             # clean up the flag so it can still appear in other contexts
-            if hasattr(self, "_in_repr"):
+            # Attempt to remove the marker flag. It's possible a nested repr
+            # call already removed the attribute (race during recursive repr),
+            # so ignore AttributeError if it's missing.
+            try:
                 object.__delattr__(self, "_in_repr")
+            except AttributeError:
+                # already removed by nested/recursive repr - nothing to do
+                pass
 
     def model_post_init(self, __context: Any) -> None:
         """
