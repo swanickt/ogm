@@ -24,10 +24,53 @@
 
 
 from abc import ABC, abstractmethod
+import os
+import urllib.request
 from typing import Any, Dict, List, Set, Union
 
 from rdflib import Graph, Literal
 from SPARQLWrapper import JSON, SPARQLWrapper
+import SPARQLWrapper.Wrapper as sparql_wrapper_module
+
+
+_SPARQL_PROXY_CONFIGURED = False
+
+
+def _configure_sparql_socks_proxy() -> None:
+    """Optionally install a SOCKS proxy handler for urllib (used by SPARQLWrapper).
+
+    Controlled by env vars:
+      - AKG_USE_SPARQL_PROXY: "1"/"true"/"yes" to enable
+      - AKG_SOCKS_HOST: proxy host (default 127.0.0.1)
+      - AKG_SOCKS_PORT: proxy port (default 1080)
+    """
+
+    global _SPARQL_PROXY_CONFIGURED
+    if _SPARQL_PROXY_CONFIGURED:
+        return
+
+    use_proxy = os.getenv("AKG_USE_SPARQL_PROXY", "").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if not use_proxy:
+        _SPARQL_PROXY_CONFIGURED = True
+        return
+
+    host = os.getenv("AKG_SOCKS_HOST", "127.0.0.1")
+    port = int(os.getenv("AKG_SOCKS_PORT", "1080"))
+
+    import socks
+    from sockshandler import SocksiPyHandler
+
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        SocksiPyHandler(socks.SOCKS5, host, port),
+    )
+    # Patch SPARQLWrapper's local urlopener to avoid global urllib opener changes
+    sparql_wrapper_module.urlopener = opener.open
+    _SPARQL_PROXY_CONFIGURED = True
 
 
 def _trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
@@ -174,6 +217,7 @@ class SparqlClient(QueryClient):
     """A QueryClient that uses SPARQLWrapper to query a remote SPARQL endpoint."""
 
     def __init__(self, endpoint_url: str):
+        _configure_sparql_socks_proxy()
         self.endpoint_url = endpoint_url
         self.sparql = SPARQLWrapper(self.endpoint_url)
         self.sparql.setReturnFormat(JSON)
