@@ -5,7 +5,7 @@ from typing import ClassVar, Optional
 
 from pydantic import Field, computed_field
 
-from akg4pyscf.geomt import get_geomt
+from grafico.matter.geomt import get_geomt
 from akg.ogm import BaseOntology, GraphBaseModel
 
 
