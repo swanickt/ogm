@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from typing import Annotated, Any, Literal, Union
 
 import pytest
-from pydantic_graph import BaseNode, Edge, End
+from pydantic_graph import BaseNode, Edge, End, GraphSetupError
 
 from grafico.abstraction.graph import GraficoNodeBase
 from grafico.abstraction.graph_end import GraficoGraphEndBase
@@ -56,6 +56,35 @@ class _GraphEndNode(GraficoGraphEndBase[Any, Any, str]):
 @dataclass
 class _GraphEndChoiceNode(GraficoNodeBase[Any, Any, Any]):
     async def run(self, ctx) -> _NodeA | _GraphEndNode:
+        raise NotImplementedError
+
+
+@dataclass
+class _InvalidReturnChoiceNode(GraficoNodeBase[Any, Any, Any]):
+    async def run(self, ctx) -> _NodeA | str | End[str]:
+        raise NotImplementedError
+
+
+@dataclass
+class _BareBaseNodeChoiceNode(GraficoNodeBase[Any, Any, Any]):
+    async def run(self, ctx) -> BaseNode[Any, Any, Any] | End[str]:
+        raise NotImplementedError
+
+
+@dataclass
+class _DuplicateLabelNode(BaseNode[Any, Any, Any]):
+    config: GraficoNodeBaseConfig | None = None
+
+    async def run(self, ctx) -> End[Any]:
+        raise NotImplementedError
+
+
+_DuplicateLabelNode.__name__ = "_NodeA"
+
+
+@dataclass
+class _DuplicateLabelChoiceNode(GraficoNodeBase[Any, Any, Any]):
+    async def run(self, ctx) -> _NodeA | _DuplicateLabelNode | End[str]:
         raise NotImplementedError
 
 
@@ -115,6 +144,24 @@ def test_resolve_targets_normalizes_graph_end_base_to_end():
     targets = _GraphEndChoiceNode._routing_target_map()
     assert list(targets.keys()) == ["_NodeA", "End"]
     assert targets["End"] is _GraphEndNode
+
+
+@pytest.mark.unit
+def test_resolve_targets_raises_on_invalid_return_type_member():
+    with pytest.raises(GraphSetupError, match="Invalid return type"):
+        _InvalidReturnChoiceNode._routing_target_map()
+
+
+@pytest.mark.unit
+def test_resolve_targets_raises_on_plain_basenode_return_type():
+    with pytest.raises(GraphSetupError, match="plain `BaseNode`"):
+        _BareBaseNodeChoiceNode._routing_target_map()
+
+
+@pytest.mark.unit
+def test_resolve_targets_raises_on_duplicate_non_end_labels():
+    with pytest.raises(GraphSetupError, match="Duplicate routing target label"):
+        _DuplicateLabelChoiceNode._routing_target_map()
 
 
 @pytest.mark.unit

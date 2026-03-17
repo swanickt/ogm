@@ -14,7 +14,7 @@ from typing import (
 )
 import logfire
 from pydantic import Field
-from pydantic_graph import BaseNode, End, GraphRunContext
+from pydantic_graph import BaseNode, End, GraphRunContext, GraphSetupError
 from typing_inspection.introspection import is_union_origin
 from typing_extensions import Never, TypeVar
 
@@ -102,13 +102,24 @@ class GraficoNodeBase(
         for target in _flatten_annotation_types(return_annotation):
             if target is End:
                 label = "End"
+            elif target is BaseNode:
+                raise GraphSetupError(
+                    f"Node {cls.__name__} return type hint includes a plain `BaseNode`. "
+                    "Structured routing requires each possible returned `BaseNode` subclass "
+                    "to be listed explicitly."
+                )
             elif isinstance(target, type) and issubclass(target, BaseNode):
                 label = "End" if _is_end_target(target) else target.__name__
             else:
-                continue
+                raise GraphSetupError(
+                    f"Invalid return type for structured routing on {cls.__name__}: {target!r}"
+                )
 
             if label in seen:
-                continue
+                raise GraphSetupError(
+                    f"Duplicate routing target label `{label}` on {cls.__name__}. "
+                    "Each structured-routing return target must map to a unique label."
+                )
             seen.add(label)
             dedup.append((label, target))
         return dedup
