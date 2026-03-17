@@ -22,9 +22,6 @@ class GraficoGraphEndBase(
     def should_update_graph(self, ctx: GraphRunContext[StateT, DepsT]) -> bool:
         return bool(getattr(ctx.state, "update_graph", False))
 
-    def require_deps_for_push(self) -> bool:
-        return True
-
     async def build_result(self, ctx: GraphRunContext[StateT, DepsT]) -> ResultT:
         raise NotImplementedError
 
@@ -62,7 +59,7 @@ class GraficoGraphEndBase(
 
         if self.should_update_graph(ctx):
             logfire.info("[graph_end] {node} push_to_kg enabled", node=node_name)
-            if ctx.deps is None and self.require_deps_for_push():
+            if ctx.deps is None:
                 raise RuntimeError("No GraficoDeps available to push to KG.")
             await self.before_push_result(ctx, result)
             await self.push_result_to_kg(ctx, result)

@@ -1,40 +1,52 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Dict, Literal
+from dataclasses import KW_ONLY, dataclass, field
+from typing import Any, Literal
 from pydantic import BaseModel, Field
+
+import logfire
 
 
 @dataclass
 class GraficoState:
-    message: str
-    working_memory: Dict[str, BaseModel] = field(default_factory=dict)
-    mermaid_graph: str = Field(
-        ..., description="Mermaid graph code of the graph workflow"
+    summarised_user_query: str
+    _: KW_ONLY
+    workflow_summary: list[str] = field(default_factory=list)
+    node_config_history: list[dict[str, Any]] = field(default_factory=list)
+    frontend_notifications: bool = (
+        True  # Quick global toggle for frontend notifications
     )
 
-    def get_working_memory_summary(self) -> str:
-        if not self.working_memory:
-            return "(Empty)"
-        return "\n".join(
-            [
-                f"- {k}\n```markdown\n{v.summary}\n```"
-                for k, v in self.working_memory.items()
-            ]
+    def add_to_workflow_summary(self, step_summary: str) -> None:
+        self.workflow_summary.append(step_summary)
+        # Use a literal template so braces inside `message` are treated as data, not fields
+        logfire.info("{message}", message=step_summary)
+
+    def record_routing_decision(
+        self,
+        *,
+        from_node: str,
+        decision: GraficoNodeBaseConfig,
+    ) -> None:
+        raw_config = decision.model_dump(mode="json")
+        config_payload = {
+            key: value
+            for key, value in raw_config.items()
+            if key not in {"node_name", "reasoning", "confidence"}
+        }
+        self.node_config_history.append(
+            {
+                "from_node": from_node,
+                "next_node_name": decision.node_name,
+                "reasoning": decision.reasoning,
+                "confidence": decision.confidence,
+                "config": config_payload,
+            }
         )
 
-    def get_working_memory_description(self) -> str:
-        if not self.working_memory:
-            return "(Empty)"
-        return "\n".join(
-            [
-                f"## {k}\n```json\n{v.model_dump_json()}\n```"
-                for k, v in self.working_memory.items()
-            ]
-        )
-
-    def clear_working_memory(self) -> None:
-        self.working_memory.clear()
+    def clear_workflow_summary(self) -> None:
+        self.workflow_summary.clear()
+        logfire.info("Cleared workflow summary.")
 
 
 class GraficoNodeBaseConfig(BaseModel):
@@ -59,13 +71,3 @@ class EndConfig(GraficoNodeBaseConfig):
     """Synthetic config object representing 'End' of the workflow."""
 
     node_name: Literal["End"] = "End"
-
-
-class GraficoNodeBaseResult(BaseModel):
-    """
-    Base class for all grafico node results.
-
-    Each subclass represents the result of a single grafico node.
-    """
-
-    summary: str

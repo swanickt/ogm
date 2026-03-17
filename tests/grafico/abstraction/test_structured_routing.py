@@ -1,39 +1,98 @@
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any, Literal, Union
 
 import pytest
-from pydantic_graph import BaseNode, End
+from pydantic_graph import BaseNode, Edge, End
 
 from grafico.abstraction.graph import GraficoNodeBase
-from grafico.abstraction.schema import GraficoNodeBaseConfig
+from grafico.abstraction.graph_end import GraficoGraphEndBase
+from grafico.abstraction.schema import EndConfig, GraficoNodeBaseConfig, GraficoState
 
 
 @dataclass
 class _NodeA(BaseNode[Any, Any, Any]):
+    config: GraficoNodeBaseConfig | None = None
+
     async def run(self, ctx):
         raise NotImplementedError
 
 
 @dataclass
 class _NodeB(BaseNode[Any, Any, Any]):
+    config: GraficoNodeBaseConfig | None = None
+
     async def run(self, ctx):
         raise NotImplementedError
 
 
 @dataclass
 class _ChoiceNode(GraficoNodeBase[Any, Any, Any]):
+    def _structured_result_of_current_node(self, ctx) -> str:
+        return "result"
+
     async def run(self, ctx) -> _NodeB | _NodeA | End[str]:
         raise NotImplementedError
 
 
+@dataclass
+class _SnapshotChoiceNode(_ChoiceNode):
+    def _routing_state_snapshot(self, ctx) -> str:
+        return "domain-specific context"
+
+
+@dataclass
+class _LabeledChoiceNode(GraficoNodeBase[Any, Any, Any]):
+    async def run(self, ctx) -> Annotated[_NodeA, Edge(label="go_a")] | End[str]:
+        raise NotImplementedError
+
+
+@dataclass
+class _GraphEndNode(GraficoGraphEndBase[Any, Any, str]):
+    async def build_result(self, ctx) -> str:
+        return "done"
+
+
+@dataclass
+class _GraphEndChoiceNode(GraficoNodeBase[Any, Any, Any]):
+    async def run(self, ctx) -> _NodeA | _GraphEndNode:
+        raise NotImplementedError
+
+
+class _ConfiguredNodeConfig(GraficoNodeBaseConfig):
+    node_name: Literal["_ConfiguredNode"] = "_ConfiguredNode"
+    extra: int = 7
+
+
+@dataclass
+class _ConfiguredNode(GraficoNodeBase[Any, Any, Any]):
+    config: _ConfiguredNodeConfig | None = None
+
+    async def run(self, ctx) -> End[str]:
+        raise NotImplementedError
+
+
+@dataclass
+class _ConfiguredNodeTypingUnion(GraficoNodeBase[Any, Any, Any]):
+    config: Union[_ConfiguredNodeConfig, None] = None
+
+    async def run(self, ctx) -> End[str]:
+        raise NotImplementedError
+
+
+@dataclass
+class _LegacyConfiguredNode(GraficoNodeBase[Any, Any, Any]):
+    input_type = _ConfiguredNodeConfig
+
+    async def run(self, ctx) -> End[str]:
+        raise NotImplementedError
+
+
 def _ctx():
+    state = GraficoState(summarised_user_query="test message")
+    state.mermaid_graph = ""
     return SimpleNamespace(
-        state=SimpleNamespace(
-            message="test message",
-            get_working_memory_summary=lambda: "(Empty)",
-            mermaid_graph="",
-        ),
+        state=state,
         deps=None,
     )
 
@@ -44,35 +103,85 @@ def test_resolve_targets_from_run_type_hints_keeps_order():
     assert list(targets.keys()) == ["_NodeB", "_NodeA", "End"]
 
 
+@pytest.mark.unit
+def test_resolve_targets_uses_node_name_from_annotated_return():
+    targets = _LabeledChoiceNode._routing_target_map()
+    assert list(targets.keys()) == ["_NodeA", "End"]
+    assert targets["_NodeA"] is _NodeA
+
+
+@pytest.mark.unit
+def test_resolve_targets_normalizes_graph_end_base_to_end():
+    targets = _GraphEndChoiceNode._routing_target_map()
+    assert list(targets.keys()) == ["_NodeA", "End"]
+    assert targets["End"] is _GraphEndNode
+
+
+@pytest.mark.unit
+def test_target_config_model_prefers_config_field_annotation():
+    resolved = _ChoiceNode._target_config_model(_ConfiguredNode)
+    assert resolved is _ConfiguredNodeConfig
+
+
+@pytest.mark.unit
+def test_target_config_model_supports_typing_union_annotation():
+    resolved = _ChoiceNode._target_config_model(_ConfiguredNodeTypingUnion)
+    assert resolved is _ConfiguredNodeConfig
+
+
+@pytest.mark.unit
+def test_target_config_model_does_not_use_legacy_input_type():
+    resolved = _ChoiceNode._target_config_model(_LegacyConfiguredNode)
+    assert resolved is GraficoNodeBaseConfig
+
+
+@pytest.mark.unit
+def test_target_config_model_uses_end_config_for_graph_end_base():
+    resolved = _ChoiceNode._target_config_model(_GraphEndNode)
+    assert resolved is EndConfig
+
+
+@pytest.mark.unit
+def test_routing_prompt_includes_domain_snapshot_and_keeps_full_working_memory_by_default():
+    node = _SnapshotChoiceNode()
+    state = GraficoState(summarised_user_query="build a MOF")
+    state.workflow_summary = ["step one", "step two", "step three"]
+    ctx = SimpleNamespace(state=state, deps=None)
+
+    prompt = node._routing_prompt(ctx, "latest result")
+
+    assert "Additional workflow state:\ndomain-specific context" in prompt
+    assert "- step one" in prompt
+    assert "- step two" in prompt
+    assert "- step three" in prompt
+    assert "- ... (1 earlier step(s) omitted)" not in prompt
+
+
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_structured_routing_fallbacks_to_first_target_on_router_error(
     monkeypatch,
 ):
     class _FailingAgent:
-        async def run(self, prompt, deps):
+        async def run(self, prompt):
             raise RuntimeError("router down")
 
     monkeypatch.setattr(
-        _ChoiceNode, "_get_or_create_routing_agent", lambda: _FailingAgent()
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _FailingAgent()
     )
 
     node = _ChoiceNode()
-    routed = await node.route_next_via_structured_output(
-        ctx=_ctx(),
-        result_of_current_node="result",
-        end_value="done",
-    )
+    routed = await node.route_structured(ctx=_ctx())
     assert isinstance(routed, _NodeB)
-    assert node.routed_input is not None
-    assert node.routed_input.node_name == "_NodeB"
+    assert node.config is not None
+    assert node.config.node_name == "_NodeB"
 
 
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_structured_routing_can_choose_end(monkeypatch):
     class _Agent:
-        async def run(self, prompt, deps):
+        async def run(self, prompt):
             return SimpleNamespace(
                 output=GraficoNodeBaseConfig(
                     node_name="End",
@@ -81,41 +190,63 @@ async def test_structured_routing_can_choose_end(monkeypatch):
                 )
             )
 
-    monkeypatch.setattr(_ChoiceNode, "_get_or_create_routing_agent", lambda: _Agent())
+    monkeypatch.setattr(
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
+    )
 
     node = _ChoiceNode()
-    routed = await node.route_next_via_structured_output(
-        ctx=_ctx(),
-        result_of_current_node="result",
-        end_value="done",
-    )
+    routed = await node.route_structured(ctx=_ctx())
     assert isinstance(routed, End)
-    assert routed.data == "done"
+    assert routed.data is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_route_next_auto_uses_type_hints_and_first_target_as_default(monkeypatch):
-    captured = {}
-
-    async def _fake_route_with_dynamic_config(**kwargs):
-        captured.update(kwargs)
-        return "ok"
+async def test_structured_routing_falls_back_to_first_target_on_invalid_selection(
+    monkeypatch,
+):
+    class _Agent:
+        async def run(self, prompt):
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="Missing",
+                    reasoning="not available",
+                    confidence=0.3,
+                )
+            )
 
     monkeypatch.setattr(
-        "grafico.abstraction.graph.route_with_dynamic_config",
-        _fake_route_with_dynamic_config,
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
     )
 
     node = _ChoiceNode()
-    routed = await node.route_next_auto(
-        ctx=_ctx(),
-        dynamic_router=lambda *_args, **_kwargs: None,  # never called in this test
+    routed = await node.route_structured(ctx=_ctx())
+    assert isinstance(routed, _NodeB)
+    assert node.config is not None
+    assert node.config.node_name == "_NodeB"
+
+
+@pytest.mark.unit
+def test_resolve_targets_loses_annotated_label_without_include_extras(monkeypatch):
+    from grafico.abstraction import graph as graph_module
+
+    original_get_type_hints = graph_module.get_type_hints
+
+    def _get_type_hints_without_extras(*args, **kwargs):
+        kwargs["include_extras"] = False
+        return original_get_type_hints(*args, **kwargs)
+
+    monkeypatch.setattr(
+        graph_module,
+        "get_type_hints",
+        _get_type_hints_without_extras,
     )
-    assert routed == "ok"
-    assert list(captured["available_node_classes"].keys()) == [
-        "_NodeB",
-        "_NodeA",
-        "End",
-    ]
-    assert captured["default_node"] == "_NodeB"
+
+    @dataclass
+    class _LabeledChoiceNodeNoExtras(GraficoNodeBase[Any, Any, Any]):
+        async def run(self, ctx) -> Annotated[_NodeA, Edge(label="go_a")] | End[str]:
+            raise NotImplementedError
+
+    targets = _LabeledChoiceNodeNoExtras._routing_target_map()
+    assert "go_a" not in targets
+    assert list(targets.keys()) == ["_NodeA", "End"]

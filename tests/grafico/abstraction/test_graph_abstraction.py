@@ -3,9 +3,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic_graph import End
+from pydantic_graph import BaseNode, End
 
 from grafico.abstraction.graph import GraficoNodeBase
+from grafico.abstraction.schema import GraficoNodeBaseConfig, GraficoState
 
 
 @dataclass
@@ -15,94 +16,145 @@ class _TestNode(GraficoNodeBase[Any, Any, Any]):
 
 
 @dataclass
-class _NextNode(GraficoNodeBase[Any, Any, Any]):
+class _NextNode(BaseNode[Any, Any, Any]):
+    config: GraficoNodeBaseConfig | None = None
+
     async def run(self, ctx) -> End[Any]:
         raise NotImplementedError
 
 
+def _ctx(**state_overrides: Any) -> SimpleNamespace:
+    state = GraficoState(summarised_user_query="hello")
+    for key, value in state_overrides.items():
+        setattr(state, key, value)
+    return SimpleNamespace(state=state, deps=None)
+
+
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_route_next_auto_delegates_to_router_helper(monkeypatch):
-    captured: dict[str, Any] = {}
-    expected_result = object()
-
-    async def fake_route_with_dynamic_config(**kwargs):
-        captured.update(kwargs)
-        return expected_result
+async def test_route_structured_routes_to_selected_node(monkeypatch):
+    class _Agent:
+        async def run(self, prompt):
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="_NextNode",
+                    reasoning="ok",
+                    confidence=1.0,
+                )
+            )
 
     monkeypatch.setattr(
-        "grafico.abstraction.graph.route_with_dynamic_config",
-        fake_route_with_dynamic_config,
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
     )
 
-    ctx = SimpleNamespace()
     node = _TestNode()
+    routed = await node.route_structured(ctx=_ctx())
 
-    async def dynamic_router(_ctx, _current_node, _available_nodes):
-        raise AssertionError("Should not be called directly in this unit test")
-
-    routed = await node.route_next_auto(
-        ctx=ctx,
-        dynamic_router=dynamic_router,
-        default_node="_NextNode",
-        end_node="End",
-        config_arg_name="config",
-    )
-
-    assert routed is expected_result
-    assert captured["ctx"] is ctx
-    assert captured["current_node"] == "_TestNode"
-    assert set(captured["available_node_classes"].keys()) == {"_NextNode", "End"}
-    assert captured["dynamic_router"] is dynamic_router
-    assert captured["default_node"] == "_NextNode"
-    assert captured["end_node"] == "End"
-    assert captured["config_arg_name"] == "config"
+    assert isinstance(routed, _NextNode)
+    assert node.config is not None
+    assert node.config.node_name == "_NextNode"
+    assert routed.config is node.config
 
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_route_or_end_uses_end_factory_on_hard_exit():
-    ctx = SimpleNamespace(state=SimpleNamespace(exit_node="_TestNode"))
-    node = _TestNode()
-    sentinel = object()
-
-    routed = await node.route_or_end(
-        ctx=ctx,
-        dynamic_router=lambda *_args, **_kwargs: None,
-        end_factory=lambda: sentinel,
-    )
-
-    assert routed is sentinel
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_route_or_end_routes_when_hard_exit_not_set(monkeypatch):
-    captured: dict[str, Any] = {}
-    expected_result = object()
-
-    async def fake_route_with_dynamic_config(**kwargs):
-        captured.update(kwargs)
-        return expected_result
+async def test_route_structured_records_decision_on_state(monkeypatch):
+    class _Agent:
+        async def run(self, prompt):
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="_NextNode",
+                    reasoning="ok",
+                    confidence=0.7,
+                )
+            )
 
     monkeypatch.setattr(
-        "grafico.abstraction.graph.route_with_dynamic_config",
-        fake_route_with_dynamic_config,
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
     )
 
-    ctx = SimpleNamespace(state=SimpleNamespace(exit_node=None))
+    ctx = _ctx()
     node = _TestNode()
+    await node.route_structured(ctx=ctx)
 
-    async def dynamic_router(_ctx, _current_node, _available_nodes):
-        raise AssertionError("Should not be called directly in this unit test")
+    assert ctx.state.workflow_summary == ["[AI Routing]: _TestNode -> _NextNode | ok"]
+    assert ctx.state.node_config_history == [
+        {
+            "from_node": "_TestNode",
+            "next_node_name": "_NextNode",
+            "reasoning": "ok",
+            "confidence": 0.7,
+            "config": {},
+        }
+    ]
 
-    routed = await node.route_or_end(
-        ctx=ctx,
-        dynamic_router=dynamic_router,
-        end_factory=lambda: object(),
-        default_node="_NextNode",
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_route_structured_falls_back_to_default_target_when_selection_is_invalid(
+    monkeypatch,
+):
+    class _Agent:
+        async def run(self, prompt):
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="Missing",
+                    reasoning="nope",
+                    confidence=0.2,
+                )
+            )
+
+    monkeypatch.setattr(
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
     )
 
-    assert routed is expected_result
-    assert captured["current_node"] == "_TestNode"
-    assert set(captured["available_node_classes"].keys()) == {"_NextNode", "End"}
+    node = _TestNode()
+    routed = await node.route_structured(ctx=_ctx())
+
+    assert isinstance(routed, End)
+    assert routed.data is None
+    assert node.config is not None
+    assert node.config.node_name == "End"
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_route_structured_uses_end_factory_on_hard_exit():
+    @dataclass
+    class _HardExitNode(_TestNode):
+        structured_hard_exit_field = "exit_node"
+
+    node = _HardExitNode()
+    routed = await node.route_structured(ctx=_ctx(exit_node="_HardExitNode"))
+
+    assert isinstance(routed, End)
+    assert routed.data is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_route_structured_routes_when_hard_exit_not_set(monkeypatch):
+    class _Agent:
+        async def run(self, prompt):
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="_NextNode",
+                    reasoning="ok",
+                    confidence=1.0,
+                )
+            )
+
+    @dataclass
+    class _HardExitNode(_TestNode):
+        structured_hard_exit_field = "exit_node"
+
+    monkeypatch.setattr(
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
+    )
+
+    node = _HardExitNode()
+    routed = await node.route_structured(ctx=_ctx(exit_node=None))
+
+    assert isinstance(routed, _NextNode)
+    assert node.config is not None
+    assert node.config.node_name == "_NextNode"

@@ -39,7 +39,6 @@ pyscfoutput = PyscfOntology.create_object_property("pyscfoutput")
     chkfile=chkfile,
 )
 class PyscfOutput(GraphBaseModel):
-    run_summary: str = Field(description="Summary of PySCF run returned to the user")
     energy: float
     chkfile: str
 

@@ -1,48 +1,30 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from types import UnionType
+from functools import lru_cache
 from typing import (
     Annotated,
     Any,
-    Awaitable,
-    Callable,
     ClassVar,
     Generic,
-    List,
     Optional,
-    cast,
     get_args,
     get_origin,
     get_type_hints,
 )
-import sys
-
 import logfire
-from pydantic import BaseModel
-from pydantic_ai import Agent, AgentRunResultEvent, RunContext, Tool
-from pydantic_graph import BaseNode, Edge, End, GraphRunContext
+from pydantic import Field
+from pydantic_graph import BaseNode, End, GraphRunContext
+from typing_inspection.introspection import is_union_origin
 from typing_extensions import Never, TypeVar
 
 from grafico.abstraction.schema import (
     EndConfig,
     GraficoNodeBaseConfig,
-    GraficoNodeBaseResult,
     GraficoState,
 )
-from grafico.agents.router_agent import (
-    build_discriminated_output_type,
-    build_router_agent,
-    route_with_dynamic_config,
-)
-
-
-INPUT_PROMPT = """Here is the original user request:
-{main_input}
-
-Routing config for this node:
-{routed_inputs}
-"""
+from grafico.abstraction.graph_end import GraficoGraphEndBase
+from grafico.agents.router_agent import build_router_agent
 
 ROUTING_SYSTEM_PROMPT = """You are a workflow router.
 Choose exactly one next node config from the provided schema.
@@ -50,13 +32,13 @@ Prefer ending only when the request is satisfied or no useful action remains.
 """
 
 ROUTING_USER_PROMPT = """Current node: {current_node}
-Original request: {original_request}
+Summarised user request: {original_request}
 
 Working memory summary:
 {working_memory}
 
 Result from current node:
-{result_of_current_node}
+{result_of_current_node}{state_snapshot_section}
 
 Available next nodes:
 {available_next_nodes}
@@ -65,60 +47,34 @@ Return the best next-node config.
 """
 
 
-def load_working_memory(ctx: RunContext, agent_name: str) -> str:
-    """Load working memory for one agent name."""
-    wm = ctx.deps.working_memory
-    if agent_name not in wm:
-        return f"No working memory found for the agent: {agent_name}"
-    return wm[agent_name].model_dump_json()
-
-
-RunInputT = TypeVar("RunInputT", contravariant=True, default=GraficoNodeBaseConfig)
-RunOutputT = TypeVar("RunOutputT", covariant=True, default=GraficoNodeBaseResult)
-StateT = TypeVar("StateT")
+StateT = TypeVar("StateT", bound=GraficoState)
 DepsT = TypeVar("DepsT")
 NodeRunEndT = TypeVar("NodeRunEndT", covariant=True, default=Never)
 
 
-def _extract_node_target_from_annotation(tp: Any) -> list[tuple[str, Any]]:
-    """Extract ordered (label, target) pairs from a run() return annotation."""
-    origin = get_origin(tp)
+def _flatten_annotation_types(tp: Any) -> list[Any]:
+    """Flatten Annotated/Optional/Union wrappers and return concrete members."""
+    if tp in (None, type(None)):
+        return []
 
+    origin = get_origin(tp)
     if origin is Annotated:
         args = get_args(tp)
-        inner = args[0]
-        label = None
-        for meta in args[1:]:
-            if isinstance(meta, Edge):
-                label = meta.label
-                break
-        extracted = _extract_node_target_from_annotation(inner)
-        if label and extracted:
-            first_label, first_target = extracted[0]
-            return [(label or first_label, first_target)]
-        return extracted
+        return _flatten_annotation_types(args[0]) if args else []
 
-    if origin in (UnionType, tuple) or str(origin) == "typing.Union":
-        result: list[tuple[str, Any]] = []
+    if is_union_origin(origin):
+        result: list[Any] = []
         for arg in get_args(tp):
-            result.extend(_extract_node_target_from_annotation(arg))
+            result.extend(_flatten_annotation_types(arg))
         return result
 
-    if origin is End:
-        return [("End", End)]
-
-    if isinstance(tp, type) and issubclass(tp, BaseNode):
-        return [(tp.__name__, tp)]
-
-    return []
+    return [origin or tp]
 
 
-def _normalize_target_label(label: str, target: Any) -> str:
-    if target is End:
-        return "End"
-    if isinstance(target, type) and target.__name__.endswith("GraphEnd"):
-        return "End"
-    return label
+def _is_end_target(target: Any) -> bool:
+    return target is End or (
+        isinstance(target, type) and issubclass(target, GraficoGraphEndBase)
+    )
 
 
 @dataclass
@@ -127,29 +83,30 @@ class GraficoNodeBase(
 ):
     """Reusable base node with optional structured routing support."""
 
-    routing_model: ClassVar[str] = "openai-responses:gpt-5.2"
+    routing_model: ClassVar[str] = "openai-responses:gpt-4.1"
     routing_system_prompt: ClassVar[str] = ROUTING_SYSTEM_PROMPT
-    routing_agent: ClassVar[Agent | None] = None
+    structured_hard_exit_field: ClassVar[str | None] = None
 
-    routed_input: Optional[GraficoNodeBaseConfig] = field(default=None, init=False)
+    config: Optional[GraficoNodeBaseConfig] = field(default=None, init=False)
 
     @classmethod
+    @lru_cache(maxsize=None)
     def _resolve_run_return_targets(cls) -> list[tuple[str, Any]]:
-        module_ns = vars(sys.modules[cls.__module__])
-        local_ns = {cls.__name__: cls, "End": End, "BaseNode": BaseNode}
-        hints = get_type_hints(
-            cls.run, globalns=module_ns, localns=local_ns, include_extras=True
-        )
+        hints = get_type_hints(cls.run, include_extras=True)
         return_annotation = hints.get("return")
         if return_annotation is None:
             return []
 
-        extracted = _extract_node_target_from_annotation(return_annotation)
-
         dedup: list[tuple[str, Any]] = []
         seen: set[str] = set()
-        for label, target in extracted:
-            label = _normalize_target_label(label, target)
+        for target in _flatten_annotation_types(return_annotation):
+            if target is End:
+                label = "End"
+            elif isinstance(target, type) and issubclass(target, BaseNode):
+                label = "End" if _is_end_target(target) else target.__name__
+            else:
+                continue
+
             if label in seen:
                 continue
             seen.add(label)
@@ -161,57 +118,46 @@ class GraficoNodeBase(
         return {label: target for label, target in cls._resolve_run_return_targets()}
 
     @classmethod
-    def _routing_output_type(cls) -> Any:
-        target_map = cls._routing_target_map()
-        node_name_to_config: dict[str, type[GraficoNodeBaseConfig]] = {}
-        available_nodes: list[str] = []
-        for label, target in target_map.items():
-            if target is End:
-                node_name_to_config[label] = EndConfig
-            else:
-                node_name_to_config[label] = getattr(
-                    target, "input_type", GraficoNodeBaseConfig
-                )
-            available_nodes.append(label)
+    def _target_config_model(cls, target: Any) -> type[GraficoNodeBaseConfig]:
+        """Infer routing config model for one candidate target node."""
+        if _is_end_target(target):
+            return EndConfig
 
-        if not available_nodes:
-            node_name_to_config["End"] = EndConfig
-            available_nodes = ["End"]
+        try:
+            type_hints = get_type_hints(target, include_extras=True)
+        except Exception:
+            type_hints = {}
 
-        return build_discriminated_output_type(
-            available_nodes=available_nodes,
-            node_name_to_config=node_name_to_config,
-            fallback=EndConfig,
-        )
+        config_hint = type_hints.get("config")
+        for config_model in _flatten_annotation_types(config_hint):
+            if isinstance(config_model, type) and issubclass(
+                config_model, GraficoNodeBaseConfig
+            ):
+                return config_model
+
+        return GraficoNodeBaseConfig
 
     @classmethod
-    def _get_or_create_routing_agent(cls) -> Agent:
-        if cls.routing_agent is not None:
-            return cls.routing_agent
+    @lru_cache(maxsize=None)
+    def _routing_output_type(cls) -> Any:
+        target_map = cls._routing_target_map()
+        if not target_map:
+            return EndConfig
 
-        cls.routing_agent = build_router_agent(
-            model=cls.routing_model,
-            system_prompt=cls.routing_system_prompt,
-            deps_type=GraficoState,
-            output_type=cls._routing_output_type(),
-            tools=[Tool(load_working_memory, max_retries=3, takes_ctx=True)],
-        )
+        classes = [cls._target_config_model(target) for target in target_map.values()]
+        if len(classes) == 1:
+            return classes[0]
 
-        @cls.routing_agent.system_prompt(dynamic=True)
-        def mermaid_graph_prompt(ctx: GraphRunContext) -> str:
-            mermaid = getattr(ctx.state, "mermaid_graph", "")
-            if not mermaid:
-                return ""
-            return (
-                "Here is the Mermaid graph code of the grafico workflow: "
-                f"\n```mermaid\n{mermaid}\n```"
-            )
+        union_type: Any = classes[0]
+        for config_cls in classes[1:]:
+            union_type = union_type | config_cls  # type: ignore[operator]
+        return Annotated[union_type, Field(discriminator="node_name")]
 
-        return cls.routing_agent
-
-    def _routing_prompt(self, ctx: GraphRunContext, result_of_current_node: str) -> str:
+    @classmethod
+    @lru_cache(maxsize=None)
+    def _routing_target_descriptions(cls) -> str:
         target_descriptions: list[str] = []
-        for node_id, node_cls in self.__class__._routing_target_map().items():
+        for node_id, node_cls in cls._routing_target_map().items():
             if node_cls is End:
                 desc = "End the workflow and return the accumulated output."
             else:
@@ -219,233 +165,141 @@ class GraficoNodeBase(
             target_descriptions.append(
                 f"- {node_id}: {desc or 'No description provided.'}"
             )
+        return "\n".join(target_descriptions)
+
+    def _routing_working_memory(self, state: StateT) -> str:
+        entries = state.workflow_summary
+        if not entries:
+            return "(Empty)"
+        return "\n".join(f"- {entry}" for entry in entries)
+
+    def _routing_state_snapshot(self, ctx: GraphRunContext[StateT, DepsT]) -> str:
+        """Optional domain-specific structured state summary for routing."""
+        return ""
+
+    def _routing_prompt(self, ctx: GraphRunContext, result_of_current_node: str) -> str:
+        state: GraficoState = ctx.state
+        state_snapshot = self._routing_state_snapshot(ctx).strip()
 
         return ROUTING_USER_PROMPT.format(
             current_node=self.__class__.__name__,
-            original_request=getattr(ctx.state, "message", ""),
-            working_memory=getattr(
-                ctx.state, "get_working_memory_summary", lambda: "(Empty)"
-            )(),
+            original_request=state.summarised_user_query,
+            working_memory=self._routing_working_memory(state),
             result_of_current_node=result_of_current_node,
-            available_next_nodes="\n".join(target_descriptions),
+            state_snapshot_section=(
+                f"\n\nAdditional workflow state:\n{state_snapshot}"
+                if state_snapshot
+                else ""
+            ),
+            available_next_nodes=self._routing_target_descriptions(),
         )
 
-    def _instantiate_next_node(
-        self, next_node_config: GraficoNodeBaseConfig, end_value: Any
-    ) -> Any:
-        targets = self.__class__._routing_target_map()
-        next_cls = targets.get(next_node_config.node_name)
-        if next_cls is End:
-            return End(end_value)
-        if next_cls is None:
-            return None
-
-        try:
-            next_instance = next_cls(config=next_node_config)
-        except TypeError:
-            next_instance = next_cls()
-
-        if hasattr(next_instance, "routed_input"):
-            setattr(next_instance, "routed_input", next_node_config)
-        return next_instance
-
-    async def route_next_via_structured_output(
-        self,
-        *,
-        ctx: GraphRunContext,
-        result_of_current_node: str,
-        end_value: Any,
-    ) -> Any:
-        """Route to the next node by treating route decision as structured output."""
-        target_map = self.__class__._routing_target_map()
-        if not target_map:
-            return End(end_value)
-
-        default_label = next(iter(target_map.keys()))
-        prompt = self._routing_prompt(ctx, result_of_current_node)
-
-        try:
-            routing_result = await self.__class__._get_or_create_routing_agent().run(
-                prompt, deps=ctx.state
-            )
-            next_node_config = routing_result.output
-            if not isinstance(next_node_config, GraficoNodeBaseConfig):
-                raise TypeError(
-                    f"Unexpected routing payload type: {type(next_node_config)}"
-                )
-        except Exception as e:
-            logfire.warning(
-                "Routing failed for {node}, fallback to default '{default}': {error}",
-                node=self.__class__.__name__,
-                default=default_label,
-                error=str(e),
-            )
-            next_node_config = GraficoNodeBaseConfig(
-                node_name=default_label,
-                reasoning=f"Fallback to default due to routing failure: {e}",
-                confidence=0.1,
-            )
-
-        self.routed_input = next_node_config
-        routed = self._instantiate_next_node(next_node_config, end_value=end_value)
-        if routed is not None:
-            return routed
-
-        # Fallback to first candidate to keep graph progressing.
-        fallback_target = target_map[default_label]
-        if fallback_target is End:
-            return End(end_value)
-        return fallback_target()
-
-    async def route_next_auto(
+    def _on_structured_routing_decision(
         self,
         *,
         ctx: GraphRunContext[StateT, DepsT],
-        dynamic_router: Callable[[Any, str, list[str]], Awaitable[BaseModel]],
-        default_node: str | None = None,
-        end_factory: Callable[[], Any] | None = None,
-        end_node: str = "End",
-        config_arg_name: str = "config",
-    ) -> Any:
-        """Route using candidates inferred from run() type hints."""
-        target_map = self.__class__._routing_target_map()
-        if not target_map:
-            raise RuntimeError(
-                f"No reachable next nodes inferred from {self.__class__.__name__}.run return type hint."
-            )
-
-        inferred_end_factory = end_factory
-        if inferred_end_factory is None and end_node in target_map:
-            end_target = target_map[end_node]
-            if end_target is not End:
-                inferred_end_factory = end_target
-
-        chosen_default = default_node or next(iter(target_map.keys()))
-        return await route_with_dynamic_config(
-            ctx=ctx,
-            current_node=self.__class__.__name__,
-            available_node_classes=target_map,
-            dynamic_router=dynamic_router,
-            default_node=chosen_default,
-            end_factory=inferred_end_factory,
-            end_node=end_node,
-            config_arg_name=config_arg_name,
+        decision: GraficoNodeBaseConfig,
+    ) -> None:
+        """Record a routing decision in state and emit a structured log line."""
+        logfire.info(
+            "Router decision: {from_node} -> {node_name} "
+            "(confidence: {confidence:.2f}) | {reasoning}",
+            from_node=self.__class__.__name__,
+            node_name=decision.node_name,
+            confidence=decision.confidence,
+            reasoning=decision.reasoning,
         )
 
-    def should_hard_exit(
-        self,
-        *,
-        ctx: GraphRunContext[StateT, DepsT],
-        field: str = "exit_node",
-        expected_value: str | None = None,
-    ) -> bool:
-        """Return True when state requests this node to hard-exit the graph."""
-        state_value = getattr(ctx.state, field, None)
-        return state_value == (expected_value or self.__class__.__name__)
+        summary_message = (
+            f"[AI Routing]: {self.__class__.__name__} -> "
+            f"{decision.node_name} | {decision.reasoning}"
+        )
+        state = ctx.state
+        state.add_to_workflow_summary(summary_message)
+        state.record_routing_decision(
+            from_node=self.__class__.__name__,
+            decision=decision,
+        )
 
-    async def route_or_end(
-        self,
-        *,
-        ctx: GraphRunContext[StateT, DepsT],
-        dynamic_router: Callable[[Any, str, list[str]], Awaitable[BaseModel]],
-        end_factory: Callable[[], Any],
-        hard_exit_field: str | None = "exit_node",
-        hard_exit_value: str | None = None,
-        default_node: str | None = None,
-        end_node: str = "End",
-        config_arg_name: str = "config",
-    ) -> Any:
-        """Hard-exit to end_factory when requested; otherwise route to next node."""
-        if hard_exit_field and self.should_hard_exit(
-            ctx=ctx,
-            field=hard_exit_field,
-            expected_value=hard_exit_value,
+    async def route_structured(self, *, ctx: GraphRunContext[StateT, DepsT]) -> Any:
+        """Single routing entry point: optional hard-exit + structured next-node routing."""
+        target_map = self.__class__._routing_target_map()
+        if not target_map:
+            return End(None)
+
+        end_target = target_map.get("End")
+        end_factory = end_target if end_target not in (None, End) else lambda: End(None)
+        if (
+            self.structured_hard_exit_field
+            and getattr(ctx.state, self.structured_hard_exit_field, None)
+            == self.__class__.__name__
         ):
             return end_factory()
 
-        return await self.route_next_auto(
-            ctx=ctx,
-            dynamic_router=dynamic_router,
-            default_node=default_node,
-            end_node=end_node,
-            config_arg_name=config_arg_name,
+        default_label = next(iter(target_map))
+        result_of_current_node = (
+            str(ctx.state.workflow_summary[-1]) if ctx.state.workflow_summary else ""
         )
-
-
-@dataclass
-class LLMGraficoNode(
-    GraficoNodeBase[GraficoState, RunInputT, RunOutputT], Generic[RunInputT, RunOutputT]
-):
-    """Grafico node with optional internal LLM execution and structured-output routing."""
-
-    model: ClassVar[str] = "openai-responses:gpt-5.2"
-    agent: ClassVar[Agent] = None
-    context: ClassVar[str] = ""
-    list_of_tools: ClassVar[List[Callable[..., Any]] | None] = None
-    dynamic_content: ClassVar[Optional[callable]] = None
-
-    input_type: ClassVar[RunInputT] = GraficoNodeBaseConfig
-    output_type: ClassVar[Optional[RunOutputT]] = GraficoNodeBaseResult
-    event_consumer: Optional[Callable[[PartDeltaEvent], None]] = None
-
-    node_result: Optional[RunOutputT] = field(default=None, init=False)
-
-    def __init_subclass__(cls, **kwargs: Any) -> None:  # type: ignore[override]
-        super().__init_subclass__(**kwargs)
-
-        for base in getattr(cls, "__orig_bases__", ()):
-            if get_origin(base) is LLMGraficoNode:
-                _run_input_type, _run_output_type = get_args(base)
-                if _run_input_type is not Any:
-                    cls.input_type = _run_input_type
-                if _run_output_type is not Any:
-                    cls.output_type = _run_output_type
-                break
-
-        cls.agent = Agent(
-            model=cls.model,
-            instructions=cls.context,
-            output_type=cls.output_type,
-            deps_type=GraficoState,
-            tools=[Tool(t, max_retries=3) for t in cls.list_of_tools or []],
+        prompt = self._routing_prompt(ctx, result_of_current_node)
+        routing_agent = build_router_agent(
+            model=self.routing_model,
+            instructions=self.routing_system_prompt,
+            output_type=self.__class__._routing_output_type(),
         )
+        selected = default_label
+        next_node_config: GraficoNodeBaseConfig | None = None
+        fallback_reason: str | None = None
+        candidate: Any = None
 
-        if cls.dynamic_content:
+        try:
+            candidate = (await routing_agent.run(prompt)).output
+        except Exception as e:
+            fallback_reason = f"Fallback to default due to routing failure: {e}"
+        else:
+            if not isinstance(candidate, GraficoNodeBaseConfig):
+                fallback_reason = (
+                    "Fallback to default due to unexpected routing payload type: "
+                    f"{type(candidate)}."
+                )
+            else:
+                candidate_name = candidate.node_name
+                if isinstance(candidate_name, str) and candidate_name in target_map:
+                    next_node_config = candidate
+                    selected = candidate_name
+                else:
+                    fallback_reason = (
+                        "Fallback to default due to unavailable target "
+                        f"{candidate_name!r}."
+                    )
 
-            @cls.agent.instructions()
-            def dynamic_content_prompt(ctx: RunContext) -> str:
-                return cls.dynamic_content(ctx)
+        if next_node_config is None:
+            fallback_reason = (
+                fallback_reason or "Fallback to default due to unknown routing state."
+            )
+            logfire.warning(
+                "Routing fallback for {node}, default '{default}': {reason}",
+                node=self.__class__.__name__,
+                default=default_label,
+                reason=fallback_reason,
+            )
+            next_node_config = GraficoNodeBaseConfig(
+                node_name=default_label,
+                reasoning=fallback_reason,
+                confidence=0.1,
+            )
 
-    async def run(
-        self, ctx: GraphRunContext
-    ) -> End[RunOutputT] | BaseNode[GraficoState, None, Any]:
-        async for event in self.__class__.agent.run_stream_events(
-            user_prompt=INPUT_PROMPT.format(
-                main_input=ctx.state.message,
-                routed_inputs=self.routed_input,
-            ),
-            deps=ctx.state,
-        ):
-            if self.event_consumer:
-                self.event_consumer(event)
-            if isinstance(event, AgentRunResultEvent):
-                self.node_result = cast(RunOutputT, event.result.output)
-                ctx.state.working_memory[self.__class__.__name__] = event.result.output
+        self.config = next_node_config
+        try:
+            self._on_structured_routing_decision(ctx=ctx, decision=next_node_config)
+        except Exception as hook_error:
+            logfire.warning(
+                "Structured-routing post hook failed for {node}: {error}",
+                node=self.__class__.__name__,
+                error=str(hook_error),
+            )
 
-        if self.node_result is None:
-            raise RuntimeError("stream finished without producing a result")
+        if selected == "End":
+            return end_factory()
 
-        # If there are no next nodes, return current node result directly.
-        if not self.__class__._routing_target_map():
-            return End(self.node_result)
-
-        result_text = (
-            f"```json\n{self.node_result.model_dump_json()}\n```"
-            if isinstance(self.node_result, BaseModel)
-            else str(self.node_result)
-        )
-        return await self.route_next_via_structured_output(
-            ctx=ctx,
-            result_of_current_node=result_text,
-            end_value=self.node_result,
-        )
+        node_cls = target_map[selected]
+        return node_cls(config=next_node_config)
