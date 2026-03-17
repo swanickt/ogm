@@ -227,79 +227,88 @@ class GraficoNodeBase(
         if not target_map:
             return End(None)
 
-        end_target = target_map.get("End")
-        end_factory = end_target if end_target not in (None, End) else lambda: End(None)
-        if (
-            self.structured_hard_exit_field
-            and getattr(ctx.state, self.structured_hard_exit_field, None)
-            == self.__class__.__name__
+        with logfire.span(
+            "route after {node_name}",
+            node_name=self.__class__.__name__,
         ):
-            return end_factory()
+            end_target = target_map.get("End")
+            end_factory = (
+                end_target if end_target not in (None, End) else lambda: End(None)
+            )
+            if (
+                self.structured_hard_exit_field
+                and getattr(ctx.state, self.structured_hard_exit_field, None)
+                == self.__class__.__name__
+            ):
+                return end_factory()
 
-        default_label = next(iter(target_map))
-        result_of_current_node = (
-            str(ctx.state.workflow_summary[-1]) if ctx.state.workflow_summary else ""
-        )
-        prompt = self._routing_prompt(ctx, result_of_current_node)
-        routing_agent = build_router_agent(
-            model=self.routing_model,
-            instructions=self.routing_system_prompt,
-            output_type=self.__class__._routing_output_type(),
-        )
-        selected = default_label
-        next_node_config: GraficoNodeBaseConfig | None = None
-        fallback_reason: str | None = None
-        candidate: Any = None
+            default_label = next(iter(target_map))
+            result_of_current_node = (
+                str(ctx.state.workflow_summary[-1])
+                if ctx.state.workflow_summary
+                else ""
+            )
+            prompt = self._routing_prompt(ctx, result_of_current_node)
+            routing_agent = build_router_agent(
+                model=self.routing_model,
+                instructions=self.routing_system_prompt,
+                output_type=self.__class__._routing_output_type(),
+            )
+            selected = default_label
+            next_node_config: GraficoNodeBaseConfig | None = None
+            fallback_reason: str | None = None
+            candidate: Any = None
 
-        try:
-            candidate = (await routing_agent.run(prompt)).output
-        except Exception as e:
-            fallback_reason = f"Fallback to default due to routing failure: {e}"
-        else:
-            if not isinstance(candidate, GraficoNodeBaseConfig):
-                fallback_reason = (
-                    "Fallback to default due to unexpected routing payload type: "
-                    f"{type(candidate)}."
-                )
+            try:
+                candidate = (await routing_agent.run(prompt)).output
+            except Exception as e:
+                fallback_reason = f"Fallback to default due to routing failure: {e}"
             else:
-                candidate_name = candidate.node_name
-                if isinstance(candidate_name, str) and candidate_name in target_map:
-                    next_node_config = candidate
-                    selected = candidate_name
-                else:
+                if not isinstance(candidate, GraficoNodeBaseConfig):
                     fallback_reason = (
-                        "Fallback to default due to unavailable target "
-                        f"{candidate_name!r}."
+                        "Fallback to default due to unexpected routing payload type: "
+                        f"{type(candidate)}."
                     )
+                else:
+                    candidate_name = candidate.node_name
+                    if isinstance(candidate_name, str) and candidate_name in target_map:
+                        next_node_config = candidate
+                        selected = candidate_name
+                    else:
+                        fallback_reason = (
+                            "Fallback to default due to unavailable target "
+                            f"{candidate_name!r}."
+                        )
 
-        if next_node_config is None:
-            fallback_reason = (
-                fallback_reason or "Fallback to default due to unknown routing state."
-            )
-            logfire.warning(
-                "Routing fallback for {node}, default '{default}': {reason}",
-                node=self.__class__.__name__,
-                default=default_label,
-                reason=fallback_reason,
-            )
-            next_node_config = GraficoNodeBaseConfig(
-                node_name=default_label,
-                reasoning=fallback_reason,
-                confidence=0.1,
-            )
+            if next_node_config is None:
+                fallback_reason = (
+                    fallback_reason
+                    or "Fallback to default due to unknown routing state."
+                )
+                logfire.warning(
+                    "Routing fallback for {node}, default '{default}': {reason}",
+                    node=self.__class__.__name__,
+                    default=default_label,
+                    reason=fallback_reason,
+                )
+                next_node_config = GraficoNodeBaseConfig(
+                    node_name=default_label,
+                    reasoning=fallback_reason,
+                    confidence=0.1,
+                )
 
-        self.config = next_node_config
-        try:
-            self._on_structured_routing_decision(ctx=ctx, decision=next_node_config)
-        except Exception as hook_error:
-            logfire.warning(
-                "Structured-routing post hook failed for {node}: {error}",
-                node=self.__class__.__name__,
-                error=str(hook_error),
-            )
+            self.config = next_node_config
+            try:
+                self._on_structured_routing_decision(ctx=ctx, decision=next_node_config)
+            except Exception as hook_error:
+                logfire.warning(
+                    "Structured-routing post hook failed for {node}: {error}",
+                    node=self.__class__.__name__,
+                    error=str(hook_error),
+                )
 
-        if selected == "End":
-            return end_factory()
+            if selected == "End":
+                return end_factory()
 
-        node_cls = target_map[selected]
-        return node_cls(config=next_node_config)
+            node_cls = target_map[selected]
+            return node_cls(config=next_node_config)
