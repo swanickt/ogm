@@ -126,6 +126,32 @@ async def test_llm_graph_node_returns_end_when_no_successors(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+async def test_llm_graph_node_stream_hook_consumes_all_events(monkeypatch):
+    seen_event_types: list[str] = []
+
+    class _HookedLeafLLMNode(_LeafLLMNode):
+        def _consume_llm_stream_event(self, *, ctx, event) -> None:
+            assert ctx.state.summarised_user_query == "hello"
+            seen_event_types.append(type(event).__name__)
+
+    class _LLMAgent:
+        async def run_stream_events(self, *args, **kwargs):
+            yield SimpleNamespace(marker="first")
+            yield AgentRunResultEvent(result=SimpleNamespace(output="hooked output"))
+
+    monkeypatch.setattr(
+        "grafico.abstraction.graph.create_agent", lambda **_: _LLMAgent()
+    )
+
+    routed = await _HookedLeafLLMNode().run(ctx=_ctx())
+
+    assert isinstance(routed, End)
+    assert routed.data == "hooked output"
+    assert seen_event_types == ["SimpleNamespace", "AgentRunResultEvent"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
 async def test_llm_graph_node_raises_when_stream_finishes_without_result(monkeypatch):
     class _LLMAgent:
         async def run_stream_events(self, *args, **kwargs):

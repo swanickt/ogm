@@ -487,6 +487,16 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
             return final_output.model_dump_json()
         return str(final_output)
 
+    def _consume_llm_stream_event(
+        self,
+        *,
+        ctx: GraphRunContext[StateT, DepsT],
+        event: Any,
+    ) -> None:
+        # Default hook is a no-op. `del` only removes local bindings here;
+        # objects stay alive while referenced elsewhere, and final cleanup follows Python refcounting/GC.
+        del ctx, event
+
     async def run(
         self, ctx: GraphRunContext[StateT, DepsT]
     ) -> BaseNode[StateT, DepsT, Any] | End[NodeRunEndT]:
@@ -501,6 +511,7 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
             ),
             deps=ctx.deps,
         ):
+            self._consume_llm_stream_event(ctx=ctx, event=event)
             if isinstance(event, AgentRunResultEvent):
                 final_output = event.result.output
 
