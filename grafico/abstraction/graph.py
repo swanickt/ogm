@@ -6,6 +6,7 @@ import inspect
 from typing import (
     Annotated,
     Any,
+    Callable,
     ClassVar,
     Generic,
     Optional,
@@ -15,7 +16,9 @@ from typing import (
 )
 import logfire
 from pydantic import Field, ValidationError
+from pydantic_ai import Agent, AgentRunResultEvent
 from pydantic_graph import BaseNode, End, GraphRunContext
+from pydantic_graph.nodes import Edge, NodeDef
 from typing_inspection.introspection import is_union_origin
 from typing_extensions import Never, TypeVar
 
@@ -26,6 +29,14 @@ from grafico.abstraction.schema import (
 )
 from grafico.abstraction.graph_end import GraficoGraphEndBase
 from grafico.agents.router_agent import build_router_agent
+from grafico.agents.factory import create_agent
+
+INPUT_PROMPT = """**Main Input**
+{main_input}
+
+**Routed Inputs**
+{routed_inputs}
+"""
 
 ROUTING_SYSTEM_PROMPT = """You are a workflow router.
 Choose exactly one next node config from the provided schema.
@@ -388,3 +399,120 @@ class GraficoNodeBase(
 
             node_cls = target_map[selected]
             return node_cls(config=next_node_config)
+
+
+class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
+    """Convenience base node with built-in LLM-inside-node agent."""
+
+    llm_agent_instructions: ClassVar[str] = ""
+    llm_agent_model: ClassVar[str] = "openai-responses:gpt-5.4"
+    list_of_tools: ClassVar[list[Callable[..., Any]]] = []
+    next_nodes: ClassVar[tuple[Any, ...]] = tuple()
+    final_output: Any = None
+
+    @classmethod
+    def _declared_next_targets(cls) -> list[tuple[str, Any]]:
+        dedup: list[tuple[str, Any]] = []
+        seen: set[str] = set()
+        for target in cls.next_nodes:
+            if target is End:
+                label = "End"
+            elif isinstance(target, type) and issubclass(target, BaseNode):
+                if _is_end_target(target):
+                    label = "End"
+                elif issubclass(target, GraficoNodeBase):
+                    label = target.__name__
+                else:
+                    raise GraficoNodeDefinitionError(
+                        "Invalid declared successor for LLM node "
+                        f"{cls.__name__}: {target.__name__}. "
+                        "Non-end successors must subclass `GraficoNodeBase`."
+                    )
+            else:
+                raise GraficoNodeDefinitionError(
+                    f"Invalid declared successor for LLM node {cls.__name__}: {target!r}"
+                )
+
+            if label in seen:
+                raise GraficoNodeDefinitionError(
+                    f"Duplicate declared successor label `{label}` on {cls.__name__}."
+                )
+            seen.add(label)
+            dedup.append((label, target))
+        return dedup
+
+    @classmethod
+    def get_node_def(
+        cls, local_ns: dict[str, Any] | None
+    ) -> NodeDef[StateT, DepsT, NodeRunEndT]:
+        del local_ns
+
+        next_node_edges: dict[str, Edge] = {}
+        end_edge: Edge | None = Edge(None) if not cls.next_nodes else None
+        for label, target in cls._declared_next_targets():
+            if label == "End":
+                end_edge = Edge(None)
+            else:
+                next_node_edges[target.get_node_id()] = Edge(None)
+
+        return NodeDef(
+            node=cls,
+            node_id=cls.get_node_id(),
+            note=cls.get_note(),
+            next_node_edges=next_node_edges,
+            end_edge=end_edge,
+            returns_base_node=False,
+        )
+
+    @classmethod
+    def _routing_target_map(cls) -> dict[str, Any]:
+        return {label: target for label, target in cls._declared_next_targets()}
+
+    @classmethod
+    def _llm_agent(cls) -> Agent:
+        return create_agent(
+            model=cls.llm_agent_model,
+            instructions=cls.llm_agent_instructions,
+            extra_tools=cls.list_of_tools,
+        )
+
+    def _routing_result_of_current_node(
+        self, ctx: GraphRunContext[StateT, DepsT]
+    ) -> str:
+        del ctx
+        final_output = getattr(self, "final_output", None)
+        if final_output is None:
+            return "No result yet"
+        if hasattr(final_output, "model_dump_json"):
+            return final_output.model_dump_json()
+        return str(final_output)
+
+    async def run(
+        self, ctx: GraphRunContext[StateT, DepsT]
+    ) -> BaseNode[StateT, DepsT, Any] | End[NodeRunEndT]:
+        final_output = None
+
+        async for event in self.__class__._llm_agent().run_stream_events(
+            user_prompt=INPUT_PROMPT.format(
+                main_input=ctx.state.summarised_user_query,
+                routed_inputs=self.config.model_dump_json()
+                if self.config
+                else "(No config)",
+            ),
+            deps=ctx.deps,
+        ):
+            if isinstance(event, AgentRunResultEvent):
+                final_output = event.result.output
+
+        if final_output is None:
+            raise RuntimeError("stream finished without producing a result")
+
+        self.final_output = final_output
+        ctx.state.add_to_workflow_summary(
+            f"[{self.__class__.__name__}]: {final_output}"
+        )
+
+        if self.__class__._routing_target_map():
+            return await self.route_structured(ctx=ctx)
+
+        return End(final_output)
