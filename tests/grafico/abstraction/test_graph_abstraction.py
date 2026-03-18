@@ -1,11 +1,11 @@
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from pydantic_graph import BaseNode, End
 
-from grafico.abstraction.graph import GraficoNodeBase
+from grafico.abstraction.graph import GraficoNodeBase, GraficoNodeDefinitionError
 from grafico.abstraction.schema import GraficoNodeBaseConfig, GraficoState
 
 
@@ -23,6 +23,44 @@ class _NextNode(BaseNode[Any, Any, Any]):
         raise NotImplementedError
 
 
+class _ConfiguredNextNodeConfig(GraficoNodeBaseConfig):
+    node_name: Literal["_ConfiguredNextNode"] = "_ConfiguredNextNode"
+    max_steps: int = 7
+
+
+@dataclass
+class _ConfiguredNextNode(BaseNode[Any, Any, Any]):
+    config: _ConfiguredNextNodeConfig | None = None
+
+    async def run(self, ctx) -> End[Any]:
+        raise NotImplementedError
+
+
+class _RequiredConfiguredNextNodeConfig(GraficoNodeBaseConfig):
+    node_name: Literal["_RequiredConfiguredNextNode"] = "_RequiredConfiguredNextNode"
+    required_value: str
+
+
+@dataclass
+class _RequiredConfiguredNextNode(BaseNode[Any, Any, Any]):
+    config: _RequiredConfiguredNextNodeConfig | None = None
+
+    async def run(self, ctx) -> End[Any]:
+        raise NotImplementedError
+
+
+@dataclass
+class _ConfiguredDefaultNode(GraficoNodeBase[Any, Any, Any]):
+    async def run(self, ctx) -> "_ConfiguredNextNode" | End[Any]:
+        raise NotImplementedError
+
+
+@dataclass
+class _RequiredConfigDefaultNode(GraficoNodeBase[Any, Any, Any]):
+    async def run(self, ctx) -> "_RequiredConfiguredNextNode" | End[Any]:
+        raise NotImplementedError
+
+
 def _ctx(**state_overrides: Any) -> SimpleNamespace:
     state = GraficoState(summarised_user_query="hello")
     for key, value in state_overrides.items():
@@ -34,7 +72,7 @@ def _ctx(**state_overrides: Any) -> SimpleNamespace:
 @pytest.mark.unit
 async def test_route_structured_routes_to_selected_node(monkeypatch):
     class _Agent:
-        async def run(self, prompt):
+        async def run(self, prompt, *, output_type=None, **kwargs):
             return SimpleNamespace(
                 output=GraficoNodeBaseConfig(
                     node_name="_NextNode",
@@ -51,16 +89,16 @@ async def test_route_structured_routes_to_selected_node(monkeypatch):
     routed = await node.route_structured(ctx=_ctx())
 
     assert isinstance(routed, _NextNode)
-    assert node.config is not None
-    assert node.config.node_name == "_NextNode"
-    assert routed.config is node.config
+    assert node.config is None
+    assert routed.config is not None
+    assert routed.config.node_name == "_NextNode"
 
 
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_route_structured_records_decision_on_state(monkeypatch):
     class _Agent:
-        async def run(self, prompt):
+        async def run(self, prompt, *, output_type=None, **kwargs):
             return SimpleNamespace(
                 output=GraficoNodeBaseConfig(
                     node_name="_NextNode",
@@ -91,11 +129,49 @@ async def test_route_structured_records_decision_on_state(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+async def test_route_structured_builds_router_agent_from_class_settings_and_passes_output_type_to_run(
+    monkeypatch,
+):
+    recorded: dict[str, Any] = {}
+
+    class _Agent:
+        async def run(self, prompt, *, output_type=None, **kwargs):
+            recorded["prompt"] = prompt
+            recorded["run_output_type"] = output_type
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="_NextNode",
+                    reasoning="ok",
+                    confidence=1.0,
+                )
+            )
+
+    def _build_router_agent(**kwargs):
+        recorded["build_kwargs"] = kwargs
+        return _Agent()
+
+    monkeypatch.setattr(
+        "grafico.abstraction.graph.build_router_agent", _build_router_agent
+    )
+
+    node = _TestNode()
+    routed = await node.route_structured(ctx=_ctx())
+
+    assert isinstance(routed, _NextNode)
+    assert recorded["build_kwargs"] == {
+        "model": _TestNode.routing_model,
+        "instructions": _TestNode.routing_system_prompt,
+    }
+    assert recorded["run_output_type"] == _TestNode._routing_output_type()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
 async def test_route_structured_falls_back_to_default_target_when_selection_is_invalid(
     monkeypatch,
 ):
     class _Agent:
-        async def run(self, prompt):
+        async def run(self, prompt, *, output_type=None, **kwargs):
             return SimpleNamespace(
                 output=GraficoNodeBaseConfig(
                     node_name="Missing",
@@ -113,8 +189,63 @@ async def test_route_structured_falls_back_to_default_target_when_selection_is_i
 
     assert isinstance(routed, End)
     assert routed.data is None
-    assert node.config is not None
-    assert node.config.node_name == "End"
+    assert node.config is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_route_structured_fallback_uses_default_target_config_model(
+    monkeypatch,
+):
+    class _Agent:
+        async def run(self, prompt, *, output_type=None, **kwargs):
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="Missing",
+                    reasoning="nope",
+                    confidence=0.2,
+                )
+            )
+
+    monkeypatch.setattr(
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
+    )
+
+    node = _ConfiguredDefaultNode()
+    routed = await node.route_structured(ctx=_ctx())
+
+    assert isinstance(routed, _ConfiguredNextNode)
+    assert node.config is None
+    assert isinstance(routed.config, _ConfiguredNextNodeConfig)
+    assert routed.config.max_steps == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_route_structured_fallback_raises_when_default_target_config_requires_extra_fields(
+    monkeypatch,
+):
+    class _Agent:
+        async def run(self, prompt, *, output_type=None, **kwargs):
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="Missing",
+                    reasoning="nope",
+                    confidence=0.2,
+                )
+            )
+
+    monkeypatch.setattr(
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
+    )
+
+    node = _RequiredConfigDefaultNode()
+
+    with pytest.raises(
+        GraficoNodeDefinitionError,
+        match="Cannot build fallback config for structured-routing target",
+    ):
+        await node.route_structured(ctx=_ctx())
 
 
 @pytest.mark.asyncio
@@ -135,7 +266,7 @@ async def test_route_structured_uses_end_factory_on_hard_exit():
 @pytest.mark.unit
 async def test_route_structured_routes_when_hard_exit_not_set(monkeypatch):
     class _Agent:
-        async def run(self, prompt):
+        async def run(self, prompt, *, output_type=None, **kwargs):
             return SimpleNamespace(
                 output=GraficoNodeBaseConfig(
                     node_name="_NextNode",
@@ -156,5 +287,6 @@ async def test_route_structured_routes_when_hard_exit_not_set(monkeypatch):
     routed = await node.route_structured(ctx=_ctx(exit_node=None))
 
     assert isinstance(routed, _NextNode)
-    assert node.config is not None
-    assert node.config.node_name == "_NextNode"
+    assert node.config is None
+    assert routed.config is not None
+    assert routed.config.node_name == "_NextNode"

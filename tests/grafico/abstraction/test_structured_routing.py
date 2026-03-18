@@ -3,9 +3,9 @@ from types import SimpleNamespace
 from typing import Annotated, Any, Literal, Union
 
 import pytest
-from pydantic_graph import BaseNode, Edge, End, GraphSetupError
+from pydantic_graph import BaseNode, Edge, End
 
-from grafico.abstraction.graph import GraficoNodeBase
+from grafico.abstraction.graph import GraficoNodeBase, GraficoNodeDefinitionError
 from grafico.abstraction.graph_end import GraficoGraphEndBase
 from grafico.abstraction.schema import EndConfig, GraficoNodeBaseConfig, GraficoState
 
@@ -28,7 +28,7 @@ class _NodeB(BaseNode[Any, Any, Any]):
 
 @dataclass
 class _ChoiceNode(GraficoNodeBase[Any, Any, Any]):
-    def _structured_result_of_current_node(self, ctx) -> str:
+    def _routing_result_of_current_node(self, ctx) -> str:
         return "result"
 
     async def run(self, ctx) -> _NodeB | _NodeA | End[str]:
@@ -93,6 +93,11 @@ class _ConfiguredNodeConfig(GraficoNodeBaseConfig):
     extra: int = 7
 
 
+class _AnotherConfiguredNodeConfig(GraficoNodeBaseConfig):
+    node_name: Literal["_AnotherConfiguredNode"] = "_AnotherConfiguredNode"
+    other: str = "x"
+
+
 @dataclass
 class _ConfiguredNode(GraficoNodeBase[Any, Any, Any]):
     config: _ConfiguredNodeConfig | None = None
@@ -110,8 +115,40 @@ class _ConfiguredNodeTypingUnion(GraficoNodeBase[Any, Any, Any]):
 
 
 @dataclass
+class _InvalidConfigTypeNode(GraficoNodeBase[Any, Any, Any]):
+    config: str | None = None
+
+    async def run(self, ctx) -> End[str]:
+        raise NotImplementedError
+
+
+@dataclass
+class _InvalidConfigUnionNode(GraficoNodeBase[Any, Any, Any]):
+    config: _ConfiguredNodeConfig | str | None = None
+
+    async def run(self, ctx) -> End[str]:
+        raise NotImplementedError
+
+
+@dataclass
+class _MultipleConfigModelsNode(GraficoNodeBase[Any, Any, Any]):
+    config: _ConfiguredNodeConfig | _AnotherConfiguredNodeConfig | None = None
+
+    async def run(self, ctx) -> End[str]:
+        raise NotImplementedError
+
+
+@dataclass
 class _LegacyConfiguredNode(GraficoNodeBase[Any, Any, Any]):
     input_type = _ConfiguredNodeConfig
+
+    async def run(self, ctx) -> End[str]:
+        raise NotImplementedError
+
+
+@dataclass
+class _UnresolvableConfigHintNode(GraficoNodeBase[Any, Any, Any]):
+    config: "MissingConfig | None" = None
 
     async def run(self, ctx) -> End[str]:
         raise NotImplementedError
@@ -148,19 +185,21 @@ def test_resolve_targets_normalizes_graph_end_base_to_end():
 
 @pytest.mark.unit
 def test_resolve_targets_raises_on_invalid_return_type_member():
-    with pytest.raises(GraphSetupError, match="Invalid return type"):
+    with pytest.raises(GraficoNodeDefinitionError, match="Invalid return type"):
         _InvalidReturnChoiceNode._routing_target_map()
 
 
 @pytest.mark.unit
 def test_resolve_targets_raises_on_plain_basenode_return_type():
-    with pytest.raises(GraphSetupError, match="plain `BaseNode`"):
+    with pytest.raises(GraficoNodeDefinitionError, match="plain `BaseNode`"):
         _BareBaseNodeChoiceNode._routing_target_map()
 
 
 @pytest.mark.unit
 def test_resolve_targets_raises_on_duplicate_non_end_labels():
-    with pytest.raises(GraphSetupError, match="Duplicate routing target label"):
+    with pytest.raises(
+        GraficoNodeDefinitionError, match="Duplicate routing target label"
+    ):
         _DuplicateLabelChoiceNode._routing_target_map()
 
 
@@ -177,6 +216,36 @@ def test_target_config_model_supports_typing_union_annotation():
 
 
 @pytest.mark.unit
+def test_target_config_model_raises_on_invalid_config_annotation():
+    with pytest.raises(GraficoNodeDefinitionError, match="Invalid `config` type hint"):
+        _ChoiceNode._target_config_model(_InvalidConfigTypeNode)
+
+
+@pytest.mark.unit
+def test_target_config_model_raises_on_invalid_config_union_member():
+    with pytest.raises(GraficoNodeDefinitionError, match="Invalid `config` type hint"):
+        _ChoiceNode._target_config_model(_InvalidConfigUnionNode)
+
+
+@pytest.mark.unit
+def test_target_config_model_raises_on_multiple_config_models():
+    with pytest.raises(
+        GraficoNodeDefinitionError,
+        match="multiple `config` type hint models",
+    ):
+        _ChoiceNode._target_config_model(_MultipleConfigModelsNode)
+
+
+@pytest.mark.unit
+def test_target_config_model_raises_on_unresolvable_type_hints():
+    with pytest.raises(
+        GraficoNodeDefinitionError,
+        match="Failed to resolve type hints for structured-routing target",
+    ):
+        _ChoiceNode._target_config_model(_UnresolvableConfigHintNode)
+
+
+@pytest.mark.unit
 def test_target_config_model_does_not_use_legacy_input_type():
     resolved = _ChoiceNode._target_config_model(_LegacyConfiguredNode)
     assert resolved is GraficoNodeBaseConfig
@@ -188,16 +257,39 @@ def test_target_config_model_uses_end_config_for_graph_end_base():
     assert resolved is EndConfig
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_routing_prompt_includes_domain_snapshot_and_keeps_full_working_memory_by_default():
+async def test_structured_routing_prompt_includes_domain_snapshot_and_full_working_memory(
+    monkeypatch,
+):
+    captured: dict[str, str] = {}
+
+    class _Agent:
+        async def run(self, prompt, *, output_type=None, **kwargs):
+            captured["prompt"] = prompt
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="End",
+                    reasoning="finished",
+                    confidence=0.9,
+                )
+            )
+
+    monkeypatch.setattr(
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
+    )
+
     node = _SnapshotChoiceNode()
     state = GraficoState(summarised_user_query="build a MOF")
     state.workflow_summary = ["step one", "step two", "step three"]
     ctx = SimpleNamespace(state=state, deps=None)
 
-    prompt = node._routing_prompt(ctx, "latest result")
+    routed = await node.route_structured(ctx=ctx)
 
+    assert isinstance(routed, End)
+    prompt = captured["prompt"]
     assert "Additional workflow state:\ndomain-specific context" in prompt
+    assert "Result from current node:\nresult" in prompt
     assert "- step one" in prompt
     assert "- step two" in prompt
     assert "- step three" in prompt
@@ -206,11 +298,43 @@ def test_routing_prompt_includes_domain_snapshot_and_keeps_full_working_memory_b
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+async def test_structured_routing_prompt_uses_empty_placeholder_when_working_memory_is_empty(
+    monkeypatch,
+):
+    captured: dict[str, str] = {}
+
+    class _Agent:
+        async def run(self, prompt, *, output_type=None, **kwargs):
+            captured["prompt"] = prompt
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="End",
+                    reasoning="finished",
+                    confidence=0.9,
+                )
+            )
+
+    monkeypatch.setattr(
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
+    )
+
+    node = _ChoiceNode()
+    state = GraficoState(summarised_user_query="build a MOF")
+    ctx = SimpleNamespace(state=state, deps=None)
+
+    routed = await node.route_structured(ctx=ctx)
+
+    assert isinstance(routed, End)
+    assert "Working memory summary:\n(Empty)" in captured["prompt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
 async def test_structured_routing_fallbacks_to_first_target_on_router_error(
     monkeypatch,
 ):
     class _FailingAgent:
-        async def run(self, prompt):
+        async def run(self, prompt, *, output_type=None, **kwargs):
             raise RuntimeError("router down")
 
     monkeypatch.setattr(
@@ -220,15 +344,16 @@ async def test_structured_routing_fallbacks_to_first_target_on_router_error(
     node = _ChoiceNode()
     routed = await node.route_structured(ctx=_ctx())
     assert isinstance(routed, _NodeB)
-    assert node.config is not None
-    assert node.config.node_name == "_NodeB"
+    assert node.config is None
+    assert routed.config is not None
+    assert routed.config.node_name == "_NodeB"
 
 
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_structured_routing_can_choose_end(monkeypatch):
     class _Agent:
-        async def run(self, prompt):
+        async def run(self, prompt, *, output_type=None, **kwargs):
             return SimpleNamespace(
                 output=GraficoNodeBaseConfig(
                     node_name="End",
@@ -253,7 +378,7 @@ async def test_structured_routing_falls_back_to_first_target_on_invalid_selectio
     monkeypatch,
 ):
     class _Agent:
-        async def run(self, prompt):
+        async def run(self, prompt, *, output_type=None, **kwargs):
             return SimpleNamespace(
                 output=GraficoNodeBaseConfig(
                     node_name="Missing",
@@ -269,8 +394,9 @@ async def test_structured_routing_falls_back_to_first_target_on_invalid_selectio
     node = _ChoiceNode()
     routed = await node.route_structured(ctx=_ctx())
     assert isinstance(routed, _NodeB)
-    assert node.config is not None
-    assert node.config.node_name == "_NodeB"
+    assert node.config is None
+    assert routed.config is not None
+    assert routed.config.node_name == "_NodeB"
 
 
 @pytest.mark.unit

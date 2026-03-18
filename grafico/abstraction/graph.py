@@ -13,8 +13,8 @@ from typing import (
     get_type_hints,
 )
 import logfire
-from pydantic import Field
-from pydantic_graph import BaseNode, End, GraphRunContext, GraphSetupError
+from pydantic import Field, ValidationError
+from pydantic_graph import BaseNode, End, GraphRunContext
 from typing_inspection.introspection import is_union_origin
 from typing_extensions import Never, TypeVar
 
@@ -50,6 +50,10 @@ Return the best next-node config.
 StateT = TypeVar("StateT", bound=GraficoState)
 DepsT = TypeVar("DepsT")
 NodeRunEndT = TypeVar("NodeRunEndT", covariant=True, default=Never)
+
+
+class GraficoNodeDefinitionError(ValueError):
+    """Raised when a Grafico node declares an invalid structured-routing schema."""
 
 
 def _flatten_annotation_types(tp: Any) -> list[Any]:
@@ -103,7 +107,7 @@ class GraficoNodeBase(
             if target is End:
                 label = "End"
             elif target is BaseNode:
-                raise GraphSetupError(
+                raise GraficoNodeDefinitionError(
                     f"Node {cls.__name__} return type hint includes a plain `BaseNode`. "
                     "Structured routing requires each possible returned `BaseNode` subclass "
                     "to be listed explicitly."
@@ -111,12 +115,12 @@ class GraficoNodeBase(
             elif isinstance(target, type) and issubclass(target, BaseNode):
                 label = "End" if _is_end_target(target) else target.__name__
             else:
-                raise GraphSetupError(
+                raise GraficoNodeDefinitionError(
                     f"Invalid return type for structured routing on {cls.__name__}: {target!r}"
                 )
 
             if label in seen:
-                raise GraphSetupError(
+                raise GraficoNodeDefinitionError(
                     f"Duplicate routing target label `{label}` on {cls.__name__}. "
                     "Each structured-routing return target must map to a unique label."
                 )
@@ -136,15 +140,39 @@ class GraficoNodeBase(
 
         try:
             type_hints = get_type_hints(target, include_extras=True)
-        except Exception:
-            type_hints = {}
+        except Exception as exc:
+            raise GraficoNodeDefinitionError(
+                "Failed to resolve type hints for structured-routing target "
+                f"{target.__name__}: {exc}"
+            ) from exc
 
         config_hint = type_hints.get("config")
+        if config_hint is None:
+            return GraficoNodeBaseConfig
+
+        resolved_config_models: list[type[GraficoNodeBaseConfig]] = []
         for config_model in _flatten_annotation_types(config_hint):
-            if isinstance(config_model, type) and issubclass(
+            if not isinstance(config_model, type) or not issubclass(
                 config_model, GraficoNodeBaseConfig
             ):
-                return config_model
+                raise GraficoNodeDefinitionError(
+                    "Invalid `config` type hint for structured-routing target "
+                    f"{target.__name__}: {config_model!r}. Declare exactly one "
+                    "`GraficoNodeBaseConfig` subclass, optionally unioned with `None`."
+                )
+            if config_model not in resolved_config_models:
+                resolved_config_models.append(config_model)
+
+        if len(resolved_config_models) > 1:
+            model_names = ", ".join(model.__name__ for model in resolved_config_models)
+            raise GraficoNodeDefinitionError(
+                "Structured-routing target "
+                f"{target.__name__} declares multiple `config` type hint models: "
+                f"{model_names}. Declare exactly one `GraficoNodeBaseConfig` subclass, "
+                "optionally unioned with `None`."
+            )
+        if resolved_config_models:
+            return resolved_config_models[0]
 
         return GraficoNodeBaseConfig
 
@@ -178,32 +206,23 @@ class GraficoNodeBase(
             )
         return "\n".join(target_descriptions)
 
-    def _routing_working_memory(self, state: StateT) -> str:
-        entries = state.workflow_summary
-        if not entries:
-            return "(Empty)"
-        return "\n".join(f"- {entry}" for entry in entries)
+    @classmethod
+    def _routing_agent(cls):
+        return build_router_agent(
+            model=cls.routing_model,
+            instructions=cls.routing_system_prompt,
+        )
 
     def _routing_state_snapshot(self, ctx: GraphRunContext[StateT, DepsT]) -> str:
         """Optional domain-specific structured state summary for routing."""
         return ""
 
-    def _routing_prompt(self, ctx: GraphRunContext, result_of_current_node: str) -> str:
-        state: GraficoState = ctx.state
-        state_snapshot = self._routing_state_snapshot(ctx).strip()
-
-        return ROUTING_USER_PROMPT.format(
-            current_node=self.__class__.__name__,
-            original_request=state.summarised_user_query,
-            working_memory=self._routing_working_memory(state),
-            result_of_current_node=result_of_current_node,
-            state_snapshot_section=(
-                f"\n\nAdditional workflow state:\n{state_snapshot}"
-                if state_snapshot
-                else ""
-            ),
-            available_next_nodes=self._routing_target_descriptions(),
-        )
+    def _routing_result_of_current_node(
+        self, ctx: GraphRunContext[StateT, DepsT]
+    ) -> str:
+        if ctx.state.workflow_summary:
+            return str(ctx.state.workflow_summary[-1])
+        return ""
 
     def _on_structured_routing_decision(
         self,
@@ -254,16 +273,29 @@ class GraficoNodeBase(
                 return end_factory()
 
             default_label = next(iter(target_map))
-            result_of_current_node = (
-                str(ctx.state.workflow_summary[-1])
-                if ctx.state.workflow_summary
-                else ""
+            default_target = target_map[default_label]
+            state: GraficoState = ctx.state
+            state_snapshot = self._routing_state_snapshot(ctx).strip()
+            result_of_current_node = self._routing_result_of_current_node(ctx)
+            routing_working_memory_lines = [
+                f"- {entry}" for entry in state.workflow_summary
+            ]
+            routing_working_memory = (
+                "\n".join(routing_working_memory_lines)
+                if routing_working_memory_lines
+                else "(Empty)"
             )
-            prompt = self._routing_prompt(ctx, result_of_current_node)
-            routing_agent = build_router_agent(
-                model=self.routing_model,
-                instructions=self.routing_system_prompt,
-                output_type=self.__class__._routing_output_type(),
+            prompt = ROUTING_USER_PROMPT.format(
+                current_node=self.__class__.__name__,
+                original_request=state.summarised_user_query,
+                working_memory=routing_working_memory,
+                result_of_current_node=result_of_current_node,
+                state_snapshot_section=(
+                    f"\n\nAdditional workflow state:\n{state_snapshot}"
+                    if state_snapshot
+                    else ""
+                ),
+                available_next_nodes=self._routing_target_descriptions(),
             )
             selected = default_label
             next_node_config: GraficoNodeBaseConfig | None = None
@@ -271,7 +303,12 @@ class GraficoNodeBase(
             candidate: Any = None
 
             try:
-                candidate = (await routing_agent.run(prompt)).output
+                candidate = (
+                    await self.__class__._routing_agent().run(
+                        prompt,
+                        output_type=self.__class__._routing_output_type(),
+                    )
+                ).output
             except Exception as e:
                 fallback_reason = f"Fallback to default due to routing failure: {e}"
             else:
@@ -302,13 +339,24 @@ class GraficoNodeBase(
                     default=default_label,
                     reason=fallback_reason,
                 )
-                next_node_config = GraficoNodeBaseConfig(
-                    node_name=default_label,
-                    reasoning=fallback_reason,
-                    confidence=0.1,
+                default_config_model = self.__class__._target_config_model(
+                    default_target
                 )
+                try:
+                    next_node_config = default_config_model(
+                        node_name=default_label,
+                        reasoning=fallback_reason,
+                        confidence=0.1,
+                    )
+                except ValidationError as exc:
+                    raise GraficoNodeDefinitionError(
+                        "Cannot build fallback config for structured-routing target "
+                        f"{default_target.__name__} using {default_config_model.__name__}. "
+                        "The config model requires additional non-default fields. "
+                        "Provide defaults for all target-specific fields or avoid relying "
+                        "on fallback routing for this target."
+                    ) from exc
 
-            self.config = next_node_config
             try:
                 self._on_structured_routing_decision(ctx=ctx, decision=next_node_config)
             except Exception as hook_error:
