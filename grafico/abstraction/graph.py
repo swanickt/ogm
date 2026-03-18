@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import lru_cache
+import inspect
 from typing import (
     Annotated,
     Any,
@@ -96,7 +97,13 @@ class GraficoNodeBase(
     @classmethod
     @lru_cache(maxsize=None)
     def _resolve_run_return_targets(cls) -> list[tuple[str, Any]]:
-        hints = get_type_hints(cls.run, include_extras=True)
+        try:
+            hints = get_type_hints(cls.run, include_extras=True)
+        except Exception as exc:
+            raise GraficoNodeDefinitionError(
+                "Failed to resolve return type hints for structured-routing node "
+                f"{cls.__name__}: {exc}"
+            ) from exc
         return_annotation = hints.get("return")
         if return_annotation is None:
             return []
@@ -113,7 +120,16 @@ class GraficoNodeBase(
                     "to be listed explicitly."
                 )
             elif isinstance(target, type) and issubclass(target, BaseNode):
-                label = "End" if _is_end_target(target) else target.__name__
+                if _is_end_target(target):
+                    label = "End"
+                elif issubclass(target, GraficoNodeBase):
+                    label = target.__name__
+                else:
+                    raise GraficoNodeDefinitionError(
+                        "Invalid return type for structured routing on "
+                        f"{cls.__name__}: {target.__name__}. "
+                        "Non-end routing targets must subclass `GraficoNodeBase`."
+                    )
             else:
                 raise GraficoNodeDefinitionError(
                     f"Invalid return type for structured routing on {cls.__name__}: {target!r}"
@@ -138,43 +154,30 @@ class GraficoNodeBase(
         if _is_end_target(target):
             return EndConfig
 
-        try:
-            type_hints = get_type_hints(target, include_extras=True)
-        except Exception as exc:
-            raise GraficoNodeDefinitionError(
-                "Failed to resolve type hints for structured-routing target "
-                f"{target.__name__}: {exc}"
-            ) from exc
-
-        config_hint = type_hints.get("config")
+        annotations = inspect.get_annotations(target, eval_str=True)
+        config_hint = annotations.get("config")
         if config_hint is None:
             return GraficoNodeBaseConfig
 
-        resolved_config_models: list[type[GraficoNodeBaseConfig]] = []
-        for config_model in _flatten_annotation_types(config_hint):
-            if not isinstance(config_model, type) or not issubclass(
-                config_model, GraficoNodeBaseConfig
-            ):
-                raise GraficoNodeDefinitionError(
-                    "Invalid `config` type hint for structured-routing target "
-                    f"{target.__name__}: {config_model!r}. Declare exactly one "
-                    "`GraficoNodeBaseConfig` subclass, optionally unioned with `None`."
-                )
-            if config_model not in resolved_config_models:
-                resolved_config_models.append(config_model)
-
-        if len(resolved_config_models) > 1:
-            model_names = ", ".join(model.__name__ for model in resolved_config_models)
+        resolved_config_models = _flatten_annotation_types(config_hint)
+        if len(resolved_config_models) != 1:
             raise GraficoNodeDefinitionError(
                 "Structured-routing target "
-                f"{target.__name__} declares multiple `config` type hint models: "
-                f"{model_names}. Declare exactly one `GraficoNodeBaseConfig` subclass, "
-                "optionally unioned with `None`."
+                f"{target.__name__} must declare exactly one `config` model. "
+                "Use a single `GraficoNodeBaseConfig` subclass, optionally unioned with `None`."
             )
-        if resolved_config_models:
-            return resolved_config_models[0]
 
-        return GraficoNodeBaseConfig
+        config_model = resolved_config_models[0]
+        if not isinstance(config_model, type) or not issubclass(
+            config_model, GraficoNodeBaseConfig
+        ):
+            raise GraficoNodeDefinitionError(
+                "Invalid `config` type hint for structured-routing target "
+                f"{target.__name__}: {config_model!r}. Declare a "
+                "`GraficoNodeBaseConfig` subclass, optionally unioned with `None`."
+            )
+
+        return config_model
 
     @classmethod
     @lru_cache(maxsize=None)
@@ -333,29 +336,43 @@ class GraficoNodeBase(
                     fallback_reason
                     or "Fallback to default due to unknown routing state."
                 )
-                logfire.warning(
-                    "Routing fallback for {node}, default '{default}': {reason}",
-                    node=self.__class__.__name__,
-                    default=default_label,
-                    reason=fallback_reason,
-                )
-                default_config_model = self.__class__._target_config_model(
-                    default_target
-                )
-                try:
-                    next_node_config = default_config_model(
-                        node_name=default_label,
-                        reasoning=fallback_reason,
-                        confidence=0.1,
+                if len(target_map) > 1:
+                    message = (
+                        "Structured routing for "
+                        f"{self.__class__.__name__} failed: {fallback_reason}; "
+                        "automatic fallback is disabled when multiple routing targets exist: "
+                        f"{', '.join(target_map.keys())}. Ending workflow instead."
                     )
-                except ValidationError as exc:
-                    raise GraficoNodeDefinitionError(
-                        "Cannot build fallback config for structured-routing target "
-                        f"{default_target.__name__} using {default_config_model.__name__}. "
-                        "The config model requires additional non-default fields. "
-                        "Provide defaults for all target-specific fields or avoid relying "
-                        "on fallback routing for this target."
-                    ) from exc
+                    logfire.error("{message}", message=message)
+                    selected = "End"
+                    next_node_config = EndConfig(
+                        reasoning=message,
+                        confidence=0.0,
+                    )
+                else:
+                    logfire.warning(
+                        "Routing fallback for {node}, default '{default}': {reason}",
+                        node=self.__class__.__name__,
+                        default=default_label,
+                        reason=fallback_reason,
+                    )
+                    default_config_model = self.__class__._target_config_model(
+                        default_target
+                    )
+                    try:
+                        next_node_config = default_config_model(
+                            node_name=default_label,
+                            reasoning=fallback_reason,
+                            confidence=0.1,
+                        )
+                    except ValidationError as exc:
+                        raise GraficoNodeDefinitionError(
+                            "Cannot build fallback config for structured-routing target "
+                            f"{default_target.__name__} using {default_config_model.__name__}. "
+                            "The config model requires additional non-default fields. "
+                            "Provide defaults for all target-specific fields or avoid relying "
+                            "on fallback routing for this target."
+                        ) from exc
 
             try:
                 self._on_structured_routing_decision(ctx=ctx, decision=next_node_config)

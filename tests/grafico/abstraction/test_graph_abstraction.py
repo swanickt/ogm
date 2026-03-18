@@ -3,9 +3,12 @@ from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
-from pydantic_graph import BaseNode, End
+from pydantic_graph import End
 
-from grafico.abstraction.graph import GraficoNodeBase, GraficoNodeDefinitionError
+from grafico.abstraction.graph import (
+    GraficoNodeBase,
+    GraficoNodeDefinitionError,
+)
 from grafico.abstraction.schema import GraficoNodeBaseConfig, GraficoState
 
 
@@ -16,7 +19,13 @@ class _TestNode(GraficoNodeBase[Any, Any, Any]):
 
 
 @dataclass
-class _NextNode(BaseNode[Any, Any, Any]):
+class _SingleTargetNode(GraficoNodeBase[Any, Any, Any]):
+    async def run(self, ctx) -> "_NextNode":
+        raise NotImplementedError
+
+
+@dataclass
+class _NextNode(GraficoNodeBase[Any, Any, Any]):
     config: GraficoNodeBaseConfig | None = None
 
     async def run(self, ctx) -> End[Any]:
@@ -29,7 +38,7 @@ class _ConfiguredNextNodeConfig(GraficoNodeBaseConfig):
 
 
 @dataclass
-class _ConfiguredNextNode(BaseNode[Any, Any, Any]):
+class _ConfiguredNextNode(GraficoNodeBase[Any, Any, Any]):
     config: _ConfiguredNextNodeConfig | None = None
 
     async def run(self, ctx) -> End[Any]:
@@ -42,7 +51,7 @@ class _RequiredConfiguredNextNodeConfig(GraficoNodeBaseConfig):
 
 
 @dataclass
-class _RequiredConfiguredNextNode(BaseNode[Any, Any, Any]):
+class _RequiredConfiguredNextNode(GraficoNodeBase[Any, Any, Any]):
     config: _RequiredConfiguredNextNodeConfig | None = None
 
     async def run(self, ctx) -> End[Any]:
@@ -51,13 +60,13 @@ class _RequiredConfiguredNextNode(BaseNode[Any, Any, Any]):
 
 @dataclass
 class _ConfiguredDefaultNode(GraficoNodeBase[Any, Any, Any]):
-    async def run(self, ctx) -> "_ConfiguredNextNode" | End[Any]:
+    async def run(self, ctx) -> "_ConfiguredNextNode":
         raise NotImplementedError
 
 
 @dataclass
 class _RequiredConfigDefaultNode(GraficoNodeBase[Any, Any, Any]):
-    async def run(self, ctx) -> "_RequiredConfiguredNextNode" | End[Any]:
+    async def run(self, ctx) -> "_RequiredConfiguredNextNode":
         raise NotImplementedError
 
 
@@ -184,12 +193,60 @@ async def test_route_structured_falls_back_to_default_target_when_selection_is_i
         "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
     )
 
-    node = _TestNode()
+    node = _SingleTargetNode()
     routed = await node.route_structured(ctx=_ctx())
+
+    assert isinstance(routed, _NextNode)
+    assert routed.config is not None
+    assert routed.config.node_name == "_NextNode"
+    assert node.config is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_route_structured_ends_on_invalid_selection_when_multiple_targets_exist(
+    monkeypatch,
+):
+    class _Agent:
+        async def run(self, prompt, *, output_type=None, **kwargs):
+            return SimpleNamespace(
+                output=GraficoNodeBaseConfig(
+                    node_name="Missing",
+                    reasoning="nope",
+                    confidence=0.2,
+                )
+            )
+
+    monkeypatch.setattr(
+        "grafico.abstraction.graph.build_router_agent", lambda **_: _Agent()
+    )
+
+    ctx = _ctx()
+    node = _TestNode()
+    routed = await node.route_structured(ctx=ctx)
 
     assert isinstance(routed, End)
     assert routed.data is None
-    assert node.config is None
+    assert ctx.state.workflow_summary == [
+        "[AI Routing]: _TestNode -> End | Structured routing for _TestNode failed: "
+        "Fallback to default due to unavailable target 'Missing'.; automatic fallback "
+        "is disabled when multiple routing targets exist: End, _NextNode. Ending "
+        "workflow instead."
+    ]
+    assert ctx.state.node_config_history == [
+        {
+            "from_node": "_TestNode",
+            "next_node_name": "End",
+            "reasoning": (
+                "Structured routing for _TestNode failed: "
+                "Fallback to default due to unavailable target 'Missing'.; automatic "
+                "fallback is disabled when multiple routing targets exist: End, "
+                "_NextNode. Ending workflow instead."
+            ),
+            "confidence": 0.0,
+            "config": {},
+        }
+    ]
 
 
 @pytest.mark.asyncio
