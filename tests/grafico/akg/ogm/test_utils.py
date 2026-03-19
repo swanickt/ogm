@@ -37,9 +37,11 @@ from grafico.akg.ogm.exceptions import (
 )
 from grafico.akg.ogm.utils import (
     EnumConstraint,
-    _unpack_field_info_legacy as unpack_field_info,
 )
 from grafico.akg.ogm import utils
+from tests.grafico.akg.ogm.field_spec_test_helpers import (
+    unpack_field_info_via_field_spec as unpack_field_info,
+)
 
 # ----------------------------------------------------------------------------------
 # Helpers

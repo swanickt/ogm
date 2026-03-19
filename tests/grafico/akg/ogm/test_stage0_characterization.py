@@ -30,12 +30,14 @@ from grafico.akg.ogm import (
 from grafico.akg.ogm.utils import (
     _coerce_scalar_legacy,
     _shape_from_annotation_legacy,
-    _unpack_field_info_legacy as unpack_field_info,
     AKG_NDARRAY_DATATYPE_IRI,
     EnumConstraint,
     analyze_annotation,
 )
 from grafico.akg.query import RdflibClient
+from tests.grafico.akg.ogm.field_spec_test_helpers import (
+    unpack_field_info_via_field_spec as unpack_field_info,
+)
 
 
 def make_field_info(annotation):

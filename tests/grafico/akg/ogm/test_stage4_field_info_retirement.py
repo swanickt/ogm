@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import math
-from typing import ClassVar, get_args, get_origin
+from typing import Annotated, ClassVar, Literal, Optional, get_args, get_origin
 
-from pydantic import PrivateAttr, computed_field
+from annotated_types import Gt, Le
+from pydantic import Field, PrivateAttr, TypeAdapter, computed_field
 
 import grafico.akg.ogm.utils as ogm_utils
 from grafico.akg.ogm import (
@@ -12,6 +13,7 @@ from grafico.akg.ogm import (
     GraphBaseModel,
     ObjectProperty,
 )
+from grafico.akg.ogm.core import _translate_core_schema_to_field_spec_components
 
 
 class Stage42Ontology(BaseOntology):
@@ -80,3 +82,51 @@ def test_stage42_canonical_field_spec_still_resolves_after_unpack_helper_removal
 
     assert spec.python_type is Stage42Node
     assert get_origin(computed_spec.python_type) is list
+
+
+def test_stage42_core_schema_translator_handles_nested_annotated_container():
+    annotation = Annotated[
+        Optional[list[Annotated[int, Field(gt=0, le=100)]]],
+        Field(min_length=2, max_length=10),
+    ]
+    adapter = TypeAdapter(annotation)
+
+    python_type, min_card, max_card, constraint_metadata = (
+        _translate_core_schema_to_field_spec_components(
+            field_name="scores",
+            runtime_annotation=annotation,
+            core_schema=adapter.core_schema,
+            is_computed=False,
+        )
+    )
+
+    assert python_type is int
+    assert min_card == 2
+    assert max_card == 10
+    assert Gt(0) in constraint_metadata
+    assert Le(100) in constraint_metadata
+
+
+def test_stage42_core_schema_translator_handles_literal_enum_constraints():
+    annotation = Literal["draft", "done"]
+    adapter = TypeAdapter(annotation)
+
+    python_type, min_card, max_card, constraint_metadata = (
+        _translate_core_schema_to_field_spec_components(
+            field_name="status",
+            runtime_annotation=annotation,
+            core_schema=adapter.core_schema,
+            is_computed=False,
+        )
+    )
+
+    assert python_type is str
+    assert min_card == 1
+    assert max_card == 1
+    enum_constraints = [
+        item
+        for item in constraint_metadata
+        if isinstance(item, ogm_utils.EnumConstraint)
+    ]
+    assert len(enum_constraints) == 1
+    assert tuple(enum_constraints[0].values) == ("draft", "done")
