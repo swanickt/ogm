@@ -183,6 +183,45 @@ def _iter_data_property_values(value: Any) -> tuple[Any, ...]:
     return (value,)
 
 
+def _merge_pulled_field_mappings(*mappings: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep pulled field values in their codec-decoded shape across pull stages."""
+    merged: Dict[str, Any] = {}
+    for mapping in mappings:
+        if mapping:
+            merged.update(mapping)
+    return merged
+
+
+def _constructor_kwargs_from_pulled_fields(
+    owner_cls: type["GraphBaseModel"], fetched: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Only send declared model fields through __init__; computed fields apply later."""
+    model_fields = getattr(owner_cls, "model_fields", {}) or {}
+    return {
+        field_name: value
+        for field_name, value in fetched.items()
+        if field_name in model_fields
+    }
+
+
+def _field_values_equal(
+    left: Any,
+    right: Any,
+    *,
+    spec: Optional[ResolvedFieldSpec] = None,
+) -> bool:
+    if left is ogm_codecs.MISSING or right is ogm_codecs.MISSING:
+        return left is right
+    if spec is not None and spec.uses_ndarray_codec:
+        if left is None or right is None:
+            return left is right
+        try:
+            return bool(np.array_equal(left, right))
+        except (TypeError, ValueError):
+            return False
+    return left == right
+
+
 def _merge_constraint_metadata(*groups: list[Any]) -> list[Any]:
     merged: list[Any] = []
     for group in groups:
@@ -2345,6 +2384,11 @@ Inherits from: GraphBaseModel
         flag_pull: bool,
     ) -> GraphBaseModelT:
         ops = target_clz.get_object_properties()
+        fetched = _merge_pulled_field_mappings(
+            object_properties_dict,
+            data_properties_dict,
+            rdfs_properties_dict,
+        )
 
         # existing_inst must be captured before _add_iri_to_loading() registers a
         # shallow placeholder. Otherwise lookup would hand us the placeholder and
@@ -2370,13 +2414,6 @@ Inherits from: GraphBaseModel
                     recursive_depth,
                     force_overwrite_local,
                 )
-
-            fetched = ogm_utils.build_fetched_mapping(
-                target_clz,
-                object_properties_dict,
-                data_properties_dict,
-                rdfs_properties_dict,
-            )
             inst._update_according_to_fetch(fetched, flag_pull, force_overwrite_local)
             inst._state = ObjectState.LOADED
             inst._exist_in_kg = True
@@ -2384,25 +2421,18 @@ Inherits from: GraphBaseModel
 
         inst = target_clz(
             instance_iri=iri,
-            **rdfs_properties_dict,
-            **object_properties_dict,
-            **data_properties_dict,
+            **_constructor_kwargs_from_pulled_fields(target_clz, fetched),
         )
-        try:
-            fetched = ogm_utils.build_fetched_mapping(
-                target_clz,
-                object_properties_dict,
-                data_properties_dict,
-                rdfs_properties_dict,
-            )
-            inst._update_according_to_fetch(
-                fetched,
-                flag_pull,
-                force_overwrite_local,
-            )
-        except _BEST_EFFORT_GRAPH_ERRORS:
-            # best-effort; proceed even if reconciliation fails
-            pass
+        fetched_graph = ogm_graph_views.build_subject_graph_from_mapping(
+            fetched,
+            iri,
+            target_clz.get_field_specs(),
+            target_clz.rdf_type,
+        )
+        # A new object has no remote baseline yet, so the first pull should
+        # apply fetched graph values directly instead of reconciling against
+        # constructor defaults or computed accessors.
+        inst._apply_subject_graph_to_local(fetched_graph, flag_pull)
         inst._create_cache()
         inst._state = ObjectState.LOADED
         inst._exist_in_kg = True
@@ -2962,27 +2992,52 @@ Inherits from: GraphBaseModel
             field_specs,
         )
 
-        resolved: Dict[str, Set[Any]] = {}
+        resolved: Dict[str, Any] = {}
+
+        def decoded_data_value(
+            graph: Graph,
+            extracted: Dict[str, Any],
+            field: str,
+            spec: Optional[ResolvedFieldSpec],
+        ) -> Any:
+            if field not in extracted:
+                return ogm_codecs.MISSING
+            if spec is None or spec.property_kind != "data":
+                return extracted[field]
+            if spec.uses_rdf_list or spec.uses_ndarray_codec:
+                return self._decode_subject_graph_data_property(graph, spec)
+            return extracted[field]
 
         def resolve_field(field: str):
             spec = field_specs.get(field)
-            # Preserve tuple-annotated data properties exactly (no set semantics)
-            if ogm_utils.is_tuple_field(self.__class__, field):
-                fetched_val = fv_fetched.get(field)
-                cached_val = fv_cached.get(field)
-                local_val = fv_local.get(field)
+            if (
+                spec is not None
+                and spec.property_kind == "data"
+                and (spec.uses_rdf_list or spec.uses_ndarray_codec)
+            ):
+                fetched_val = decoded_data_value(fetched_graph, fv_fetched, field, spec)
+                cached_val = decoded_data_value(cached_graph, fv_cached, field, spec)
+                local_val = decoded_data_value(local_graph, fv_local, field, spec)
 
                 # If the fetched KG has no value for this tuple field, leave local unchanged
-                if fetched_val is None:
+                if fetched_val is ogm_codecs.MISSING:
                     return
 
-                if fetched_val == cached_val:
-                    resolved[field] = local_val
-                    return
-                if local_val == cached_val:
+                # Without a cached remote view there is no trustworthy baseline
+                # for scalar-like data properties, so the first pull should
+                # adopt the fetched value directly.
+                if cached_val is ogm_codecs.MISSING:
                     resolved[field] = fetched_val
                     return
-                if local_val != fetched_val:
+
+                if _field_values_equal(fetched_val, cached_val, spec=spec):
+                    if local_val is not ogm_codecs.MISSING:
+                        resolved[field] = local_val
+                    return
+                if _field_values_equal(local_val, cached_val, spec=spec):
+                    resolved[field] = fetched_val
+                    return
+                if not _field_values_equal(local_val, fetched_val, spec=spec):
                     if not force_overwrite_local:
                         # include predicate IRI in message if available
                         prop_iri = None
@@ -2997,22 +3052,21 @@ Inherits from: GraphBaseModel
                             f"Remote: {fetched_val}\nLocal : {local_val}\nCached: {cached_val}"
                         )
                         raise Exception(msg)
-                    else:
-                        prop_iri = None
-                        if (
-                            hasattr(self.__class__, "__irirefs__")
-                            and self.__class__.__irirefs__
-                        ):
-                            prop_iri = self.__class__.__irirefs__.get(field)
-                        iri_part = prop_iri if prop_iri else field
-                        warnings.warn(
-                            "The remote changes in knowledge graph conflicts with local changes "
-                            f"for {self.instance_iri} {iri_part} but is now overwritten by the remote changes:\n"
-                            f"Objects appeared in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {local_val}\n"
-                            f"Objects cached in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {cached_val}"
-                        )
-                        resolved[field] = fetched_val
-                else:
+                    prop_iri = None
+                    if (
+                        hasattr(self.__class__, "__irirefs__")
+                        and self.__class__.__irirefs__
+                    ):
+                        prop_iri = self.__class__.__irirefs__.get(field)
+                    iri_part = prop_iri if prop_iri else field
+                    warnings.warn(
+                        "The remote changes in knowledge graph conflicts with local changes "
+                        f"for {self.instance_iri} {iri_part} but is now overwritten by the remote changes:\n"
+                        f"Objects appeared in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {local_val}\n"
+                        f"Objects cached in the local BUT ARE NOW OVERWRITTEN BY THE REMOTE VALUES: {cached_val}"
+                    )
+                    resolved[field] = fetched_val
+                elif local_val is not ogm_codecs.MISSING:
                     resolved[field] = local_val
                 return
 
