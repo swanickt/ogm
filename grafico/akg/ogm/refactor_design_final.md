@@ -1219,26 +1219,30 @@ field name -> ResolvedFieldSpec -> codec -> TypeAdapter validation -> assign/exp
   six in-memory `RdflibClient` workloads:
   `scalar_round_trip`, `tuple_round_trip`, `ndarray_round_trip`,
   `recursive_pull_round_trip`, `recursive_diff`, and `ontology_export`.
-- **Measurement procedure:** for each workload, record one `cold` run, then run
-  `5` warmup iterations and `25` measured iterations, and report warm `p50`,
-  warm `p95`, warm `min`, and warm `max`. Runs are only comparable when they
-  use the same machine, Python version, dependency set, and benchmark inputs.
+- **Measurement procedure:** for each workload, record two cold metrics:
+  `backend-cold` (backend cold, OGM pre-warmed) and `ogm-cold` (backend warm,
+  OGM cold). Then run `5` warmup iterations and `25` measured iterations, and
+  report warm `p50`, warm `p95`, warm `min`, and warm `max`. Runs are only
+  comparable when they use the same machine, Python version, dependency set,
+  and benchmark inputs.
 - **Primary regression gate:** warm-path numbers are the release gate.
   For every workload, warm `p50` must stay within
   `max(baseline * 1.10, baseline + 0.5 ms)` and warm `p95` must stay within
   `max(baseline * 1.15, baseline + 1.0 ms)`, unless the regression is
   explicitly accepted in exchange for a major maintainability gain.
-- **Cold-path interpretation:** cold timings are tracked separately because
-  centralizing `_ensure_model_ready()` may legitimately shift first-call cost.
-  Cold-path regressions above roughly `25%` should be called out explicitly,
-  but warm-path regressions are the main pass/fail criterion.
+- **Cold-path interpretation:** cold timings are split because backend/parser
+  initialization and OGM/model-spec initialization have different causes and
+  different remediation paths. `backend-cold` is mainly diagnostic for rdflib
+  parser/startup churn; `ogm-cold` is the OGM-first-call number worth tracking
+  during refactors. Cold-path regressions above roughly `25%` should be called
+  out explicitly, but warm-path regressions are the main pass/fail criterion.
 - **Scope note:** this baseline intentionally measures the local Python/OGM
   layer with `RdflibClient`; remote triple-store network latency is out of
   scope for this refactor.
 - **Memory growth:** per-field `TypeAdapter` and `ResolvedFieldSpec` caching
   should not produce pathological class-load memory growth for large ontologies.
 
-#### Current baseline snapshot (2026-03-18)
+#### Current baseline snapshot (2026-03-18, pre-split harness)
 
 The following formal baseline was generated on a local development machine
 with:
@@ -1247,10 +1251,10 @@ with:
 ./.venv/bin/python -m evals.ogm.timing_baseline --warmup 5 --iterations 25 --fresh-process-runs 3
 ```
 
-These numbers are the median aggregate from three fresh-process benchmark runs.
-They are stored here as the starting comparison point for this refactor. They
-are only valid for same-machine / same-env comparisons and should be replaced
-or supplemented if the benchmark harness changes.
+These numbers are the median aggregate from three fresh-process benchmark runs
+captured before the harness split cold timings into `backend-cold` and
+`ogm-cold`. They remain useful as historical provenance, but same-machine
+comparisons against newer runs should prefer the new split-cold report format.
 
 | case | cold ms | warm p50 ms | warm p95 ms | warm min ms | warm max ms |
 | --- | ---: | ---: | ---: | ---: | ---: |

@@ -43,13 +43,16 @@ class BenchmarkCase:
     name: str
     description: str
     operation: Callable[[], int]
+    model_classes: tuple[type[GraphBaseModel], ...] = ()
+    uses_backend: bool = True
 
 
 @dataclass(frozen=True)
 class BenchmarkResult:
     name: str
     description: str
-    cold_ns: int
+    backend_cold_ns: int | None
+    ogm_cold_ns: int
     warm_p50_ns: int
     warm_p95_ns: int
     warm_min_ns: int
@@ -70,6 +73,15 @@ def _median_int(values: Sequence[int]) -> int:
     if not values:
         raise ValueError("median requires at least one value")
     return int(median(values))
+
+
+def _median_optional_int(values: Sequence[int | None]) -> int | None:
+    present = [value for value in values if value is not None]
+    if not present:
+        return None
+    if len(present) != len(values):
+        raise ValueError("optional median does not support mixed null/non-null values")
+    return _median_int(present)
 
 
 SCALAR_BASE_URL = "https://example.org/"
@@ -360,39 +372,122 @@ def _run_ontology_export() -> int:
     return len(graph)
 
 
+def _warm_rdflib_backend() -> None:
+    client = RdflibClient()
+    update = (
+        "DELETE { } INSERT { <https://example.org/warm/s> "
+        '<https://example.org/warm/p> "x" . } WHERE {}'
+    )
+    client.update(update)
+    client.query(
+        "SELECT ?o WHERE { <https://example.org/warm/s> "
+        "<https://example.org/warm/p> ?o . }"
+    )
+
+
+def _warm_case_ogm(case: BenchmarkCase) -> None:
+    for model_cls in case.model_classes:
+        model_cls._ensure_model_ready()
+
+
+def _invalidate_case_ogm(case: BenchmarkCase) -> None:
+    for model_cls in case.model_classes:
+        model_cls._invalidate_model_ready()
+
+
 def build_default_cases() -> list[BenchmarkCase]:
     return [
         BenchmarkCase(
             name="scalar_round_trip",
             description="Push and pull a scalar-heavy instance via RdflibClient.",
             operation=_run_scalar_round_trip,
+            model_classes=(ScalarCarrier,),
         ),
         BenchmarkCase(
             name="tuple_round_trip",
             description="Push and pull tuple fields encoded as rdf:List.",
             operation=_run_tuple_round_trip,
+            model_classes=(TupleCarrier,),
         ),
         BenchmarkCase(
             name="ndarray_round_trip",
             description="Push and pull a numpydantic NDArray literal payload.",
             operation=_run_ndarray_round_trip,
+            model_classes=(NdArrayCarrier,),
         ),
         BenchmarkCase(
             name="recursive_pull_round_trip",
             description="Push and recursively pull a nested object graph.",
             operation=_run_recursive_pull_round_trip,
+            model_classes=(RecursiveA, RecursiveB, RecursiveC, RecursiveD),
         ),
         BenchmarkCase(
             name="recursive_diff",
             description="Compute recursive diff graphs from a loaded object graph.",
             operation=_run_recursive_diff,
+            model_classes=(RecursiveA, RecursiveB, RecursiveC, RecursiveD),
         ),
         BenchmarkCase(
             name="ontology_export",
             description="Export a dedicated benchmark ontology TBox graph.",
             operation=_run_ontology_export,
+            model_classes=(ExportLeaf, ExportNode, ExportRoot),
+            uses_backend=False,
         ),
     ]
+
+
+def _case_map() -> dict[str, BenchmarkCase]:
+    cases = build_default_cases()
+    return {case.name: case for case in cases}
+
+
+def _select_cases(case_names: Sequence[str] | None = None) -> list[BenchmarkCase]:
+    cases = build_default_cases()
+    case_map = {case.name: case for case in cases}
+
+    if case_names is None:
+        return cases
+
+    missing = sorted(set(case_names) - set(case_map))
+    if missing:
+        raise ValueError(f"unknown benchmark case(s): {', '.join(missing)}")
+    return [case_map[name] for name in case_names]
+
+
+def _measure_cold_layer_once(case: BenchmarkCase, layer: str) -> int:
+    if layer == "backend":
+        _warm_case_ogm(case)
+    elif layer == "ogm":
+        if case.uses_backend:
+            _warm_rdflib_backend()
+    else:
+        raise ValueError(f"unknown cold layer: {layer}")
+
+    return _time_once(case.operation)
+
+
+def _measure_cold_layer_in_subprocess(case: BenchmarkCase, layer: str) -> int:
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "evals.ogm.timing_baseline",
+            "--_measure-cold-case",
+            case.name,
+            "--_cold-layer",
+            layer,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            "isolated cold benchmark run failed with exit code "
+            f"{completed.returncode}\nstdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+        )
+    return int(completed.stdout.strip())
 
 
 def run_benchmark_suite(
@@ -400,20 +495,19 @@ def run_benchmark_suite(
     warmup_iterations: int = 5,
     measured_iterations: int = 25,
 ) -> list[BenchmarkResult]:
-    cases = build_default_cases()
-    case_map = {case.name: case for case in cases}
-
-    if case_names is None:
-        selected_cases = cases
-    else:
-        missing = sorted(set(case_names) - set(case_map))
-        if missing:
-            raise ValueError(f"unknown benchmark case(s): {', '.join(missing)}")
-        selected_cases = [case_map[name] for name in case_names]
+    selected_cases = _select_cases(case_names)
 
     results: list[BenchmarkResult] = []
     for case in selected_cases:
-        cold_ns = _time_once(case.operation)
+        backend_cold_ns = None
+        if case.uses_backend:
+            backend_cold_ns = _measure_cold_layer_in_subprocess(case, "backend")
+        ogm_cold_ns = _measure_cold_layer_in_subprocess(case, "ogm")
+
+        if case.uses_backend:
+            _warm_rdflib_backend()
+        _invalidate_case_ogm(case)
+        _warm_case_ogm(case)
         for _ in range(warmup_iterations):
             case.operation()
         samples = [_time_once(case.operation) for _ in range(measured_iterations)]
@@ -421,7 +515,8 @@ def run_benchmark_suite(
             BenchmarkResult(
                 name=case.name,
                 description=case.description,
-                cold_ns=cold_ns,
+                backend_cold_ns=backend_cold_ns,
+                ogm_cold_ns=ogm_cold_ns,
                 warm_p50_ns=percentile_nearest_rank(samples, 0.50),
                 warm_p95_ns=percentile_nearest_rank(samples, 0.95),
                 warm_min_ns=min(samples),
@@ -457,7 +552,10 @@ def aggregate_benchmark_runs(
             BenchmarkResult(
                 name=template.name,
                 description=template.description,
-                cold_ns=_median_int([result.cold_ns for result in aligned]),
+                backend_cold_ns=_median_optional_int(
+                    [result.backend_cold_ns for result in aligned]
+                ),
+                ogm_cold_ns=_median_int([result.ogm_cold_ns for result in aligned]),
                 warm_p50_ns=_median_int([result.warm_p50_ns for result in aligned]),
                 warm_p95_ns=_median_int([result.warm_p95_ns for result in aligned]),
                 warm_min_ns=_median_int([result.warm_min_ns for result in aligned]),
@@ -469,10 +567,12 @@ def aggregate_benchmark_runs(
 
 
 def _result_from_dict(data: dict[str, int | str]) -> BenchmarkResult:
+    backend_cold = data.get("backend_cold_ns")
     return BenchmarkResult(
         name=str(data["name"]),
         description=str(data["description"]),
-        cold_ns=int(data["cold_ns"]),
+        backend_cold_ns=None if backend_cold is None else int(backend_cold),
+        ogm_cold_ns=int(data["ogm_cold_ns"]),
         warm_p50_ns=int(data["warm_p50_ns"]),
         warm_p95_ns=int(data["warm_p95_ns"]),
         warm_min_ns=int(data["warm_min_ns"]),
@@ -539,6 +639,12 @@ def _ns_to_ms(value_ns: int) -> float:
     return round(value_ns / 1_000_000, 3)
 
 
+def _format_ns_ms(value_ns: int | None) -> str:
+    if value_ns is None:
+        return "n/a"
+    return f"{_ns_to_ms(value_ns):.3f}"
+
+
 def format_markdown_report(
     results: Sequence[BenchmarkResult],
     warmup_iterations: int,
@@ -556,15 +662,16 @@ def format_markdown_report(
     lines.extend(
         [
             "",
-            "| case | cold ms | warm p50 ms | warm p95 ms | warm min ms | warm max ms |",
-            "| --- | ---: | ---: | ---: | ---: | ---: |",
+            "| case | backend-cold ms | ogm-cold ms | warm p50 ms | warm p95 ms | warm min ms | warm max ms |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     for result in results:
         lines.append(
-            "| {name} | {cold:.3f} | {p50:.3f} | {p95:.3f} | {min_:.3f} | {max_:.3f} |".format(
+            "| {name} | {backend_cold} | {ogm_cold} | {p50:.3f} | {p95:.3f} | {min_:.3f} | {max_:.3f} |".format(
                 name=result.name,
-                cold=_ns_to_ms(result.cold_ns),
+                backend_cold=_format_ns_ms(result.backend_cold_ns),
+                ogm_cold=_format_ns_ms(result.ogm_cold_ns),
                 p50=_ns_to_ms(result.warm_p50_ns),
                 p95=_ns_to_ms(result.warm_p95_ns),
                 min_=_ns_to_ms(result.warm_min_ns),
@@ -591,7 +698,8 @@ def format_text_report(
     for result in results:
         lines.append(
             (
-                f"{result.name}: cold={_ns_to_ms(result.cold_ns):.3f} ms, "
+                f"{result.name}: backend-cold={_format_ns_ms(result.backend_cold_ns)} ms, "
+                f"ogm-cold={_format_ns_ms(result.ogm_cold_ns)} ms, "
                 f"warm p50={_ns_to_ms(result.warm_p50_ns):.3f} ms, "
                 f"warm p95={_ns_to_ms(result.warm_p95_ns):.3f} ms, "
                 f"min={_ns_to_ms(result.warm_min_ns):.3f} ms, "
@@ -611,6 +719,17 @@ def _write_json(path: Path, results: Sequence[BenchmarkResult]) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run OGM timing baseline benchmarks.")
     parser.add_argument(
+        "--_measure-cold-case",
+        dest="measure_cold_case",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--_cold-layer",
+        dest="cold_layer",
+        choices=("backend", "ogm"),
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
         "--case",
         action="append",
         dest="case_names",
@@ -629,6 +748,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--json-out", type=Path)
     parser.add_argument("--markdown-out", type=Path)
     args = parser.parse_args(argv)
+
+    if args.measure_cold_case is not None:
+        if args.cold_layer is None:
+            raise ValueError("--_cold-layer is required with --_measure-cold-case")
+        case = _case_map()[args.measure_cold_case]
+        print(_measure_cold_layer_once(case, args.cold_layer))
+        return 0
 
     if args.fresh_process_runs > 1:
         results = run_fresh_process_benchmark_suite(
