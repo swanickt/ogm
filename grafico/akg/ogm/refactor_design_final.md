@@ -373,7 +373,7 @@ to have no readers.
 | Stage 0 | Completed | Characterization coverage added and passing |
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
-| Stage 3 | Next | Unified spec/codec/`TypeAdapter` path pending |
+| Stage 3 | In progress | Stage 3.1 graph export unified; Stage 3.2 apply path next |
 | Stage 4 | Not started | Cleanup and helper retirement pending |
 
 Implementation snapshot for collaborators:
@@ -427,6 +427,17 @@ Implementation snapshot for collaborators:
 - A dedicated Stage 2.2 regression suite now exists at
   `tests/grafico/akg/ogm/test_stage2_pull_codecs.py`, covering helper-method
   extraction, pull-time codec routing, and the remote tuple fallback path.
+- Stage 3.1 production refactor is now implemented in the working tree:
+  `GraphBaseModel.graph()` no longer hand-rolls object/literal/tuple/NDArray
+  export. It now collects a subject mapping from live field values and
+  delegates to `graph_views.build_subject_graph_from_mapping(...)`.
+- Stage 3.1 preserves the computed-NDArray backing-store fallback for
+  read-only computed fields, while making instance export share the same
+  codec-owned encoding boundary as reconciliation.
+- A dedicated Stage 3.1 regression suite now exists at
+  `tests/grafico/akg/ogm/test_stage3_graph_export.py`, covering graph-builder
+  parity, the instance-level empty-tuple `RDF.nil` case, and appending into an
+  existing graph object.
 
 Validation snapshot as of 2026-03-19:
 
@@ -438,14 +449,17 @@ Validation snapshot as of 2026-03-19:
   → `3 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage2_pull_codecs.py -q`
   → `3 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage3_graph_export.py -q`
+  → `3 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `347 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `350 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
-This means the project has completed Stage 2 with the full OGM regression
-baseline still intact, and is ready to start Stage 3 path unification work.
+This means the project has completed Stage 2 and the first Stage 3 slice, with
+the full OGM regression baseline still intact, and is ready to continue into
+Stage 3.2 apply-path unification.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -562,6 +576,18 @@ each.
 ### Stage 3 — Unify Paths + TypeAdapter
 
 **Goal:** Make all execution paths use the same spec → codec → validate flow.
+
+Execution note as of 2026-03-19:
+
+- **Stage 3.1 [Completed]**: refactor `graph()` so it exports through a
+  spec-driven subject mapping plus
+  `graph_views.build_subject_graph_from_mapping(...)`, preserving the
+  computed-NDArray backing-store fallback and locking the instance-level empty
+  tuple `RDF.nil` behavior with
+  `tests/grafico/akg/ogm/test_stage3_graph_export.py`.
+- **Stage 3.2 [Next]**: refactor `_apply_subject_graph_to_local()` to use the
+  same spec/codec boundary and start retiring inline
+  `coerce_scalar()`/`shape_from_annotation()` behavior from the apply path.
 
 Tasks:
 
