@@ -94,11 +94,13 @@ def test_stage42_field_spec_exposes_stable_shape_without_annotation_analysis():
     assert "is_container" not in type(spec).__dataclass_fields__
     assert "uses_rdf_list" not in type(spec).__dataclass_fields__
     assert "uses_ndarray_codec" not in type(spec).__dataclass_fields__
+    assert "object_target_cls" not in type(spec).__dataclass_fields__
     assert spec.is_container is True
     assert spec.codec_kind == "object"
     assert spec.ndarray_annotation is None
     assert spec.container_origin is list
     assert spec.element_annotation is Stage42Node
+    assert spec.object_target_cls is Stage42Node
     assert spec.union_member_annotations == ()
 
     assert not hasattr(union_spec, "annotation_analysis")
