@@ -374,7 +374,7 @@ to have no readers.
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
-| Stage 4 | In progress | Stage 4.1 helper retirement, Stage 4.2 field-info/facade retirement, and Stage 4.3a core-schema field-spec translation landed; broader cleanup still pending |
+| Stage 4 | In progress | Stage 4.1 helper retirement, Stage 4.2 field-info/facade retirement, Stage 4.3a core-schema field-spec translation, and Stage 4.3b1 public-utils cleanup landed; broader cleanup still pending |
 
 Implementation snapshot for collaborators:
 
@@ -519,6 +519,20 @@ Implementation snapshot for collaborators:
   absence of the old unpack helpers and legacy field-info facade while checking
   that canonical `ResolvedFieldSpec` access still exposes the expected mapped
   field semantics.
+- Stage 4.3b1 production cleanup is now also implemented in the working tree:
+  `utils.cast_python_to_xsd()` no longer copies `rdflib.term._GenericPythonToXSDRules`.
+  It now uses an explicit public mapping for the project-supported Python
+  scalar types, and `utils.is_ndarray_annotation()` has been reduced to a
+  direct structural check over `Annotated`, `Union`/`Optional`, `NDArrayMeta`,
+  bare `NDArray`, and `np.ndarray`.
+- A dedicated Stage 4.3b1 regression suite now exists at
+  `tests/grafico/akg/ogm/test_stage4_utils_cleanup.py`, and
+  `tests/grafico/akg/ogm/test_py_ndarray.py` now also locks that
+  `is_ndarray_annotation()` no longer uses `repr()` string matching.
+- `to_set()` simplification and `RelationshipMetaclass` removal are explicitly
+  still pending. `to_set()` was not reduced in this slice because there are
+  still reconciliation/diff call sites in `core.py` that would need to move off
+  ndarray-like singleton handling first.
 
 Validation snapshot as of 2026-03-19:
 
@@ -542,8 +556,12 @@ Validation snapshot as of 2026-03-19:
   → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_field_info_retirement.py -q`
   → `5 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage4_utils_cleanup.py -q`
+  → `1 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_py_ndarray.py -k "is_ndarray_annotation" -q`
+  → `4 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `364 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `367 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/matter/test_conceptual_atoms.py -k "pbc_pull_from_kg_rdflib or pull_from_kg_pbc_ndarray_roundtrip" -q`
   → `2 passed`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
@@ -551,8 +569,8 @@ Validation snapshot as of 2026-03-19:
   currently `80%`
 
 This means the project has completed Stage 2, all of Stage 3, and the first
-three Stage 4 cleanup slices, with the full OGM regression baseline still
-intact, and is ready to continue into the remaining broader cleanup work.
+four Stage 4 cleanup slices/sub-slices, with the full OGM regression baseline
+still intact, and is ready to continue into the remaining broader cleanup work.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -734,9 +752,13 @@ Execution note as of 2026-03-19:
   canonical field-spec source is now Pydantic's own schema compilation rather
   than duplicated local typing-walk logic, and the translator owns the
   remaining compatibility projections needed by OGM.
-- **Stage 4.3b [Next]**: continue with broader cleanup items such as
-  `_PY_TO_XSD_RULES`, broad exception narrowing, and remaining dead
-  compatibility scaffolding.
+- **Stage 4.3b1 [Completed]**: replace the rdflib-private `_PY_TO_XSD_RULES`
+  copy with an explicit public datatype mapping, and simplify
+  `is_ndarray_annotation()` so it no longer relies on broad exception handling
+  or `repr()` string matching.
+- **Stage 4.3b2 [Next]**: continue with the remaining cleanup items such as
+  `to_set()` call-site reduction, `RelationshipMetaclass` removal, broad
+  exception narrowing, and remaining dead compatibility scaffolding.
 
 Tasks:
 
