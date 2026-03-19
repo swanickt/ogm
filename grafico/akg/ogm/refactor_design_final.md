@@ -374,7 +374,7 @@ to have no readers.
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
-| Stage 4 | In progress | Stage 4.1 public helper retirement landed; remaining cleanup and helper deletion still pending |
+| Stage 4 | In progress | Stage 4.1 public helper retirement and Stage 4.2 field-info/facade retirement landed; broader cleanup still pending |
 
 Implementation snapshot for collaborators:
 
@@ -390,13 +390,15 @@ Implementation snapshot for collaborators:
   `grafico/akg/ogm/field_spec.py` defines `ResolvedFieldSpec`, and
   `GraphBaseModel` now owns `_ensure_model_ready()`, `_invalidate_model_ready()`,
   `__field_spec_cache__`, `get_field_spec()`, and `get_field_specs()`.
-- `get_field_info_for_ogm()` is now a compatibility facade over the canonical
-  field spec, and direct internal `model_rebuild(force=True)` call sites in OGM
-  have been collapsed to `_ensure_model_ready()`.
+- Direct internal `model_rebuild(force=True)` call sites in OGM have been
+  collapsed to `_ensure_model_ready()`. Stage 4.2 later removed the temporary
+  `get_field_info_for_ogm()` compatibility facade and the dead
+  `__field_info_cache__`, so internal callers now use the canonical field-spec
+  API directly.
 - A dedicated Stage 1 regression suite now exists at
   `tests/grafico/akg/ogm/test_stage1_field_spec.py`, covering declared fields,
-  computed fields, compatibility-facade parity, one-shot readiness rebuilds,
-  and dynamic `create_model(...)` models.
+  computed fields, canonical spec values, one-shot readiness rebuilds,
+  inherited forward-reference behavior, and dynamic `create_model(...)` models.
 - Stage 2 is now being executed as two smaller milestones for red/green TDD:
   Stage 2.1 (codecs + spec-driven `graph_views`) and Stage 2.2
   (`pull_from_kg()` decomposition + pull-time codec routing).
@@ -487,6 +489,18 @@ Implementation snapshot for collaborators:
   `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`, locking the
   absence of the old public helper names and the continued presence of the
   private legacy implementations.
+- Stage 4.2 production cleanup is now also implemented in the working tree:
+  `unpack_field_info()` and `unpack_computed_field_info()` no longer exist as
+  public `utils` helpers; only the private legacy names remain for
+  characterization coverage. `GraphBaseModel.get_field_info_for_ogm()`,
+  `__field_info_cache__`, and the stale `_process_field_info_cache()` name have
+  all been removed in favor of `get_field_spec()` and
+  `_hydrate_field_spec_cache()`.
+- A dedicated Stage 4.2 regression suite now exists at
+  `tests/grafico/akg/ogm/test_stage4_field_info_retirement.py`, locking the
+  absence of the old unpack helpers and legacy field-info facade while checking
+  that canonical `ResolvedFieldSpec` access still exposes the expected mapped
+  field semantics.
 
 Validation snapshot as of 2026-03-19:
 
@@ -508,16 +522,18 @@ Validation snapshot as of 2026-03-19:
   → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_helper_retirement.py -q`
   → `2 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage4_field_info_retirement.py -q`
+  → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `359 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `361 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
 This means the project has completed Stage 2, all of Stage 3, and the first
-Stage 4 cleanup slice, with the full OGM regression baseline still intact, and
-is ready to continue into the remaining Stage 4 helper deletion and general
-cleanup work.
+two Stage 4 cleanup slices, with the full OGM regression baseline still
+intact, and is ready to continue into the remaining Stage 4 helper deletion and
+general cleanup work.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -687,10 +703,15 @@ Execution note as of 2026-03-19:
   `shape_object_property()` is now deleted, and the two remaining legacy
   helpers exist only under private names for internal characterization
   coverage, locked by `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`.
-- **Stage 4.2 [Next]**: continue helper retirement on the remaining
-  compatibility helpers such as `unpack_field_info()`,
-  `unpack_computed_field_info()`, and eventually `get_field_info_for_ogm()`,
-  while keeping Stage 0 characterization coverage green.
+- **Stage 4.2 [Completed]**: retire the remaining public field-info helper
+  surface. `unpack_field_info()` and `unpack_computed_field_info()` now exist
+  only as private legacy helpers for characterization tests, while
+  `get_field_info_for_ogm()`, the dead `__field_info_cache__`, and the stale
+  `_process_field_info_cache()` naming have been removed in favor of
+  `get_field_spec()` and `_hydrate_field_spec_cache()`.
+- **Stage 4.3 [Next]**: continue with broader cleanup items such as private
+  typing imports, `_PY_TO_XSD_RULES`, broad exception narrowing, and remaining
+  dead compatibility scaffolding.
 
 Tasks:
 
@@ -704,7 +725,7 @@ Tasks:
 6. Narrow ~50 `except Exception` catches to specific types.
 7. Remove `RelationshipMetaclass` (move remaining logic to `__init_subclass__`).
 8. Remove `get_field_info_for_ogm()` compatibility facade if all callers have
-   migrated to `get_field_spec()`.
+   migrated to `get_field_spec()`. Completed in Stage 4.2.
 
 **Success condition:** All Stage 0 tests still pass. `utils.py` is reduced
 from ~1562 to ~600 lines. No private typing imports remain. No copied rdflib
