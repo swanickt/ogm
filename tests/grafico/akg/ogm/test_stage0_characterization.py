@@ -438,6 +438,14 @@ def test_stage0_multi_inheritance_override_characterization():
     assert child_spec.container_origin is list
 
 
+def test_stage0_analyze_annotation_collects_object_union_targets():
+    direct_analysis = analyze_annotation(Stage0TypeX | Stage0TypeY | None)
+    container_analysis = analyze_annotation(list[Stage0TypeX | Stage0TypeY])
+
+    assert direct_analysis.object_target_types == (Stage0TypeX, Stage0TypeY)
+    assert container_analysis.object_target_types == (Stage0TypeX, Stage0TypeY)
+
+
 class Stage0RoundTripOntology(BaseOntology):
     base_url: ClassVar[str] = "https://example.org/"
     namespace: ClassVar[str] = "stage0-roundtrip"

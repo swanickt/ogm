@@ -655,6 +655,7 @@ class AnnotationAnalysis(BaseModel):
     - is_optional: True if Union[..., None]
     - union_args: the non-None args for Union; empty tuple otherwise
     - is_ndarray: True if the annotation denotes an NDArray
+    - object_target_types: Graph-model target branches discovered from the annotation
     """
 
     is_container: bool
@@ -663,6 +664,54 @@ class AnnotationAnalysis(BaseModel):
     is_optional: bool
     union_args: Tuple[Any, ...]
     is_ndarray: bool
+    object_target_types: Tuple[type[Any], ...]
+
+
+def _collect_object_target_types(ann: Any) -> Tuple[type[Any], ...]:
+    collected: list[type[Any]] = []
+
+    def visit(current: Any) -> None:
+        origin = get_origin(current)
+        if origin is Annotated:
+            args = get_args(current) or ()
+            if args:
+                visit(args[0])
+            return
+
+        if introspection.is_union_origin(origin):
+            for arg in get_args(current):
+                if arg is type(None):
+                    continue
+                visit(arg)
+            return
+
+        if origin in (list, set, frozenset):
+            args = get_args(current) or ()
+            if args:
+                visit(args[0])
+            return
+
+        if origin is tuple:
+            for arg in get_args(current):
+                if arg is Ellipsis:
+                    continue
+                visit(arg)
+            return
+
+        if (
+            isinstance(current, type)
+            and issubclass(current, BaseModel)
+            and hasattr(current, "rdf_type")
+            and current not in collected
+        ):
+            collected.append(current)
+
+    try:
+        visit(ann)
+    except (AttributeError, TypeError, ValueError):
+        return ()
+
+    return tuple(collected)
 
 
 def analyze_annotation(ann: Any) -> AnnotationAnalysis:
@@ -716,6 +765,7 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
                 if et_args:
                     union_args = et_args
         ndarray_flag = is_ndarray_annotation(original)
+        object_target_types = _collect_object_target_types(original)
 
         return AnnotationAnalysis(
             is_container=is_container,
@@ -724,6 +774,7 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
             is_optional=is_optional,
             union_args=union_args,
             is_ndarray=ndarray_flag,
+            object_target_types=object_target_types,
         )
     except (AttributeError, TypeError, ValueError):
         # Conservative fallback: scalar, non-optional, not ndarray
@@ -734,4 +785,5 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
             is_optional=False,
             union_args=(),
             is_ndarray=is_ndarray_annotation(ann),
+            object_target_types=(),
         )

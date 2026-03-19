@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from pydantic import PrivateAttr, computed_field
 from rdflib import Graph, URIRef
@@ -75,6 +75,20 @@ class Stage33Dog(GraphBaseModel):
 @Stage33Ontology.irirefs(pet=Stage33PetProp)
 class Stage33UnionHolder(GraphBaseModel):
     pet: Stage33Cat | Stage33Dog | None = None
+
+
+class Stage33CountingClient(RdflibClient):
+    def __init__(self, store: Graph):
+        super().__init__(store)
+        self.get_outgoing_calls: list[set[str]] = []
+
+    def get_outgoing_and_attributes(
+        self,
+        node_iris: set[str],
+    ) -> dict[str, dict[str, set[Any]]]:
+        normalized = set(node_iris)
+        self.get_outgoing_calls.append(normalized)
+        return super().get_outgoing_and_attributes(normalized)
 
 
 def test_stage33_pull_object_properties_route_through_codec_not_shape_helper(
@@ -183,6 +197,18 @@ def test_stage33_pull_object_union_preserves_shallow_target_type():
     assert pulled.pet._state == ObjectState.SHALLOW
 
 
+def test_stage33_resolve_target_class_accepts_allowed_roots():
+    props = {RDF.type.toPython(): {Stage33Dog.rdf_type}}
+
+    resolved = Stage33UnionHolder._resolve_target_class(
+        "https://example.org/stage33/dog",
+        props,
+        allowed_roots=(Stage33Cat, Stage33Dog),
+    )
+
+    assert resolved is Stage33Dog
+
+
 def test_stage33_pull_object_union_recurses_through_concrete_target_type():
     KnowledgeGraph.clear_object_lookup()
     holder_iri = "https://example.org/stage33/union-holder-recursive"
@@ -204,3 +230,35 @@ def test_stage33_pull_object_union_recurses_through_concrete_target_type():
     assert pulled.pet.instance_iri == dog_iri
     assert pulled.pet.breed == "akita"
     assert pulled.pet._state == ObjectState.LOADED
+
+
+def test_stage33_pull_object_union_batches_target_prefetch():
+    KnowledgeGraph.clear_object_lookup()
+    holder_a_iri = "https://example.org/stage33/union-holder-a"
+    holder_b_iri = "https://example.org/stage33/union-holder-b"
+    dog_a_iri = "https://example.org/stage33/dog-a"
+    dog_b_iri = "https://example.org/stage33/dog-b"
+
+    g = Graph()
+    g.add((URIRef(holder_a_iri), RDF.type, URIRef(Stage33UnionHolder.rdf_type)))
+    g.add((URIRef(holder_b_iri), RDF.type, URIRef(Stage33UnionHolder.rdf_type)))
+    g.add((URIRef(dog_a_iri), RDF.type, URIRef(Stage33Dog.rdf_type)))
+    g.add((URIRef(dog_b_iri), RDF.type, URIRef(Stage33Dog.rdf_type)))
+    g.add(
+        (URIRef(holder_a_iri), URIRef(Stage33PetProp.predicate_iri), URIRef(dog_a_iri))
+    )
+    g.add(
+        (URIRef(holder_b_iri), URIRef(Stage33PetProp.predicate_iri), URIRef(dog_b_iri))
+    )
+
+    client = Stage33CountingClient(g)
+    pulled = Stage33UnionHolder.pull_from_kg(
+        [holder_a_iri, holder_b_iri],
+        client,
+        recursive_depth=0,
+    )
+
+    assert {inst.instance_iri for inst in pulled} == {holder_a_iri, holder_b_iri}
+    assert len(client.get_outgoing_calls) == 2
+    assert client.get_outgoing_calls[0] == {holder_a_iri, holder_b_iri}
+    assert client.get_outgoing_calls[1] == {dog_a_iri, dog_b_iri}

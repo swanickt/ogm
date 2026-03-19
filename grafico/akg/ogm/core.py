@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import (
     TYPE_CHECKING,
     Any,
-    Annotated,
     Callable,
     ClassVar,
     Dict,
@@ -16,7 +15,6 @@ from typing import (
     TypeVar,
     Union,
     cast,
-    get_args,
     get_origin,
 )
 from typing import Literal as TypingLiteral
@@ -90,7 +88,6 @@ from rdflib.collection import Collection
 from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
 from rdflib.compare import graph_diff
 from annotated_types import Ge, Gt, Le, Lt, MaxLen, MinLen
-from typing_inspection import introspection
 
 from grafico.akg.ogm.exceptions import (
     FieldProcessingError,
@@ -205,72 +202,6 @@ def _constructor_kwargs_from_pulled_fields(
         for field_name, value in fetched.items()
         if field_name in model_fields
     }
-
-
-def _collect_object_target_classes(
-    annotation: Any,
-) -> tuple[type["GraphBaseModel"], ...]:
-    """Keep object-property target metadata on the spec instead of re-unpacking it downstream."""
-
-    collected: list[type["GraphBaseModel"]] = []
-
-    def visit(current: Any) -> None:
-        origin = get_origin(current)
-        if origin is Annotated:
-            args = get_args(current) or ()
-            if args:
-                visit(args[0])
-            return
-
-        if introspection.is_union_origin(origin):
-            for arg in get_args(current):
-                if arg is type(None):
-                    continue
-                visit(arg)
-            return
-
-        if origin in (list, set, frozenset):
-            args = get_args(current) or ()
-            if args:
-                visit(args[0])
-            return
-
-        if origin is tuple:
-            for arg in get_args(current):
-                if arg is Ellipsis:
-                    continue
-                visit(arg)
-            return
-
-        if isinstance(current, type) and issubclass(current, GraphBaseModel):
-            if current not in collected:
-                collected.append(current)
-
-    try:
-        visit(annotation)
-    except (AttributeError, TypeError, ValueError):
-        return ()
-    return tuple(collected)
-
-
-def _select_deepest_model_classes(
-    classes: Iterable[type["GraphBaseModel"]],
-) -> tuple[type["GraphBaseModel"], ...]:
-    unique: list[type["GraphBaseModel"]] = []
-    for candidate in classes:
-        if candidate not in unique:
-            unique.append(candidate)
-
-    parent_classes: set[type["GraphBaseModel"]] = set()
-    for candidate in unique:
-        for other in unique:
-            if other is candidate:
-                continue
-            if issubclass(other, candidate):
-                parent_classes.add(candidate)
-                break
-
-    return tuple(candidate for candidate in unique if candidate not in parent_classes)
 
 
 def _field_values_equal(
@@ -1837,11 +1768,6 @@ Inherits from: GraphBaseModel
             else declared_annotation
         )
         analysis = ogm_utils.analyze_annotation(adapter_target)
-        object_target_classes = (
-            _collect_object_target_classes(adapter_target)
-            if property_kind == "object"
-            else ()
-        )
         # Use the same TypeAdapter-backed core schema that Pydantic itself
         # validates against instead of reimplementing typing unpack logic here.
         type_adapter = _build_field_spec_type_adapter(field_name, adapter_target)
@@ -1875,7 +1801,7 @@ Inherits from: GraphBaseModel
             property_iri=prop_iri,
             property_kind=property_kind,
             property_cls=prop_cls,
-            object_target_classes=object_target_classes,
+            object_target_classes=tuple(analysis.object_target_types),
             ndarray_annotation=adapter_target if analysis.is_ndarray else None,
             is_computed=is_computed,
             is_optional=bool(analysis.is_optional),
@@ -2278,6 +2204,8 @@ Inherits from: GraphBaseModel
         cls,
         iri: str,
         props: Dict[str, Set[Any]],
+        *,
+        allowed_roots: Optional[Iterable[Type[GraphBaseModel]]] = None,
     ) -> Type[GraphBaseModel]:
         target_clz_rdf_types = set(props.get(RDF.type.toPython(), []))
         if not target_clz_rdf_types:
@@ -2285,10 +2213,22 @@ Inherits from: GraphBaseModel
                 f"The instance {iri} has no rdf:type, retrieved outgoing links and attributes: {props}."
             )
 
-        cls_subclasses = set(cls.construct_subclass_dictionary().keys())
-        cls_subclasses.add(cls.rdf_type)
-        intersection = target_clz_rdf_types & cls_subclasses
+        allowed_root_classes = tuple(allowed_roots) if allowed_roots else (cls,)
+        allowed_classes_by_rdf_type: Dict[str, Type[GraphBaseModel]] = {}
+        for root_cls in allowed_root_classes:
+            root_cls._ensure_model_ready()
+            allowed_classes_by_rdf_type[root_cls.rdf_type] = root_cls
+            allowed_classes_by_rdf_type.update(root_cls.construct_subclass_dictionary())
+
+        intersection = target_clz_rdf_types & set(allowed_classes_by_rdf_type)
         if not intersection:
+            if allowed_roots:
+                raise ValueError(
+                    f"""The instance {iri} is of type {target_clz_rdf_types},
+                    it doesn't match the allowed root classes {[root.__name__ for root in allowed_root_classes]}
+                    nor any of their subclasses ({allowed_classes_by_rdf_type}),
+                    therefore it cannot be instantiated."""
+                )
             raise ValueError(
                 f"""The instance {iri} is of type {target_clz_rdf_types},
                     it doesn't match the rdf:type of class {cls.__name__} <{cls.rdf_type}>,
@@ -2305,12 +2245,21 @@ Inherits from: GraphBaseModel
                     continue
                 for other in intersection:
                     if other != candidate and issubclass(
-                        cls.retrieve_subclass(candidate),
-                        cls.retrieve_subclass(other),
+                        allowed_classes_by_rdf_type[candidate],
+                        allowed_classes_by_rdf_type[other],
                     ):
                         parent_classes.add(other)
             deepest_subclasses = intersection - parent_classes
             if len(deepest_subclasses) > 1:
+                if allowed_roots:
+                    raise ValueError(
+                        f"""The instance {iri} is of type {target_clz_rdf_types}.
+                            Amongst the allowed root classes {[root.__name__ for root in allowed_root_classes]}
+                            and their subclasses: {allowed_classes_by_rdf_type},
+                            there exist classes that are not in the same branch of the inheritance tree,
+                            including {deepest_subclasses},
+                            therefore it cannot be instantiated."""
+                    )
                 raise ValueError(
                     f"""The instance {iri} is of type {target_clz_rdf_types}.
                             Amongst the pulling class {cls.__name__} <{cls.rdf_type}>
@@ -2323,7 +2272,7 @@ Inherits from: GraphBaseModel
                 )
             target_clz_rdf_type = next(iter(deepest_subclasses))
 
-        target_clz = cls.retrieve_subclass(target_clz_rdf_type)
+        target_clz = allowed_classes_by_rdf_type[target_clz_rdf_type]
         # Pull may switch to a subclass view; resolve its forward refs/spec
         # cache before decoding mapped fields.
         target_clz._ensure_model_ready()
@@ -2360,34 +2309,18 @@ Inherits from: GraphBaseModel
             return spec.object_target_cls
 
         if len(allowed_roots) == 1 and props is None:
-            return allowed_roots[0]
+            target_clz = allowed_roots[0]
+            target_clz._ensure_model_ready()
+            return target_clz
 
         if props is None:
             return None
 
-        matches: list[type[GraphBaseModel]] = []
-        for root in allowed_roots:
-            try:
-                matches.append(root._resolve_target_class(iri, props))
-            except ValueError:
-                continue
-
-        if not matches:
-            raise ValueError(
-                f"The instance {iri} does not match any allowed object-property target class "
-                f"for field '{spec.field_name}': {[root.__name__ for root in allowed_roots]}"
-            )
-
-        deepest_matches = _select_deepest_model_classes(matches)
-        if len(deepest_matches) != 1:
-            raise ValueError(
-                f"The instance {iri} matches multiple incompatible object-property target classes "
-                f"for field '{spec.field_name}': {[match.__name__ for match in deepest_matches]}"
-            )
-
-        target_clz = deepest_matches[0]
-        target_clz._ensure_model_ready()
-        return target_clz
+        return cls._resolve_target_class(
+            iri,
+            props,
+            allowed_roots=allowed_roots,
+        )
 
     @classmethod
     def _pull_object_properties(
@@ -2398,6 +2331,7 @@ Inherits from: GraphBaseModel
         recursive_depth: int,
         force_overwrite_local: bool,
         flag_pull: bool,
+        prefetched_target_props: Dict[str, Dict[str, Set[Any]]] | None = None,
     ) -> Dict[str, Any]:
         object_properties_dict: Dict[str, Any] = {}
         for op_iri, op_dct in target_clz.get_object_properties().items():
@@ -2425,13 +2359,12 @@ Inherits from: GraphBaseModel
                         force_overwrite_local,
                     )
                 else:
-                    target_props = query_client.get_outgoing_and_attributes(target_iris)
                     target_groups: Dict[Type[GraphBaseModel], Set[str]] = {}
                     for obj_iri in target_iris:
                         resolved_cls = target_clz._resolve_object_property_target_class(
                             spec,
                             obj_iri,
-                            props=target_props.get(obj_iri),
+                            props=(prefetched_target_props or {}).get(obj_iri),
                         )
                         if resolved_cls is None:
                             continue
@@ -2451,11 +2384,6 @@ Inherits from: GraphBaseModel
                 # When recursion is disabled we preserve the old shaping semantics:
                 # reuse the cached object when available, otherwise keep a shallow
                 # placeholder so the relation is still materialized locally.
-                target_props = (
-                    query_client.get_outgoing_and_attributes(target_iris)
-                    if len(spec.object_target_classes) > 1
-                    else {}
-                )
                 pulled_values = []
                 for obj_iri in target_iris:
                     existing_obj = KnowledgeGraph.get_object_from_lookup(obj_iri)
@@ -2466,7 +2394,7 @@ Inherits from: GraphBaseModel
                     resolved_cls = target_clz._resolve_object_property_target_class(
                         spec,
                         obj_iri,
-                        props=target_props.get(obj_iri),
+                        props=(prefetched_target_props or {}).get(obj_iri),
                     )
                     if resolved_cls is not None:
                         pulled_values.append(
@@ -2668,8 +2596,26 @@ Inherits from: GraphBaseModel
         # TODO what do we do with undefined properties in python class? - write a warning message or we can add them to extra_fields https://docs.pydantic.dev/latest/concepts/models/#extra-fields
         # return format: {iri: {predicate: {object}}}
         node_dct = query_client.get_outgoing_and_attributes(iris)
+        resolved_target_classes: Dict[str, Type[GraphBaseModel]] = {}
+        union_target_iris: Set[str] = set()
+
         for iri, props in node_dct.items():
             target_clz = cls._resolve_target_class(iri, props)
+            resolved_target_classes[iri] = target_clz
+            for op_iri, op_dct in target_clz.get_object_properties().items():
+                spec = target_clz.get_field_spec(op_dct["field"])
+                if len(spec.object_target_classes) > 1:
+                    union_target_iris.update(set(props.get(op_iri, ())))
+
+        prefetched_target_props: Dict[str, Dict[str, Set[Any]]] = dict(node_dct)
+        missing_union_target_iris = union_target_iris - set(node_dct)
+        if missing_union_target_iris:
+            prefetched_target_props.update(
+                query_client.get_outgoing_and_attributes(missing_union_target_iris)
+            )
+
+        for iri, props in node_dct.items():
+            target_clz = resolved_target_classes[iri]
             # Capture any real cached object before registering the loading
             # placeholder for this IRI; after registration the lookup returns the
             # placeholder instead of the fully-fledged instance.
@@ -2686,6 +2632,7 @@ Inherits from: GraphBaseModel
                     recursive_depth,
                     force_overwrite_local,
                     flag_pull,
+                    prefetched_target_props,
                 )
                 data_properties_dict = cls._pull_data_properties(
                     target_clz,
