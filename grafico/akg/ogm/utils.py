@@ -29,7 +29,6 @@ import numpy as np  # type: ignore
 from numpydantic import NDArray  # type: ignore
 from numpydantic.ndarray import NDArrayMeta  # type: ignore
 from rdflib.namespace import XSD, RDF, RDFS, OWL
-from typing_inspection import typing_objects
 from typing_inspection import introspection
 
 from rdflib import Literal, Graph, BNode
@@ -371,108 +370,6 @@ def validate_ndarray_shape_dtype(arr: np.ndarray, ann: Any) -> None:  # type: ig
 #         return h
 #     except Exception:
 #         return ""
-
-
-def _coerce_scalar_legacy(v: Any, tp: Any) -> Any:
-    """Coerce a single scalar value v to type tp, with boolean-friendly handling.
-
-    If tp is not a type, returns v or str(v) as best effort.
-    """
-    try:
-        if tp is bool:
-            if isinstance(v, bool):
-                return v
-            return str(v).strip().lower() in ("true", "1")
-        if isinstance(tp, type):
-            return tp(v)
-        return str(v)
-    except Exception:
-        return v
-
-
-def _shape_from_annotation_legacy(values: List[Any], ann: Any) -> Any:
-    """Shape a list of values into the correct container/scalar according to the annotation.
-
-    - If annotation is List/Set/etc., construct that container from values.
-    - If Union[T, ...], shape using the first alternative's container when it has one.
-    - Otherwise, reduce to single value or keep list when multiple.
-    """
-    # Prefer centralized analysis to avoid scattered get_origin/get_args logic
-    try:
-        # Treat typing.Literal[...] as scalar, not a container
-        if typing_objects.is_literal(get_origin(ann)):
-            return values[0] if len(values) == 1 else (None if not values else values)
-
-        analysis = analyze_annotation(ann)
-
-        # Empty input handling
-        if not values:
-            # If the chosen/main shape is a container, return an empty container of that type
-            if analysis.is_container:
-                if analysis.container_origin is list:
-                    return list()
-                if analysis.container_origin is set:
-                    return set()
-                if analysis.container_origin is tuple:
-                    return tuple()
-                if analysis.container_origin is frozenset:
-                    return frozenset()
-            # For Union[...] prefer an empty container if any alternative is a container; else None
-            if analysis.union_args:
-                for alt in analysis.union_args:
-                    alt_origin = get_origin(alt)
-                    if alt_origin is list:
-                        return list()
-                    if alt_origin is set:
-                        return set()
-                    if alt_origin is tuple:
-                        return tuple()
-                    if alt_origin is frozenset:
-                        return frozenset()
-            # Optional[Scalar] or plain Scalar
-            return None
-
-        # Non-empty input
-        if analysis.is_container:
-            if analysis.container_origin is list:
-                return list(values)
-            if analysis.container_origin is set:
-                return set(values)
-            if analysis.container_origin is tuple:
-                return tuple(values)
-            if analysis.container_origin is frozenset:
-                return frozenset(values)
-            # Fallback to original values if unknown container type
-            return values
-
-        # Scalar or Union with scalar-first semantics
-        origin = get_origin(ann)
-        if origin is Union:
-            args = get_args(ann) or ()
-            inner = args[0] if args else Any
-            inner_origin = get_origin(inner)
-            # Literal first alt -> scalar semantics
-            try:
-                if typing_objects.is_literal(inner_origin):
-                    return values[0] if len(values) == 1 else None
-            except Exception as e:
-                logger.debug(
-                    f"Failed to check Literal type for Union first alternative: {e}"
-                )
-            # If first alt is a container, construct that container type
-            if inner_origin is not None:
-                try:
-                    return inner_origin(values)
-                except Exception:
-                    return values
-            # First alt scalar -> single value or None on multiplicity
-            return values[0] if len(values) == 1 else None
-
-        # Plain scalar: single value; preserve original behavior for multi-valued
-        return values[0] if len(values) == 1 else (values if values else None)
-    except Exception:
-        # Conservative fallback mirroring legacy behavior
-        return values[0] if len(values) == 1 else (None if not values else values)
 
 
 # --- Shared helpers moved from core to avoid duplication ---
@@ -817,7 +714,7 @@ def build_owl_union_node(
 # ----------------------------------------------------------------------------
 
 
-def unwrap_container_element_type(tp: Any) -> Any:
+def _unwrap_container_element_type(tp: Any) -> Any:
     """Return the element type T from common container annotations, else the type itself.
 
     Handles:
@@ -833,7 +730,7 @@ def unwrap_container_element_type(tp: Any) -> Any:
         if get_origin(tp) is Annotated:
             args = get_args(tp)
             if args:
-                return unwrap_container_element_type(args[0])
+                return _unwrap_container_element_type(args[0])
 
         origin = get_origin(tp)
         args = get_args(tp) or ()
@@ -858,9 +755,9 @@ def unwrap_container_element_type(tp: Any) -> Any:
             for alt in non_none:
                 alt_origin = get_origin(alt)
                 if alt_origin in (list, set, frozenset, tuple):
-                    return unwrap_container_element_type(alt)
+                    return _unwrap_container_element_type(alt)
             # Otherwise, fall back to unwrapping the first alternative
-            return unwrap_container_element_type(non_none[0])
+            return _unwrap_container_element_type(non_none[0])
 
         return tp
     except Exception:
@@ -898,7 +795,7 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
     - Unwrap Annotated
     - Detect Optional/Union and collect non-None args
     - Prefer a container alternative for container checks; else first non-None arg
-    - Derive element_type via unwrap_container_element_type
+    - Derive element_type via the internal container unwrapping helper
     - Flag NDArray annotations
     """
     try:
@@ -930,7 +827,7 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
         chosen_origin = get_origin(chosen)
         is_container = chosen_origin in (list, set, frozenset, tuple)
         container_origin = chosen_origin if is_container else None
-        element_type = unwrap_container_element_type(chosen)
+        element_type = _unwrap_container_element_type(chosen)
 
         # If no top-level union was found but the container's element type is a Union
         # (e.g., list[Union[X, Z]]), treat those union members as union_args for analysis.

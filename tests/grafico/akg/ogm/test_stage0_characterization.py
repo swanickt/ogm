@@ -28,8 +28,6 @@ from grafico.akg.ogm import (
     ObjectProperty,
 )
 from grafico.akg.ogm.utils import (
-    _coerce_scalar_legacy,
-    _shape_from_annotation_legacy,
     AKG_NDARRAY_DATATYPE_IRI,
     EnumConstraint,
     analyze_annotation,
@@ -357,42 +355,6 @@ def test_stage0_analyze_annotation_characterization(annotation, expected_flags):
     )
     assert expected_flags["element_check"](analysis.element_type)
     assert analysis.is_ndarray is expected_flags["is_ndarray"]
-
-
-@pytest.mark.parametrize(
-    "values, annotation, expected",
-    [
-        ([1], int, 1),
-        ([1, 2], int, [1, 2]),
-        ([1, 2], list[int], [1, 2]),
-        (["a", "b"], set[str], {"a", "b"}),
-        ([1, 2], frozenset[int], frozenset({1, 2})),
-        ([1, 2, 3], tuple[int, ...], (1, 2, 3)),
-        ([1, 2, 3], tuple[int, int, int], (1, 2, 3)),
-        ([], Optional[list[int]], []),
-        ([], Optional[set[str]], set()),
-        ([1], Union[int, str], 1),
-        ([1, 2], Union[int, str], None),
-        (["a"], Literal["a", "b"], "a"),
-    ],
-)
-def test_stage0_shape_from_annotation_characterization(values, annotation, expected):
-    assert _shape_from_annotation_legacy(values, annotation) == expected
-
-
-@pytest.mark.parametrize(
-    "value, target_type, expected",
-    [
-        ("true", bool, True),
-        ("0", bool, False),
-        ("42", int, 42),
-        (3, float, 3.0),
-        (5, str, "5"),
-        ("42", Union[int, str], "42"),
-    ],
-)
-def test_stage0_coerce_scalar_characterization(value, target_type, expected):
-    assert _coerce_scalar_legacy(value, target_type) == expected
 
 
 class Stage0StructuralOntology(BaseOntology):

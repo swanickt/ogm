@@ -747,7 +747,7 @@ class KnowledgeGraph(BaseModel):
                     for alt in union_members:
                         if issubclass(info["type"], ObjectProperty):
                             # Prefer directly resolved classes
-                            base = ogm_utils.unwrap_container_element_type(alt)
+                            base = ogm_utils._unwrap_container_element_type(alt)
                             if isinstance(base, type) and issubclass(
                                 base, GraphBaseModel
                             ):
@@ -770,7 +770,7 @@ class KnowledgeGraph(BaseModel):
                                         break
                         else:
                             # Data property: map alt to XSD using simple type checks
-                            base = ogm_utils.unwrap_container_element_type(alt)
+                            base = ogm_utils._unwrap_container_element_type(alt)
                             # Handle typing.Literal[...] specially
                             if get_origin(base) is TypingLiteral:
                                 try:
@@ -1706,7 +1706,7 @@ Inherits from: GraphBaseModel
             # Preserve legacy compatibility semantics: object properties expose
             # the target class rather than the outer container type through the
             # canonical field spec, even for computed list/set/tuple fields.
-            python_type = ogm_utils.unwrap_container_element_type(python_type)
+            python_type = ogm_utils._unwrap_container_element_type(python_type)
 
         object_target_cls = None
         if (
@@ -2656,7 +2656,7 @@ Inherits from: GraphBaseModel
                         # Build union of data ranges from union alternatives (already non-None)
                         dtype_iris = []
                         for a in analysis.union_args:
-                            base = ogm_utils.unwrap_container_element_type(a)
+                            base = ogm_utils._unwrap_container_element_type(a)
                             dtype_iris.append(ogm_utils.cast_python_to_xsd(base))
                         dtype_uris = [URIRef(d) for d in dtype_iris if d is not None]
                         if len(dtype_uris) == 1:
