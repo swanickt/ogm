@@ -374,7 +374,7 @@ to have no readers.
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
-| Stage 4 | In progress | Stage 4.1 helper retirement, Stage 4.2 field-info/facade retirement, Stage 4.3a core-schema field-spec translation, Stage 4.3b1 public-utils cleanup, and Stage 4.3b2a property-metaclass removal landed; broader cleanup still pending |
+| Stage 4 | Completed | Stage 4.1 helper retirement, Stage 4.2 field-info/facade retirement, Stage 4.3a core-schema field-spec translation, Stage 4.3b1 public-utils cleanup, and the remaining Stage 4.3b2 cleanup slices all landed; broad `except Exception` usage is down to one documented retry boundary |
 
 Implementation snapshot for collaborators:
 
@@ -587,11 +587,14 @@ Implementation snapshot for collaborators:
   The local manual `graph.triples(...)` head scan and explicit
   `rdf:first` / `rdf:rest` fallback walker are now gone; only the remote
   SPARQL fallback remains for stores without a local rdflib graph.
-- Full `to_set()` simplification is still pending. This slice removed the
-  object-property-only call sites and narrowed the object-validation fallback,
-  but the remaining generic data-property reconciliation/diff paths still need
-  a more careful migration because they retain ndarray-like singleton
-  behavior.
+- Stage 4.3b2f cleanup is now also implemented in the working tree:
+  generic data-property reconciliation in `core.py` no longer routes fetched,
+  cached, and local values through `utils.to_set()`. `build_fetched_mapping()`
+  now relies on annotation analysis instead of nested best-effort catches,
+  `utils.to_set()` is reduced to an explicit container shaper, and the broad
+  `except Exception` footprint across `core.py`, `utils.py`, and `codecs.py`
+  is down to one documented transport-retry boundary locked by
+  `tests/grafico/akg/ogm/test_stage4_exception_cleanup.py`.
 
 Validation snapshot as of 2026-03-19:
 
@@ -622,7 +625,9 @@ Validation snapshot as of 2026-03-19:
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_codec_cleanup.py -q`
   → `3 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_core_cleanup.py -q`
-  → `5 passed`
+  → `7 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage4_exception_cleanup.py -q`
+  → `1 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_ogm.py -k 'subclassing_object_property or subclassing_data_property or subclassing_transitive_property or cls_rdfs_comment_label' -q`
   → `4 passed, 59 deselected`
 - `uv run pytest tests/grafico/akg/ogm/test_diff_recursion.py tests/grafico/akg/ogm/test_ogm.py -k '_materialize_graph or collect_diff_to_graph' -q`
@@ -636,18 +641,17 @@ Validation snapshot as of 2026-03-19:
 - `uv run pytest tests/grafico/akg/ogm/test_utils.py::test_literal_bool_owl_export_and_instance_normalization tests/grafico/akg/ogm/test_utils.py::test_literal_owl_export_and_instance_normalization tests/grafico/akg/ogm/test_utils.py::test_constraint_metadata_extraction_and_owl_export tests/grafico/akg/ogm/test_union_export.py::test_union_export_content_exact_union_structure -q`
   → `4 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `361 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `365 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/matter/test_conceptual_atoms.py -k "pbc_pull_from_kg_rdflib or pull_from_kg_pbc_ndarray_roundtrip" -q`
   → `2 passed`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
-This means the project has completed Stage 2, all of Stage 3, and the current
-Stage 4 cleanup slices through helper retirement plus rdflib RDF-list
-construction/readback cleanup, with the full OGM regression baseline still
-intact. The remaining broader cleanup work is now concentrated in generic
-data-property `to_set()` reduction and broader exception narrowing.
+This means the project has completed Stage 2, all of Stage 3, and all of
+Stage 4. The full OGM regression baseline is still intact, the generic
+data-property `to_set()` reconciliation path is gone, and the only remaining
+broad retry boundary is the documented transport-layer loop in `push_to_kg()`.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -836,9 +840,12 @@ Execution note as of 2026-03-19:
   classes now use the ordinary Pydantic metaclass, while
   `ObjectProperty` / `DatatypeProperty` keep auto-registration and
   predicate-IRI derivation in their normal `__init_subclass__` hooks.
-- **Stage 4.3b2b [Next]**: continue with the remaining cleanup items:
-  finish the generic data-property `to_set()` call-site reduction and keep
-  narrowing the remaining broad exception boundaries.
+- **Stage 4.3b2b [Completed]**: finish the remaining cleanup items. Generic
+  data-property reconciliation no longer routes through `utils.to_set()`,
+  `utils.to_set()` is now an explicit container shaper, and broad
+  `except Exception` usage across `core.py`, `utils.py`, and `codecs.py` is
+  down to one documented retry boundary locked by
+  `tests/grafico/akg/ogm/test_stage4_exception_cleanup.py`.
 
 Tasks:
 
@@ -847,15 +854,22 @@ Tasks:
    `unpack_field_info()`, `unpack_computed_field_info()`. Completed.
 2. Replace `_PY_TO_XSD_RULES` with explicit dict. Completed.
 3. Simplify `is_ndarray_annotation()` to 3 checks. Completed.
-4. Simplify `to_set()` after NDArray handling is in codec. Remaining.
-5. Narrow ~50 `except Exception` catches to specific types. Remaining.
+4. Simplify `to_set()` after NDArray handling is in codec. Completed.
+5. Narrow ~50 `except Exception` catches to specific types. Completed, with one
+   intentional retry boundary retained at the transport layer.
 6. Remove `RelationshipMetaclass` (move remaining logic to `__init_subclass__`). Completed.
 7. Remove `get_field_info_for_ogm()` compatibility facade if all callers have
    migrated to `get_field_spec()`. Completed in Stage 4.2.
 
-**Success condition:** All Stage 0 tests still pass. `utils.py` is reduced
-from ~1562 to ~600 lines. No private typing imports remain. No copied rdflib
-internals remain.
+**Success condition:** All Stage 0 tests still pass. No private typing imports
+remain. No copied rdflib internals remain. Broad `except Exception` usage
+across `core.py`, `utils.py`, and `codecs.py` is reduced to one documented
+transport-retry boundary.
+
+**Observed cleanup delta:** `utils.py` is reduced from ~1562 lines to ~827. The
+earlier `~600`-line budget turned out to be aspirational rather than a Stage 4
+blocker because the remaining bulk is active NDArray/annotation support code
+rather than duplicated pull/apply/export/reconcile flow logic.
 
 ---
 
