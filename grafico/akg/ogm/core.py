@@ -73,6 +73,7 @@ from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
+    TypeAdapter,
     create_model,
 )
 from pydantic.errors import PydanticUndefinedAnnotation
@@ -87,6 +88,7 @@ from grafico.akg.ogm.exceptions import (
 from grafico.akg.query import QueryClient
 import grafico.akg.ogm.utils as ogm_utils
 import grafico.akg.ogm.graph_views as ogm_graph_views
+from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 
 
 class ObjectState(enum.Enum):
@@ -336,11 +338,9 @@ class KnowledgeGraph(BaseModel):
         property_domain_range_lookup = {}
         for onto_cls in registered_classes:
             try:
-                # force=True is used to ensure that the model is rebuilt to accommodate inherited ForwardRefs
-                # see https://github.com/pydantic/pydantic/issues/12075
-                onto_cls.model_rebuild(force=True)
-                # rebuild field cache after model rebuild to handle any newly resolved forward references
-                onto_cls._process_field_info_cache()
+                # Resolve inherited ForwardRefs and hydrate caches before reading
+                # mapped field info for OWL domain/range export.
+                onto_cls._ensure_model_ready()
             except Exception as e:
                 raise Exception(
                     f"Constructing property_domain_range_lookup failed, class {onto_cls} is not fully built: {onto_cls.model_fields}"
@@ -797,9 +797,10 @@ class BaseOntology(BaseModel):
             # initialise iri mappings in class with inherited values
             model_clz.__irirefs__ = combined_irirefs.copy()
 
-            # Ensure pydantic has built fields and computed fields for this class
+            # Validate declared/computed field names against the current pydantic
+            # view before mutating the final iri mapping set.
             try:
-                model_clz.model_rebuild(force=True)
+                model_clz._ensure_model_ready()
             except Exception as e:
                 logger.warning(
                     f"Failed to rebuild model for class {model_clz.__name__}: {e}. "
@@ -830,6 +831,10 @@ class BaseOntology(BaseModel):
                 prop_class.add_to_rdfs_domain_range_pairs(
                     rdfs_domain=model_clz.rdf_type, range_key=field_name
                 )
+
+            # Mapping updates happen after the readiness check above, so mark the
+            # class dirty and rebuild lazily on the next spec lookup/export.
+            model_clz._invalidate_model_ready()
 
             return model_clz
 
@@ -1064,9 +1069,11 @@ class GraphBaseModel(BaseModel):
         rdf_type: ClassVar[str]
         object_lookup: ClassVar[Optional[Dict[str, "GraphBaseModel"]]]
         __irirefs__: ClassVar[Optional[Dict[str, str]]]
+        __field_spec_cache__: ClassVar[Optional[Dict[str, ResolvedFieldSpec]]]
         __field_info_cache__: ClassVar[
             Optional[Dict[str, Tuple[Type, int, int, List[Any], Any]]]
         ]
+        _model_ready: ClassVar[bool]
 
     class Config:
         validate_assignment = (
@@ -1101,12 +1108,14 @@ class GraphBaseModel(BaseModel):
     rdfs_label: SkipJsonSchema[Optional[Set[str]]] = Field(default_factory=set)
     instance_iri: SkipJsonSchema[str] = Field(default="")
     __irirefs__: ClassVar[Dict[str, str]] = None
+    __field_spec_cache__: ClassVar[Dict[str, ResolvedFieldSpec]] = None
     # __field_info_cache__ - cache for processed field information:
     # {field_name: (unpacked_type, min_cardinality, max_cardinality, constraint_metadata, annotation_analysis)}
     # annotation_analysis is an AnnotationAnalysis object containing container shape, optional flag, etc.
     __field_info_cache__: ClassVar[Dict[str, Tuple[Type, int, int, List[Any], Any]]] = (
         None
     )
+    _model_ready: ClassVar[bool] = False
     # Graph snapshot cache of last-known state (full materialized graph)
     _latest_cache_graph: Graph = PrivateAttr(default_factory=Graph)
     _exist_in_kg: bool = PrivateAttr(default=False)
@@ -1202,13 +1211,19 @@ class GraphBaseModel(BaseModel):
                     combined_irirefs.update(base.__irirefs__)
             cls.__irirefs__ = combined_irirefs
 
-        # initialise field info cache - ensure each class has its own cache
-        # use __dict__ to check if this specific class defines the cache, not inherited
+        # Use __dict__ so we only initialize caches owned by this concrete
+        # class, not an inherited alias from a parent model.
         if (
             "__field_info_cache__" not in cls.__dict__
             or cls.__field_info_cache__ is None
         ):
             cls.__field_info_cache__ = {}
+        if (
+            "__field_spec_cache__" not in cls.__dict__
+            or cls.__field_spec_cache__ is None
+        ):
+            cls.__field_spec_cache__ = {}
+        cls._model_ready = False
 
         # preserve the original class for better type checking support
         if TYPE_CHECKING:
@@ -1247,20 +1262,31 @@ Inherits from: GraphBaseModel
             )
         cls.__irirefs__ = __irirefs__
 
-        # ensure each subclass has its own field cache, this fixes cache inheritance issue
-        # check if field cache is being inherited from parent
-        for parent_cls in cls.__bases__:
-            if (
-                hasattr(parent_cls, "__field_info_cache__")
-                and hasattr(cls, "__field_info_cache__")
-                and cls.__field_info_cache__ is parent_cls.__field_info_cache__
-            ):
-                # cache is shared with parent - create new one
-                cls.__field_info_cache__ = {}
-                break
+        # Each subclass owns its own readiness and cache state. Parent/child
+        # classes must not share these dicts because field overrides and merged
+        # iri mappings diverge per subclass.
+        cls.__field_info_cache__ = {}
+        cls.__field_spec_cache__ = {}
+        cls._model_ready = False
 
-        # process and cache field information for performance optimisation
+    @classmethod
+    def _invalidate_model_ready(cls) -> None:
+        # Specs depend on both pydantic field resolution and the final __irirefs__
+        # mapping set, so invalidation must clear both caches together.
+        cls._model_ready = False
+        cls.__field_info_cache__ = {}
+        cls.__field_spec_cache__ = {}
+
+    @classmethod
+    def _ensure_model_ready(cls) -> None:
+        if cls._model_ready:
+            return
+        # This is the single rebuild boundary for OGM internals. force=True is
+        # still required to accommodate inherited ForwardRefs before either
+        # cache is hydrated. See https://github.com/pydantic/pydantic/issues/12075.
+        cls.model_rebuild(force=True)
         cls._process_field_info_cache()
+        cls._model_ready = True
 
     @classmethod
     def _init_instance_iri(cls) -> str:
@@ -1271,146 +1297,159 @@ Inherits from: GraphBaseModel
     @classmethod
     def _process_field_info_cache(cls):
         """
-        Process and cache field information for all model fields to avoid repeated computation.
-        This method is called during class initialisation to pre-compute expensive field processing.
+        Hydrate both the canonical field-spec cache and the legacy field-info cache.
+
+        Iterate mapped fields only so declared fields and computed fields share
+        one resolution path keyed by the final iri mapping set.
         """
-        # ensure each class has its own field cache (not inherited from parent)
-        # check if cache is shared with parent, regardless of whether it's in __dict__
-        needs_new_cache = False
+        cls.__field_spec_cache__ = {}
+        cls.__field_info_cache__ = {}
 
-        if not hasattr(cls, "__field_info_cache__") or cls.__field_info_cache__ is None:
-            needs_new_cache = True
-        else:
-            # check if cache is shared with any parent class
-            for parent_cls in cls.__bases__:
-                if (
-                    hasattr(parent_cls, "__field_info_cache__")
-                    and cls.__field_info_cache__ is parent_cls.__field_info_cache__
-                ):
-                    needs_new_cache = True
-                    break
+        fields_to_process = dict(getattr(cls, "__irirefs__", {}) or {})
+        if not fields_to_process:
+            return
 
-        if needs_new_cache:
-            cls.__field_info_cache__ = {}
-
-        # process fields, including overridden fields from parent classes
-        if hasattr(cls, "model_fields") and cls.model_fields:
+        for field_name in fields_to_process:
             try:
-                # get all field names that should be processed (from irirefs)
-                fields_to_process = getattr(cls, "__irirefs__", {})
+                spec = cls._build_field_spec(field_name)
+            except Exception as e:
+                # Keep class creation/export tolerant of temporarily unresolved
+                # forward refs or decorator ordering; a later readiness rebuild
+                # will regenerate the full cache from scratch.
+                logger.debug(
+                    f"Failed to build field spec for '{field_name}' in class '{cls.__name__}': {e}. "
+                    f"Field cache will be incomplete for this field."
+                )
+                continue
 
-                for field_name in fields_to_process:
-                    # check if field exists in model_fields, skip if not (this should be resolved later)
-                    # this is possible to happen for multi-inheritance scenarios
-                    # where a field is defined in the second parent class and here we are only at initialising the first parent class
-                    if field_name not in cls.model_fields:
-                        continue
-
-                    field_info = cls.model_fields[field_name]
-
-                    # check if this field is overridden in this class
-                    is_overridden = False
-                    if field_name in cls.__field_info_cache__:
-                        # field exists in cache - check if type annotation is different in this class
-                        # by comparing with parent classes
-                        for parent_cls in cls.__bases__:
-                            if (
-                                hasattr(parent_cls, "model_fields")
-                                and field_name in parent_cls.model_fields
-                            ):
-                                parent_annotation = parent_cls.model_fields[
-                                    field_name
-                                ].annotation
-                                current_annotation = field_info.annotation
-                                if parent_annotation != current_annotation:
-                                    is_overridden = True
-                                    break
-
-                    # process field if not in cache OR if it's overridden
-                    if field_name not in cls.__field_info_cache__ or is_overridden:
-                        try:
-                            (
-                                unpacked_type,
-                                min_card,
-                                max_card,
-                                constraint_metadata,
-                            ) = ogm_utils.unpack_field_info(field_name, field_info)
-
-                            # Also compute and cache the annotation analysis
-                            try:
-                                analysis = ogm_utils.analyze_annotation(
-                                    field_info.annotation
-                                )
-                            except Exception as e:
-                                # if analysis fails (e.g., forward refs), use None; can be recomputed lazily later
-                                logger.debug(
-                                    f"Failed to analyze annotation for field '{field_name}' in class '{cls.__name__}': {e}. "
-                                    f"Will retry lazily when needed."
-                                )
-                                analysis = None
-
-                            cls.__field_info_cache__[field_name] = (
-                                unpacked_type,
-                                min_card,
-                                max_card,
-                                constraint_metadata,
-                                analysis,  # Add analysis as 5th element
-                            )
-                        except Exception as e:
-                            # log the error but don't fail class creation
-                            # some fields might have forward references that aren't resolved yet
-                            logger.debug(
-                                f"Failed to unpack field info for '{field_name}' in class '{cls.__name__}': {e}. "
-                                f"Field cache will be incomplete for this field."
-                            )
-                # Also precompute cache for computed fields mapped via @irirefs
-                computed_map = cls.model_computed_fields
-                for field_name in fields_to_process:
-                    if field_name in cls.__field_info_cache__:
-                        continue
-                    if field_name in computed_map:
-                        cfi = computed_map[field_name]
-                        ret_type = cfi.return_type
-                        base_type, min_card, max_card, constraint_metadata = (
-                            ogm_utils.unpack_computed_field_info(field_name, ret_type)
-                        )
-                        # unwrap object property container base type when necessary
-                        prop_iri = cls.__irirefs__.get(field_name)
-                        prop_cls = (
-                            KnowledgeGraph.property_lookup.get(prop_iri)
-                            if prop_iri and KnowledgeGraph.property_lookup
-                            else None
-                        )
-                        if prop_cls is not None and issubclass(
-                            prop_cls, ObjectProperty
-                        ):
-                            base_type = ogm_utils.unwrap_container_element_type(
-                                base_type
-                            )
-                        analysis = ogm_utils.analyze_annotation(ret_type)
-                        cls.__field_info_cache__[field_name] = (
-                            base_type,
-                            min_card,
-                            max_card,
-                            constraint_metadata,
-                            analysis,
-                        )
-            except Exception:
-                # if processing fails, we'll try again later in get_field_info_for_ogm
-                pass
-        else:
-            # model_fields not ready yet - this is normal during class creation for complex inheritance
-            logger.debug(
-                f"model_fields not available yet for class '{cls.__name__}'. "
-                f"Field info cache will be populated later."
+            cls.__field_spec_cache__[field_name] = spec
+            cls.__field_info_cache__[field_name] = (
+                spec.python_type,
+                spec.cardinality_min,
+                spec.cardinality_max,
+                list(spec.constraint_metadata),
+                spec.annotation_analysis,
             )
+
+    @classmethod
+    def _build_field_spec(cls, field_name: str) -> ResolvedFieldSpec:
+        if not cls.__irirefs__ or field_name not in cls.__irirefs__:
+            raise KeyError(
+                f"Field '{field_name}' not found in __irirefs__ for class {cls.__name__}"
+            )
+
+        model_fields = getattr(cls, "model_fields", {}) or {}
+        computed_fields = getattr(cls, "model_computed_fields", {}) or {}
+
+        if field_name not in model_fields and field_name not in computed_fields:
+            raise KeyError(
+                f"Field '{field_name}' not found in model_fields or model_computed_fields for class {cls.__name__}"
+            )
+
+        prop_iri = cls.__irirefs__[field_name]
+        prop_cls = (
+            KnowledgeGraph.property_lookup.get(prop_iri)
+            if prop_iri and KnowledgeGraph.property_lookup
+            else None
+        )
+
+        is_computed = field_name in computed_fields and field_name not in model_fields
+
+        if is_computed:
+            computed_info = computed_fields[field_name]
+            declared_annotation = computed_info.return_type
+            runtime_annotation = computed_info.return_type
+            python_type, min_card, max_card, constraint_metadata = (
+                ogm_utils.unpack_computed_field_info(field_name, runtime_annotation)
+            )
+            if prop_cls is not None and issubclass(prop_cls, ObjectProperty):
+                # Preserve legacy compatibility semantics: object properties
+                # expose the target class rather than the outer container type
+                # through get_field_info_for_ogm().
+                python_type = ogm_utils.unwrap_container_element_type(python_type)
+            analysis = ogm_utils.analyze_annotation(
+                runtime_annotation if runtime_annotation is not None else python_type
+            )
+            adapter_target = (
+                runtime_annotation if runtime_annotation is not None else python_type
+            )
+        else:
+            field_info = model_fields[field_name]
+            declared_annotation = field_info.annotation
+            runtime_annotation = field_info.annotation
+            python_type, min_card, max_card, constraint_metadata = (
+                ogm_utils.unpack_field_info(field_name, field_info)
+            )
+            analysis = ogm_utils.analyze_annotation(runtime_annotation)
+            adapter_target = runtime_annotation
+
+        property_kind: TypingLiteral["object", "data"] = (
+            "object"
+            if prop_cls is not None and issubclass(prop_cls, ObjectProperty)
+            else "data"
+        )
+
+        object_target_cls = None
+        if (
+            property_kind == "object"
+            and isinstance(python_type, type)
+            and issubclass(python_type, GraphBaseModel)
+        ):
+            object_target_cls = python_type
+
+        try:
+            type_adapter = TypeAdapter(adapter_target)
+        except Exception:
+            type_adapter = TypeAdapter(Any)
+
+        return ResolvedFieldSpec(
+            field_name=field_name,
+            property_iri=prop_iri,
+            property_kind=property_kind,
+            declared_annotation=declared_annotation,
+            runtime_annotation=runtime_annotation,
+            is_computed=is_computed,
+            is_optional=bool(analysis.is_optional),
+            is_container=bool(analysis.is_container),
+            container_origin=analysis.container_origin,
+            element_annotation=analysis.element_type,
+            python_type=python_type,
+            object_target_cls=object_target_cls,
+            cardinality_min=min_card,
+            cardinality_max=max_card,
+            constraint_metadata=tuple(constraint_metadata),
+            uses_rdf_list=bool(
+                analysis.is_container and analysis.container_origin is tuple
+            ),
+            uses_ndarray_codec=bool(analysis.is_ndarray),
+            type_adapter=type_adapter,
+            annotation_analysis=analysis,
+        )
+
+    @classmethod
+    def get_field_spec(cls, field_name: str) -> ResolvedFieldSpec:
+        cls._ensure_model_ready()
+        if field_name in cls.__field_spec_cache__:
+            return cls.__field_spec_cache__[field_name]
+        if field_name in (cls.__irirefs__ or {}):
+            raise KeyError(
+                f"Field '{field_name}' not found in model_fields or model_computed_fields for class {cls.__name__}"
+            )
+        raise KeyError(
+            f"Field '{field_name}' not found in __irirefs__ for class {cls.__name__}"
+        )
+
+    @classmethod
+    def get_field_specs(cls) -> Dict[str, ResolvedFieldSpec]:
+        cls._ensure_model_ready()
+        return dict(cls.__field_spec_cache__)
 
     @classmethod
     def get_field_info_for_ogm(
         cls, field_name: str
     ) -> Tuple[Type, int, int, List[Any], Any]:
         """
-        Get cached field information of a given field name for used by OGM.
+        Compatibility facade over ResolvedFieldSpec for legacy OGM call sites.
 
         Args:
             field_name: Name of the field to get information for
@@ -1427,50 +1466,13 @@ Inherits from: GraphBaseModel
             KeyError: If field is not found
             ValueError: If field info could not be processed
         """
-        if (
-            "__field_info_cache__" not in cls.__dict__
-            or cls.__field_info_cache__ is None
-        ):
-            cls._process_field_info_cache()
-
-        # check if we need to reprocess this specific field due to potential override
-        if field_name in cls.__field_info_cache__:
-            # check if this field is overridden by comparing with parent classes
-            for parent_cls in cls.__bases__:
-                if (
-                    hasattr(parent_cls, "model_fields")
-                    and field_name in parent_cls.model_fields
-                    and field_name in cls.model_fields
-                ):
-                    parent_annotation = parent_cls.model_fields[field_name].annotation
-                    current_annotation = cls.model_fields[field_name].annotation
-                    if parent_annotation != current_annotation:
-                        # field is overridden, refresh cache via centralized processor
-                        cls._process_field_info_cache()
-                        break
-
-        if field_name in cls.__field_info_cache__:
-            return cls.__field_info_cache__[field_name]
-
-        # if not in cache, try to populate it now (might be a new field or forward ref now resolved)
-        if field_name in cls.__irirefs__:
-            # ensure model_fields are available
-            if not hasattr(cls, "model_fields") or not cls.model_fields:
-                # try to rebuild the model to populate model_fields
-                try:
-                    cls.model_rebuild(force=True)
-                except Exception:
-                    pass
-            # refresh the entire cache using centralized processing (covers computed fields too)
-            cls._process_field_info_cache()
-            if field_name in cls.__field_info_cache__:
-                return cls.__field_info_cache__[field_name]
-            raise KeyError(
-                f"Field '{field_name}' not found in model_fields or model_computed_fields for class {cls.__name__}"
-            )
-
-        raise KeyError(
-            f"Field '{field_name}' not found in __irirefs__ for class {cls.__name__}"
+        spec = cls.get_field_spec(field_name)
+        return (
+            spec.python_type,
+            spec.cardinality_min,
+            spec.cardinality_max,
+            list(spec.constraint_metadata),
+            spec.annotation_analysis,
         )
 
     def __new__(cls, **data):
@@ -1955,12 +1957,9 @@ Inherits from: GraphBaseModel
             inst = KnowledgeGraph.get_object_from_lookup(iri)
             # obtain the target class in case it is a subclass
             target_clz = cls.retrieve_subclass(target_clz_rdf_type)
-            # rebuild the model in case there're any ForwardRef that were not resolved previously
-            # force=True is used to ensure that the model is rebuilt to accommodate inherited ForwardRefs
-            # see https://github.com/pydantic/pydantic/issues/12075
-            target_clz.model_rebuild(force=True)
-            # rebuild field cache after model rebuild to handle any newly resolved forward references
-            target_clz._process_field_info_cache()
+            # Pull may switch to a subclass view; resolve its forward refs/spec
+            # cache before decoding mapped fields.
+            target_clz._ensure_model_ready()
             KnowledgeGraph._add_iri_to_loading(
                 target_clz.shallow_construct(instance_iri=iri)
             )
@@ -2542,11 +2541,10 @@ Inherits from: GraphBaseModel
         Returns:
             Graph: The rdflib.Graph object with the added triples
         """
-        # rebuild model to resolve any ForwardRef
+        # Export consumes resolved field specs, so go through the single
+        # readiness boundary before inspecting annotations.
         try:
-            # force=True is used to ensure that the model is rebuilt to accommodate inherited ForwardRefs
-            # see https://github.com/pydantic/pydantic/issues/12075
-            cls.model_rebuild(force=True)
+            cls._ensure_model_ready()
         except PydanticUndefinedAnnotation as e:
             raise Exception(
                 f"Class {cls.__qualname__} not fully initialised: {cls.model_fields}"
@@ -2692,9 +2690,10 @@ Inherits from: GraphBaseModel
         Args:
             g: The RDF graph to add restrictions to
         """
-        # Ensure this class is fully rebuilt to resolve any ForwardRef before analysis
+        # Forward refs and inherited overrides must be resolved before comparing
+        # this class's field types against parent declarations.
         try:
-            cls.model_rebuild(force=True)
+            cls._ensure_model_ready()
         except Exception as e:
             logger.warning(
                 f"Failed to rebuild model for class {cls.__name__}: {e}.\n\nFor further information visit https://errors.pydantic.dev/2.11/u/undefined-annotation. This may cause issues with field introspection."
@@ -2727,9 +2726,10 @@ Inherits from: GraphBaseModel
                     and hasattr(parent_cls, "model_fields")
                     and field_name in parent_cls.model_fields
                 ):
-                    # Ensure parent model is rebuilt to resolve forward references
+                    # Parent override comparisons must use the same readiness
+                    # boundary as the child view.
                     try:
-                        parent_cls.model_rebuild(force=True)
+                        parent_cls._ensure_model_ready()
                     except Exception as e:
                         logger.warning(
                             f"Failed to rebuild model for class {parent_cls.__name__}: {e}.\n\nFor further information visit https://errors.pydantic.dev/2.11/u/undefined-annotation. This may cause issues with field introspection."

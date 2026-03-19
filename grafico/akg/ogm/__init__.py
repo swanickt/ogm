@@ -8,3 +8,4 @@ from .core import (
     TransitiveProperty,
     ObjectState,
 )
+from .field_spec import ResolvedFieldSpec

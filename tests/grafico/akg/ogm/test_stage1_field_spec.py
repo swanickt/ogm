@@ -1,0 +1,240 @@
+from __future__ import annotations
+
+from typing import Annotated, ClassVar, List, Optional, get_args, get_origin
+
+import numpy as np
+from numpydantic import NDArray, Shape
+from pydantic import Field, PrivateAttr, computed_field, create_model
+
+from grafico.akg.ogm import (
+    BaseOntology,
+    DatatypeProperty,
+    GraphBaseModel,
+    ObjectProperty,
+    ResolvedFieldSpec,
+)
+
+
+class Stage1Ontology(BaseOntology):
+    base_url: ClassVar[str] = "https://example.org/"
+    namespace: ClassVar[str] = "stage1"
+
+
+Stage1NameProp = DatatypeProperty.create_from_base("Stage1NameProp", Stage1Ontology)
+Stage1ChildrenProp = ObjectProperty.create_from_base(
+    "Stage1ChildrenProp", Stage1Ontology
+)
+Stage1TupleProp = DatatypeProperty.create_from_base("Stage1TupleProp", Stage1Ontology)
+Stage1ArrayProp = DatatypeProperty.create_from_base("Stage1ArrayProp", Stage1Ontology)
+Stage1ComputedProp = DatatypeProperty.create_from_base(
+    "Stage1ComputedProp", Stage1Ontology
+)
+Stage1InheritedForwardProp = ObjectProperty.create_from_base(
+    "Stage1InheritedForwardProp", Stage1Ontology
+)
+Stage1LateInheritedForwardProp = ObjectProperty.create_from_base(
+    "Stage1LateInheritedForwardProp", Stage1Ontology
+)
+
+
+@Stage1Ontology.irirefs()
+class Stage1Child(GraphBaseModel):
+    label: Optional[str] = None
+
+
+@Stage1Ontology.irirefs(
+    name=Stage1NameProp,
+    children=Stage1ChildrenProp,
+    coords=Stage1TupleProp,
+    array=Stage1ArrayProp,
+)
+class Stage1Model(GraphBaseModel):
+    name: Annotated[str, Field(min_length=1)]
+    children: Optional[list[Stage1Child]] = None
+    coords: tuple[int, ...]
+    array: Optional[NDArray[Shape["*"], np.float32]] = None  # type: ignore
+
+
+@Stage1Ontology.irirefs(comp_values=Stage1ComputedProp)
+class Stage1ComputedModel(GraphBaseModel):
+    _values: List[float] = PrivateAttr(default_factory=lambda: [1.0, 2.0])
+
+    @computed_field(return_type=List[float])
+    @property
+    def comp_values(self) -> List[float]:
+        return self._values
+
+
+@Stage1Ontology.irirefs(targets=Stage1InheritedForwardProp)
+class Stage1InheritedForwardBase(GraphBaseModel):
+    targets: "Optional[list[Stage1InheritedForwardTarget]]" = None
+
+
+@Stage1Ontology.irirefs()
+class Stage1InheritedForwardChild(Stage1InheritedForwardBase):
+    pass
+
+
+@Stage1Ontology.irirefs()
+class Stage1InheritedForwardTarget(GraphBaseModel):
+    label: Optional[str] = None
+
+
+@Stage1Ontology.irirefs(late_targets=Stage1LateInheritedForwardProp)
+class Stage1LateInheritedForwardBase(GraphBaseModel):
+    late_targets: "Optional[list[Stage1LateInheritedForwardTarget]]" = None
+
+
+@Stage1Ontology.irirefs()
+class Stage1LateInheritedForwardTarget(GraphBaseModel):
+    label: Optional[str] = None
+
+
+@Stage1Ontology.irirefs()
+class Stage1LateInheritedForwardChild(Stage1LateInheritedForwardBase):
+    pass
+
+
+def test_stage1_get_field_spec_for_declared_fields():
+    name_spec = Stage1Model.get_field_spec("name")
+    children_spec = Stage1Model.get_field_spec("children")
+    tuple_spec = Stage1Model.get_field_spec("coords")
+    ndarray_spec = Stage1Model.get_field_spec("array")
+
+    assert isinstance(name_spec, ResolvedFieldSpec)
+    assert name_spec.field_name == "name"
+    assert name_spec.property_iri == Stage1NameProp.predicate_iri
+    assert name_spec.property_kind == "data"
+    assert name_spec.python_type is str
+    assert name_spec.cardinality_min == 1
+    assert name_spec.cardinality_max == 1
+    assert name_spec.is_computed is False
+    assert name_spec.is_container is False
+
+    assert children_spec.property_kind == "object"
+    assert children_spec.is_optional is True
+    assert children_spec.is_container is True
+    assert children_spec.container_origin is list
+    assert children_spec.python_type is Stage1Child
+    assert children_spec.object_target_cls is Stage1Child
+    assert children_spec.cardinality_min == 0
+    assert children_spec.cardinality_max == float("inf")
+
+    assert tuple_spec.container_origin is tuple
+    assert tuple_spec.uses_rdf_list is True
+    assert tuple_spec.uses_ndarray_codec is False
+    assert tuple_spec.type_adapter.validate_python([1, 2, 3]) == (1, 2, 3)
+
+    assert ndarray_spec.property_kind == "data"
+    assert ndarray_spec.uses_ndarray_codec is True
+    assert ndarray_spec.uses_rdf_list is False
+    assert ndarray_spec.cardinality_min == 0
+    assert ndarray_spec.cardinality_max == 1
+
+
+def test_stage1_get_field_spec_for_computed_field():
+    spec = Stage1ComputedModel.get_field_spec("comp_values")
+
+    assert isinstance(spec, ResolvedFieldSpec)
+    assert spec.field_name == "comp_values"
+    assert spec.property_iri == Stage1ComputedProp.predicate_iri
+    assert spec.is_computed is True
+    assert spec.property_kind == "data"
+    assert spec.is_container is True
+    assert spec.container_origin is list
+    assert get_origin(spec.python_type) is list
+    assert get_args(spec.python_type) == (float,)
+    assert spec.cardinality_min == 0
+    assert spec.cardinality_max == float("inf")
+    assert spec.type_adapter.validate_python([1, 2.5]) == [1.0, 2.5]
+
+
+def test_stage1_get_field_specs_and_compat_facade_agree():
+    specs = Stage1Model.get_field_specs()
+
+    assert set(specs) == {"name", "children", "coords", "array"}
+    assert specs["name"] is Stage1Model.get_field_spec("name")
+
+    spec = specs["children"]
+    compat = Stage1Model.get_field_info_for_ogm("children")
+    assert compat[0] is spec.python_type
+    assert compat[1] == spec.cardinality_min
+    assert compat[2] == spec.cardinality_max
+    assert compat[3] == list(spec.constraint_metadata)
+    assert compat[4] is spec.annotation_analysis
+
+
+def test_stage1_ensure_model_ready_rebuilds_once(monkeypatch):
+    calls = {"count": 0, "kwargs": []}
+    original = Stage1Model.model_rebuild.__func__
+
+    def wrapped(cls, *args, **kwargs):
+        calls["count"] += 1
+        calls["kwargs"].append(dict(kwargs))
+        return original(cls, *args, **kwargs)
+
+    monkeypatch.setattr(Stage1Model, "model_rebuild", classmethod(wrapped))
+
+    Stage1Model._model_ready = False
+    Stage1Model.__field_spec_cache__ = {}
+    Stage1Model.__field_info_cache__ = {}
+
+    Stage1Model._ensure_model_ready()
+    Stage1Model._ensure_model_ready()
+
+    assert calls["count"] == 1
+    assert calls["kwargs"] == [{"force": True}]
+    assert Stage1Model.get_field_spec("name").python_type is str
+
+
+def test_stage1_dynamic_create_model_get_field_spec():
+    DynStage1 = create_model(  # type: ignore[call-overload]
+        "DynStage1",
+        dyn_name=(Optional[str], None),
+        __base__=GraphBaseModel,
+    )
+    DynStage1Prop = DatatypeProperty.create_from_base("DynStage1Prop", Stage1Ontology)
+    DynStage1 = Stage1Ontology.irirefs(dyn_name=DynStage1Prop)(DynStage1)
+
+    spec = DynStage1.get_field_spec("dyn_name")
+
+    assert isinstance(spec, ResolvedFieldSpec)
+    assert spec.field_name == "dyn_name"
+    assert spec.property_iri == DynStage1Prop.predicate_iri
+    assert spec.python_type is str
+    assert spec.is_optional is True
+    assert spec.cardinality_min == 0
+    assert spec.cardinality_max == 1
+
+
+def test_stage1_inherited_forward_ref_resolves_for_subclass_field_lookup():
+    # Pydantic may or may not leave the inherited annotation as a raw ForwardRef
+    # depending on class creation timing. The behavior we need is that OGM field
+    # lookup resolves the inherited target type without a manual rebuild step.
+    parent_spec = Stage1InheritedForwardBase.get_field_spec("targets")
+    child_spec = Stage1InheritedForwardChild.get_field_spec("targets")
+
+    assert parent_spec.property_kind == "object"
+    assert child_spec.property_kind == "object"
+    assert parent_spec.object_target_cls is Stage1InheritedForwardTarget
+    assert child_spec.object_target_cls is Stage1InheritedForwardTarget
+    assert parent_spec.python_type is Stage1InheritedForwardTarget
+    assert child_spec.python_type is Stage1InheritedForwardTarget
+    assert parent_spec.cardinality_min == 0
+    assert child_spec.cardinality_min == 0
+    assert parent_spec.cardinality_max == float("inf")
+    assert child_spec.cardinality_max == float("inf")
+
+
+def test_stage1_inherited_forward_ref_resolves_when_subclass_defined_after_target():
+    # This mirrors the inherited ForwardRef shape behind the force=True rebuild:
+    # the base class is declared before the target exists, but the subclass is
+    # declared only after the target is in scope.
+    spec = Stage1LateInheritedForwardChild.get_field_spec("late_targets")
+
+    assert spec.property_kind == "object"
+    assert spec.container_origin is list
+    assert spec.object_target_cls is Stage1LateInheritedForwardTarget
+    assert spec.python_type is Stage1LateInheritedForwardTarget
+    assert spec.cardinality_min == 0
+    assert spec.cardinality_max == float("inf")

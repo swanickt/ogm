@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from rdflib import Graph
 from typing_extensions import Self
 from grafico.akg.query import QueryClient
+from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 
 GraphBaseModelT = TypeVar("GraphBaseModelT", bound="GraphBaseModel")
 PropertyT = TypeVar("PropertyT", bound="GraphBaseProperty")
@@ -153,6 +154,12 @@ class GraphBaseModel(BaseModel):
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None: ...
     def __init_subclass__(cls, **kwargs: Any) -> None: ...
+    @classmethod
+    def _ensure_model_ready(cls) -> None: ...
+    @classmethod
+    def get_field_spec(cls, field_name: str) -> ResolvedFieldSpec: ...
+    @classmethod
+    def get_field_specs(cls) -> Dict[str, ResolvedFieldSpec]: ...
     @classmethod
     def shallow_construct(cls, instance_iri: str) -> Type["GraphBaseModel"]: ...
     @classmethod

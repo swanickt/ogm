@@ -1,0 +1,780 @@
+# OGM Refactor — Final Design
+
+> Unified design document consolidating the original Codex proposal
+> (`refactor_design.md`), the Opus review (`refactor_design_opus.md`),
+> and the Codex revision (`refactor_design_codex_revise.md`).
+>
+> Where the three rounds reached consensus, this document states the agreed
+> position. Where disagreement remains, this document states both positions
+> and marks the item as **[OPEN]** for the implementer to resolve during
+> implementation.
+>
+> Last updated: 2026-03-19.
+
+---
+
+## 1. Problem Statement
+
+The OGM codebase (~5900 lines across `utils.py`, `core.py`, `graph_views.py`)
+mixes two responsibilities:
+
+1. **Domain-specific RDF/OWL behavior** — ontology/property registration,
+   shallow object lifecycle, `rdf:List` for tuples, custom NDArray literals,
+   OWL export. This is justified and should be preserved.
+
+2. **Generic Python type analysis and value shaping** — manual handling of
+   `Optional`, `Union`, `Literal`, `Annotated`, container detection, element
+   extraction, cardinality derivation, scalar coercion, forward-reference
+   recovery. This has grown into a ~500-line local type system that
+   reimplements behavior already available from `pydantic`, `typing`,
+   `typing_inspection`, and `rdflib`.
+
+The refactor target is category 2, not category 1.
+
+### Specific reinvented wheels
+
+| Current Custom Code | Lines | Standard Replacement |
+|---|---|---|
+| `analyze_annotation()` + `AnnotationAnalysis` | ~100 | `typing_inspection` for structural analysis (see §3.4) |
+| `unwrap_container_element_type()` | ~40 | `get_origin()` + `get_args()` |
+| `shape_from_annotation()` | ~80 | `pydantic.TypeAdapter.validate_python()` |
+| `coerce_scalar()` | ~15 | `pydantic.TypeAdapter.validate_python()` |
+| `extract_annotated_metadata()` in `unpack_field_info()` | ~150 | `typing_inspection` + local cardinality extraction |
+| `process_annotation()` in `unpack_field_info()` | ~100 | `FieldInfo.annotation` after `model_rebuild()` |
+| `is_tuple_annotation()` + `tuple_element_type_from_args()` | ~30 | `get_origin(ann) is tuple` + `get_args(ann)` |
+| `_SpecialGenericAlias` / `_StdTupleType` private imports | 2 | `get_origin()` (stable public API) |
+| `_PY_TO_XSD_RULES` (copied rdflib private data) | ~15 | Explicit 5-type dict or direct `rdflib.Literal()` inference |
+| Hand-written rdf:List traversal (5 locations) | ~175 | `rdflib.collection.Collection` (already imported, unused) |
+
+### Structural problems
+
+- `pull_from_kg()` is ~500 lines mixing 6+ concerns inline.
+- `model_rebuild(force=True)` is called in 7 separate locations.
+- ~50 bare `except Exception` catches silently swallow errors.
+- `to_set()` mixes numpy special-casing with generic container logic.
+- `RelationshipMetaclass` initializes `_domain_range_map` which has no readers.
+
+---
+
+## 2. Design Principles
+
+**Agreed by all rounds:**
+
+1. **Pydantic owns generic type semantics.** The OGM layer should not
+   independently decide how `Optional`, `Union`, `Literal`, and container
+   coercion work unless RDF semantics require special handling.
+
+2. **OGM owns RDF semantics.** Ontology registration, `rdf:List` for tuples,
+   custom NDArray literals, OWL export — these stay in OGM.
+
+3. **One field specification per mapped property.** Every mapped field resolves
+   once into a stable `ResolvedFieldSpec`. Downstream code consumes the spec
+   without repeating annotation analysis.
+
+4. **One codec decision per field.** Encoding and decoding are chosen from the
+   resolved field spec, not by re-checking annotation shape at every call site.
+
+---
+
+## 3. Architecture
+
+### 3.1 `ResolvedFieldSpec` — Agreed
+
+Introduce a frozen dataclass as the single internal contract for all mapped
+OGM fields:
+
+```python
+@dataclass(frozen=True)
+class ResolvedFieldSpec:
+    field_name: str
+    property_iri: str
+    property_kind: Literal["object", "data"]
+    declared_annotation: Any
+    runtime_annotation: Any
+    is_computed: bool
+    is_optional: bool
+    is_container: bool
+    container_origin: type | None       # list, set, frozenset, tuple, or None
+    element_annotation: Any
+    python_type: Any                    # base type after unwrapping
+    object_target_cls: type[GraphBaseModel] | None
+    cardinality_min: int
+    cardinality_max: int | float
+    constraint_metadata: tuple[Any, ...]
+    uses_rdf_list: bool                 # True for tuple-annotated fields
+    uses_ndarray_codec: bool
+    type_adapter: TypeAdapter[Any]      # cached, for validation/coercion
+```
+
+The exact field set may be adjusted during implementation, but the intent is
+fixed: downstream code never calls multiple helpers to rediscover field
+semantics.
+
+### 3.2 Field-Spec Ownership — Agreed
+
+**Agreed position (Opus + Codex revision):** Keep field-spec caching and lookup
+as `@classmethod`s on `GraphBaseModel`. No separate `FieldSpecResolver` class.
+
+Concrete API:
+
+```python
+class GraphBaseModel(BaseModel):
+    @classmethod
+    def get_field_spec(cls, field_name: str) -> ResolvedFieldSpec: ...
+
+    @classmethod
+    def get_field_specs(cls) -> dict[str, ResolvedFieldSpec]: ...
+
+    @classmethod
+    def get_field_info_for_ogm(cls, field_name: str) -> tuple:
+        """Compatibility facade. Returns 5-tuple from ResolvedFieldSpec."""
+        spec = cls.get_field_spec(field_name)
+        return (spec.python_type, spec.cardinality_min, spec.cardinality_max,
+                spec.constraint_metadata, ...)
+```
+
+### 3.3 Model Readiness — Agreed
+
+**Agreed position:** Add a concrete `_ensure_model_ready()` mechanism.
+
+```python
+class GraphBaseModel(BaseModel):
+    _model_ready: ClassVar[bool] = False
+
+    @classmethod
+    def _ensure_model_ready(cls) -> None:
+        if cls._model_ready:
+            return
+        cls.model_rebuild(force=True)
+        cls._process_field_info_cache()
+        cls._model_ready = True
+```
+
+Invalidation rules (from Codex revision):
+
+- Subclass initialization resets readiness (`__pydantic_init_subclass__` sets
+  `_model_ready = False`).
+- `@irirefs(...)` decorator must invalidate readiness/spec cache after mapping.
+- Dynamic `create_model(...)` cases must not reuse stale field specs.
+- Parent/child override checks must still work after cache hydration.
+
+All 7 current `model_rebuild(force=True)` call sites become
+`cls._ensure_model_ready()`.
+
+### 3.4 Role of `typing_inspection` — **[OPEN]**
+
+**Codex revision position:** Keep a thin local introspection adapter. Do not
+assume `typing_inspection` alone replaces nested `Annotated`, container-level
+metadata, and OWL-facing cardinality extraction. The available API is
+`inspect_annotation(...)` rather than a one-call drop-in.
+
+**Opus position:** The Codex revision is partially correct but understates the
+value of `typing_inspection`. The current `analyze_annotation()` reimplements
+exactly what `typing_inspection` already does for:
+
+- `Annotated` unwrapping
+- `Union`/`Optional` detection
+- Container origin detection
+- Element type extraction
+
+The thin local adapter should **call** `typing_inspection` for these structural
+tasks rather than reimplement them. What remains local is:
+
+- Cardinality extraction from `FieldInfo.metadata` (`Len`, `MinLen`, `MaxLen`)
+- Object property vs data property classification
+- Codec selection (rdf:List, NDArray, literal, object-reference)
+- OWL export constraint metadata assembly
+
+**Resolution for implementer:** During Stage 1, implement the field-spec
+builder. Use `typing_inspection` for structural annotation analysis (unwrap
+Annotated, detect Union, detect container origin, extract element type). Keep
+cardinality extraction, codec selection, and OWL metadata assembly as local
+logic. If `typing_inspection` proves insufficient for a specific case, add a
+local fallback for that case only — do not preemptively reimplement the full
+analysis.
+
+### 3.5 Field Codecs — Agreed
+
+Four codec types, selected from `ResolvedFieldSpec`:
+
+| Codec | Responsibility |
+|---|---|
+| `ObjectReferenceCodec` | Decode URIRefs → shallow/loaded `GraphBaseModel`; encode instances → object triples |
+| `LiteralValueCodec` | Convert RDF literals ↔ Python values with XSD datatype |
+| `TupleRdfListCodec` | Encode/decode tuple fields as `rdf:List` using `rdflib.collection.Collection` |
+| `NDArrayCodec` | Encode/decode ndarray fields as custom JSON literal |
+
+Protocol:
+
+```python
+class FieldCodec(Protocol):
+    def decode(self, spec: ResolvedFieldSpec, raw_values: list[Any]) -> Any: ...
+    def encode(self, spec: ResolvedFieldSpec, value: Any) -> list[tuple[Any, Any, Any]]: ...
+```
+
+After RDF decode, the codec returns Python candidates. Final validation goes
+through `spec.type_adapter.validate_python(...)`.
+
+### 3.6 `pull_from_kg()` Decomposition — Agreed
+
+**Agreed position:** Decompose into:
+
+```
+pull_from_kg()
+  ├── _resolve_target_class(iri, props) -> type[GraphBaseModel]
+  ├── _pull_object_properties(target_cls, props, ...) -> dict
+  ├── _pull_data_properties(target_cls, props, ...) -> dict
+  │     ├── TupleRdfListCodec.decode(...)
+  │     ├── NDArrayCodec.decode(...)
+  │     └── LiteralValueCodec.decode(...)
+  ├── _pull_rdfs_properties(props) -> dict
+  └── _instantiate_or_update(target_cls, iri, fetched, ...) -> GraphBaseModel
+```
+
+This decomposition happens in Stage 2, after `ResolvedFieldSpec` exists.
+
+### 3.7 Unified Execution Paths — Agreed
+
+All of the following paths use the same `ResolvedFieldSpec` and codec selection:
+
+- `pull_from_kg()` → `_pull_data_properties()`
+- `_apply_subject_graph_to_local()`
+- `_update_according_to_fetch()` (reconciliation)
+- `graph()` (RDF export)
+- `_export_to_owl()` (OWL export)
+- `graph_views.extract_field_values_from_subject_graph()`
+- `graph_views.build_subject_graph_from_mapping()`
+
+Target flow:
+
+```
+field name → ResolvedFieldSpec → codec selection → RDF decode/encode
+  → TypeAdapter validation → assign/apply/export
+```
+
+---
+
+## 4. Cleanup Targets
+
+### 4.1 Replace `_PY_TO_XSD_RULES` — Agreed
+
+Replace the copied rdflib private data with an explicit dict:
+
+```python
+_PYTHON_TO_XSD: dict[type, URIRef] = {
+    int: XSD.integer,
+    float: XSD.double,
+    bool: XSD.boolean,
+    str: XSD.string,
+}
+```
+
+Or rely on `rdflib.Literal(value)` which already infers XSD datatypes.
+
+### 4.2 Replace Private Typing Imports — Agreed
+
+Remove:
+
+```python
+from typing import (
+    _SpecialGenericAlias as _StdSpecialGenericAlias,
+    _TupleType as _StdTupleType,
+)
+```
+
+Replace with `get_origin()` checks, which are the stable public API.
+
+### 4.3 Replace Hand-Written rdf:List — Agreed
+
+Replace all 5 locations with `rdflib.collection.Collection`:
+
+```python
+# Decode:
+values = list(Collection(g, head))
+
+# Encode:
+head = BNode()
+g.add((subject, predicate, head))
+Collection(g, head, [make_literal(item) for item in items])
+```
+
+### 4.4 Simplify `is_ndarray_annotation()` — Agreed
+
+Replace 6 fallback strategies (including `repr()` string matching) with:
+
+```python
+def is_ndarray_annotation(ann: Any) -> bool:
+    if get_origin(ann) is Annotated:
+        ann = get_args(ann)[0]
+    if get_origin(ann) is Union:
+        return any(is_ndarray_annotation(a) for a in get_args(ann) if a is not type(None))
+    return isinstance(ann, NDArrayMeta) or ann is NDArray or ann is np.ndarray
+```
+
+### 4.5 Narrow `except Exception` — Agreed
+
+~50 bare `except Exception` catches need narrowing. Explicit targets:
+
+- Remove or narrow broad catches in type shaping, annotation analysis, and
+  graph application paths.
+- Stop using silent fallbacks where a bug should surface during tests.
+- Preserve permissive behavior only where KG interoperability actually
+  requires it (e.g., decoding unknown RDF literal datatypes).
+
+### 4.6 `to_set()` Simplification — **[OPEN]**
+
+**Codex revision position:** Do not simplify `to_set()` via generic iterable
+logic because that would break string semantics. Move NDArray handling to the
+NDArray codec first, then simplify only after codec ownership is clear.
+
+**Opus position:** The Codex revision misread the original suggestion. The
+proposal was never `set(x) if isinstance(x, Iterable)` (which would break
+strings). The proposal is:
+
+```python
+def to_set(p: Any) -> set[Any]:
+    """Coerce a value into a set. NDArray handling is in NDArrayCodec."""
+    if not p:  # None, 0, False, "", empty containers
+        return set()
+    if isinstance(p, (set, frozenset)):
+        return set(p)
+    if isinstance(p, (list, tuple)):
+        return set(p)
+    return {p}  # scalar (including str) → singleton set
+```
+
+This preserves string semantics (`"hello"` → `{"hello"}`), removes numpy
+special-casing (moved to NDArray codec), and reduces 30 lines to 8.
+
+**Agreed common ground:** NDArray handling moves out of `to_set()` into the
+NDArray codec. The remaining simplification can happen after codec ownership
+is established.
+
+**Resolution for implementer:** In Stage 2, move NDArray handling to
+`NDArrayCodec`. In Stage 4, simplify `to_set()` to the explicit-container
+version above. Verify that no call site passes a string expecting character
+iteration (none currently do — all string values are treated as scalars).
+
+### 4.7 `RelationshipMetaclass` Removal — Agreed
+
+**Agreed position:** Not a phase-1 blocker. Remove after specs/codecs
+stabilize (Stage 4). The metaclass duplicates logic already in
+`__init_subclass__` hooks and initializes `_domain_range_map` which appears
+to have no readers.
+
+---
+
+## 5. Execution Plan
+
+### Current Status (2026-03-19)
+
+| Stage | Status | Notes |
+|---|---|---|
+| Stage 0 | Completed | Characterization coverage added and passing |
+| Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
+| Stage 2 | Next | Codecs + `pull_from_kg()` decomposition pending |
+| Stage 3 | Not started | Unified spec/codec/`TypeAdapter` path pending |
+| Stage 4 | Not started | Cleanup and helper retirement pending |
+
+Implementation snapshot for collaborators:
+
+- A dedicated Stage 0 regression suite now exists at
+  `tests/grafico/akg/ogm/test_stage0_characterization.py`.
+- That suite locks current behavior for `unpack_field_info()`,
+  `analyze_annotation()`, `shape_from_annotation()`, and `coerce_scalar()`
+  across scalar, optional, container, tuple, union, literal, `Annotated`,
+  NDArray, forward-reference, and multi-inheritance cases.
+- Stage 0 also adds self-contained round-trip characterization for scalar,
+  container, tuple, and NDArray fields using in-memory `RdflibClient`.
+- Stage 1 production refactor is now implemented in the working tree:
+  `grafico/akg/ogm/field_spec.py` defines `ResolvedFieldSpec`, and
+  `GraphBaseModel` now owns `_ensure_model_ready()`, `_invalidate_model_ready()`,
+  `__field_spec_cache__`, `get_field_spec()`, and `get_field_specs()`.
+- `get_field_info_for_ogm()` is now a compatibility facade over the canonical
+  field spec, and direct internal `model_rebuild(force=True)` call sites in OGM
+  have been collapsed to `_ensure_model_ready()`.
+- A dedicated Stage 1 regression suite now exists at
+  `tests/grafico/akg/ogm/test_stage1_field_spec.py`, covering declared fields,
+  computed fields, compatibility-facade parity, one-shot readiness rebuilds,
+  and dynamic `create_model(...)` models.
+
+Validation snapshot as of 2026-03-19:
+
+- `uv run pytest tests/grafico/akg/ogm/test_stage0_characterization.py -q`
+  → `60 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage1_field_spec.py -q`
+  → `5 passed`
+- `uv run pytest tests/grafico/akg/ogm -q`
+  → `345 passed, 10 xfailed, 10 xpassed, 33 warnings`
+- `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
+  → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
+  currently `80%`
+
+This means the project has completed Stage 1 with a concrete regression
+baseline still intact, and is ready to start Stage 2 codec/pull-path work.
+
+### Stage 0 — Characterization Tests [Completed 2026-03-19]
+
+**Goal:** Lock down current behavior before any code changes.
+
+Add tests for every annotation combination:
+
+- Scalars: `int`, `str`, `float`, `bool`
+- Optional: `Optional[int]`, `Optional[str]`
+- Containers: `list[int]`, `set[str]`, `frozenset[int]`
+- Tuples: `tuple[int, ...]`, `tuple[int, int, int]`
+- Optional containers: `Optional[list[int]]`, `Optional[set[str]]`
+- Unions: `Union[int, str]`, `Union[int, str, None]`
+- Literals: `Literal["a", "b"]`, `Literal[1, 2, 3]`
+- Annotated scalars: `Annotated[int, Field(gt=0)]`
+- Annotated containers: `Annotated[list[int], Field(min_length=1, max_length=5)]`
+- Nested Annotated: `Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=1)]`
+- NDArray: `NDArray[Shape["2,3"], np.float64]`, `Optional[NDArray[Shape["*"], np.float32]]`
+- Computed fields with and without setters
+- Forward references and multi-inheritance
+
+For each, test:
+
+- `unpack_field_info()` returns correct (type, min_card, max_card, constraints)
+- `analyze_annotation()` returns correct flags
+- `shape_from_annotation()` shapes values correctly
+- `coerce_scalar()` coerces correctly
+- Round-trip: Python value → RDF graph → Python value (for tuple, NDArray,
+  scalar, container)
+
+**Success condition:** All tests pass against the current code. These become
+the regression suite for all subsequent stages.
+
+**Implementation status (2026-03-19):** Completed. The dedicated
+characterization module is
+`tests/grafico/akg/ogm/test_stage0_characterization.py`, and it is passing.
+
+### Stage 1 — ResolvedFieldSpec + Model Readiness [Completed 2026-03-19]
+
+**Goal:** Centralize field analysis into one named object. Centralize model
+readiness into one method.
+
+Tasks:
+
+1. Add `ResolvedFieldSpec` dataclass.
+2. Add `GraphBaseModel._ensure_model_ready()` with readiness flag.
+3. Build field-spec resolution logic (using `typing_inspection` for structural
+   analysis, local logic for cardinality/codec/OWL metadata).
+4. Cache `ResolvedFieldSpec` per field in `__field_spec_cache__`.
+5. Add `get_field_spec()` / `get_field_specs()` class methods.
+6. Reimplement `get_field_info_for_ogm()` as a compatibility facade over
+   `ResolvedFieldSpec`.
+7. Replace all 7 `model_rebuild(force=True)` call sites with
+   `_ensure_model_ready()`.
+
+**Success condition:** All Stage 0 tests still pass. One canonical spec object
+exists for each mapped field. `get_field_info_for_ogm()` returns identical
+results to before.
+
+**Implementation status (2026-03-19):** Completed.
+
+- `ResolvedFieldSpec` is implemented as a frozen dataclass in
+  `grafico/akg/ogm/field_spec.py`.
+- `GraphBaseModel` now owns `_ensure_model_ready()`, `_invalidate_model_ready()`,
+  `__field_spec_cache__`, `get_field_spec()`, and `get_field_specs()`.
+- `_process_field_info_cache()` now hydrates both the canonical spec cache and
+  the legacy field-info cache from the same builder path.
+- `get_field_info_for_ogm()` now delegates to `ResolvedFieldSpec` and remains a
+  compatibility facade.
+- The `@irirefs(...)` decorator invalidates readiness after mapping updates, so
+  dynamic `create_model(...)` cases rebuild lazily against the final mappings.
+- Internal OGM `model_rebuild(force=True)` call sites now converge through
+  `_ensure_model_ready()`.
+- The new regression module
+  `tests/grafico/akg/ogm/test_stage1_field_spec.py` passes and exercises the
+  Stage 1 contract directly.
+
+### Stage 2 — Codecs + `pull_from_kg()` Decomposition
+
+**Goal:** Isolate RDF encode/decode into codecs. Break up the 500-line
+`pull_from_kg()`.
+
+Tasks:
+
+1. Introduce `TupleRdfListCodec` using `rdflib.collection.Collection`.
+2. Introduce `NDArrayCodec` (extract from scattered inline code).
+3. Introduce `LiteralValueCodec` and `ObjectReferenceCodec`.
+4. Extract inline rdf:List SPARQL traversal from `pull_from_kg()` into
+   `TupleRdfListCodec` (or a helper it delegates to for SPARQL fallback).
+5. Decompose `pull_from_kg()` into `_resolve_target_class()`,
+   `_pull_object_properties()`, `_pull_data_properties()`,
+   `_pull_rdfs_properties()`, `_instantiate_or_update()`.
+6. Move NDArray handling out of `to_set()` into `NDArrayCodec`.
+7. Replace hand-written rdf:List in `graph_views.py` with
+   `rdflib.collection.Collection`.
+
+**Success condition:** All Stage 0 tests still pass. Tuple and NDArray behavior
+is codec-driven. `pull_from_kg()` is decomposed into methods of ≤100 lines
+each.
+
+### Stage 3 — Unify Paths + TypeAdapter
+
+**Goal:** Make all execution paths use the same spec → codec → validate flow.
+
+Tasks:
+
+1. Refactor `_apply_subject_graph_to_local()` to use specs and codecs.
+2. Refactor `graph()` export to use specs and codecs.
+3. Refactor `graph_views.extract_field_values_from_subject_graph()` and
+   `build_subject_graph_from_mapping()` to use specs and codecs.
+4. Route generic validation and coercion through `TypeAdapter` (replacing
+   `coerce_scalar()` and `shape_from_annotation()`).
+5. Replace hand-written rdf:List in `graph()` method with codec.
+
+**Success condition:** All Stage 0 tests still pass. Scalar/container/coercion
+logic is no longer repeated across paths. `coerce_scalar()` and
+`shape_from_annotation()` are no longer called from outside the compatibility
+facade.
+
+### Stage 4 — Cleanup
+
+**Goal:** Remove dead code and fragile patterns.
+
+Tasks:
+
+1. Delete or internalize legacy helpers: `shape_from_annotation()`,
+   `coerce_scalar()`, `unwrap_container_element_type()` (as public API),
+   `unpack_field_info()`, `unpack_computed_field_info()`.
+2. Remove `_SpecialGenericAlias` / `_StdTupleType` private typing imports.
+3. Replace `_PY_TO_XSD_RULES` with explicit dict.
+4. Simplify `is_ndarray_annotation()` to 3 checks.
+5. Simplify `to_set()` after NDArray handling is in codec.
+6. Narrow ~50 `except Exception` catches to specific types.
+7. Remove `RelationshipMetaclass` (move remaining logic to `__init_subclass__`).
+8. Remove `get_field_info_for_ogm()` compatibility facade if all callers have
+   migrated to `get_field_spec()`.
+
+**Success condition:** All Stage 0 tests still pass. `utils.py` is reduced
+from ~1562 to ~600 lines. No private typing imports remain. No copied rdflib
+internals remain.
+
+---
+
+## 6. Estimated Impact
+
+| File | Current | After (est.) | Reduction |
+|---|---|---|---|
+| `utils.py` | 1562 | ~600 | -62% |
+| `core.py` | 4103 | ~3000 | -27% |
+| `graph_views.py` | 238 | ~150 | -37% |
+| **Total** | **5903** | **~3750** | **~36%** |
+
+New files added:
+
+- `field_spec.py` — `ResolvedFieldSpec` dataclass + builder logic (~200 lines)
+- `codecs.py` — Four codec implementations (~300 lines)
+
+Net reduction: ~5903 → ~4250 lines (including new files), or **~28%**.
+
+---
+
+## 7. Risks
+
+1. **Behavior drift from `TypeAdapter` validation.** Moving to `TypeAdapter`
+   may surface behavior that differs from current permissive fallback logic.
+   Stage 0 characterization tests are the mitigation.
+
+2. **Computed fields remain tricky.** Computed fields without setters need
+   special handling during ingestion and export. The new design centralizes
+   this in `ResolvedFieldSpec.is_computed` but cannot fully eliminate it.
+
+3. **Forward-reference readiness must stay deterministic.** If
+   `_ensure_model_ready()` is not the only rebuild boundary, the refactor
+   will not simplify the code. The invalidation rules in §3.3 are critical.
+
+4. **OWL export needs metadata fidelity.** The refactor must preserve enough
+   field metadata for cardinality, datatype restrictions, literal enumeration
+   export, and object-property range resolution.
+
+5. **SPARQL rdf:List fallback for remote stores.** The current inline SPARQL
+   traversal in `pull_from_kg()` handles remote triple stores that don't
+   expose a local graph. This fallback must be preserved in
+   `TupleRdfListCodec` even though local-graph traversal uses
+   `rdflib.collection.Collection`.
+
+---
+
+## 8. Success Criteria and Metrics
+
+The refactor should be evaluated in five buckets. The ordering matters:
+correctness first, then architectural convergence, then maintainability, then
+performance, then line-count reduction.
+
+### 8.1 Correctness (hard gate)
+
+- **Characterization tests:** Stage 0 regression suite pass rate = **100%**.
+- **Existing OGM tests:** existing OGM test suite pass rate = **100%**.
+- **High-risk behaviors:** no unapproved regressions in:
+  - tuple / `rdf:List` round-trips
+  - NDArray encode/decode and validation
+  - forward references
+  - computed fields
+  - multi-inheritance field overrides
+
+### 8.2 Architectural convergence
+
+- **Mapped-field coverage:** 100% of mapped fields resolve through
+  `ResolvedFieldSpec`.
+- **Model readiness convergence:** direct `model_rebuild(force=True)` call sites
+  inside OGM reduce from **7 → 1** entry point (`_ensure_model_ready()`).
+- **Compatibility containment:** `get_field_info_for_ogm()` becomes
+  compatibility-only; no new internal code should depend on it.
+- **Codec ownership:** tuple and NDArray handling are 100% owned by
+  `TupleRdfListCodec` and `NDArrayCodec`, not by scattered inline branches.
+
+### 8.3 Complexity reduction
+
+- **Hand-written rdf:List logic:** removed from all **5** current locations and
+  replaced by `rdflib.collection.Collection` or tuple codec logic.
+- **Private implementation dependencies:** usage count of
+  `_SpecialGenericAlias`, `_StdTupleType`, and copied rdflib private datatype
+  rules reduces to **0**.
+- **Broad exception handling:** broad `except Exception` count drops
+  substantially; target is **<= 25** remaining catches, each with an explicit
+  interoperability or fallback justification.
+- **Method size:** `pull_from_kg()` becomes a coordinator rather than a
+  monolith; target is a top-level method under **150 lines** with extracted
+  helpers ideally under **100 lines** each.
+
+### 8.4 Duplication reduction
+
+- **Generic coercion path:** scalar/container coercion is no longer reimplemented
+  separately in pull/apply/export/reconcile flows.
+- **Helper retirement:** `shape_from_annotation()` and `coerce_scalar()` are no
+  longer used on the main execution paths after Stage 3.
+- **Single decode/encode flow:** mapped field processing follows:
+
+```text
+field name -> ResolvedFieldSpec -> codec -> TypeAdapter validation -> assign/export
+```
+
+### 8.5 Cost and performance non-regression
+
+- **Executable harness:** use
+  `./.venv/bin/python -m grafico.akg.ogm.timing_baseline --warmup 5 --iterations 25 --fresh-process-runs 3`
+  to generate the formal timing baseline, or `python -m grafico.akg.ogm.timing_baseline`
+  for ad hoc single-process checks.
+- **Fixed workload set:** the benchmark suite should always include the same
+  six in-memory `RdflibClient` workloads:
+  `scalar_round_trip`, `tuple_round_trip`, `ndarray_round_trip`,
+  `recursive_pull_round_trip`, `recursive_diff`, and `ontology_export`.
+- **Measurement procedure:** for each workload, record one `cold` run, then run
+  `5` warmup iterations and `25` measured iterations, and report warm `p50`,
+  warm `p95`, warm `min`, and warm `max`. Runs are only comparable when they
+  use the same machine, Python version, dependency set, and benchmark inputs.
+- **Primary regression gate:** warm-path numbers are the release gate.
+  For every workload, warm `p50` must stay within
+  `max(baseline * 1.10, baseline + 0.5 ms)` and warm `p95` must stay within
+  `max(baseline * 1.15, baseline + 1.0 ms)`, unless the regression is
+  explicitly accepted in exchange for a major maintainability gain.
+- **Cold-path interpretation:** cold timings are tracked separately because
+  centralizing `_ensure_model_ready()` may legitimately shift first-call cost.
+  Cold-path regressions above roughly `25%` should be called out explicitly,
+  but warm-path regressions are the main pass/fail criterion.
+- **Scope note:** this baseline intentionally measures the local Python/OGM
+  layer with `RdflibClient`; remote triple-store network latency is out of
+  scope for this refactor.
+- **Memory growth:** per-field `TypeAdapter` and `ResolvedFieldSpec` caching
+  should not produce pathological class-load memory growth for large ontologies.
+
+#### Current baseline snapshot (2026-03-18)
+
+The following formal baseline was generated on a local development machine
+with:
+
+```bash
+./.venv/bin/python -m grafico.akg.ogm.timing_baseline --warmup 5 --iterations 25 --fresh-process-runs 3
+```
+
+These numbers are the median aggregate from three fresh-process benchmark runs.
+They are stored here as the starting comparison point for this refactor. They
+are only valid for same-machine / same-env comparisons and should be replaced
+or supplemented if the benchmark harness changes.
+
+| case | cold ms | warm p50 ms | warm p95 ms | warm min ms | warm max ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `scalar_round_trip` | 41.406 | 3.682 | 4.178 | 3.484 | 15.898 |
+| `tuple_round_trip` | 7.671 | 6.867 | 7.294 | 6.576 | 7.322 |
+| `ndarray_round_trip` | 3.354 | 2.912 | 3.246 | 2.796 | 3.269 |
+| `recursive_pull_round_trip` | 22.016 | 21.537 | 25.341 | 20.946 | 36.397 |
+| `recursive_diff` | 37.113 | 23.219 | 41.801 | 21.931 | 42.388 |
+| `ontology_export` | 4.438 | 4.011 | 4.331 | 3.865 | 4.377 |
+
+### 8.6 Suggested implementation checkpoints
+
+The following shell checks are useful as progress metrics:
+
+```bash
+rg "model_rebuild\\(force=True\\)" grafico/akg/ogm
+rg "except Exception" grafico/akg/ogm
+rg "_SpecialGenericAlias|_TupleType|_GenericPythonToXSDRules" grafico/akg/ogm
+rg "shape_from_annotation|coerce_scalar|get_field_info_for_ogm" grafico/akg/ogm
+```
+
+And the practical definition of done is:
+
+1. All tests pass.
+2. All mapped fields resolve through `ResolvedFieldSpec`.
+3. `model_rebuild()` is only reached through `_ensure_model_ready()`.
+4. Tuple and NDArray handling are codec-owned.
+5. `pull_from_kg()` is decomposed.
+6. Private typing/rdflib internals and hand-written rdf:List handling are removed.
+
+---
+
+## 9. Open Questions
+
+1. Should `Optional[Container[T]]` cardinality edge cases be corrected
+   immediately in Stage 1, or preserved and corrected later?
+
+2. Should `dict[...]` remain explicitly unsupported, or should it be modeled
+   as a future codec-backed RDF structure?
+
+3. Should `TypeAdapter` instances be cached per-class or per-field? Per-field
+   is correct but may have memory implications for large ontologies.
+
+4. Should the SPARQL rdf:List fallback (for remote triple stores) be preserved
+   as-is or simplified to require a local graph copy?
+
+---
+
+## 10. Provenance
+
+This document consolidates three rounds of design review:
+
+| Document | Author | Role |
+|---|---|---|
+| `refactor_design.md` | Codex | Original proposal |
+| `refactor_design_opus.md` | Opus | Code review + counter-proposals |
+| `refactor_design_codex_revise.md` | Codex | Revision after Opus review |
+
+### Consensus items
+
+- `ResolvedFieldSpec` as core internal representation
+- Field-spec ownership on `GraphBaseModel` (not a separate resolver class)
+- `_ensure_model_ready()` with explicit invalidation rules
+- Four field codecs (Object, Literal, Tuple, NDArray)
+- `pull_from_kg()` decomposition as a first-class goal
+- `rdflib.collection.Collection` for rdf:List
+- `TypeAdapter` for generic validation/coercion
+- `RelationshipMetaclass` removal deferred to Stage 4
+- Broad `except Exception` narrowing as explicit cleanup target
+- 4-stage execution plan (after Stage 0 characterization tests)
+
+### Open items requiring implementer judgment
+
+- **§3.4:** Degree of `typing_inspection` usage in field-spec builder.
+  Opus says use it for structural analysis; Codex says keep a thin local
+  adapter and don't assume it's a drop-in. Resolution: use it, but add
+  local fallbacks only where it proves insufficient for a specific case.
+
+- **§4.6:** `to_set()` simplification timing and approach. Codex says wait
+  until codec ownership is clear; Opus says the simplified version is safe
+  now. Resolution: move NDArray handling to codec in Stage 2, simplify
+  `to_set()` in Stage 4 after verifying no call site depends on the
+  current numpy special-casing.
