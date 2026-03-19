@@ -36,7 +36,8 @@ def test_benchmark_suite_returns_positive_timings_for_single_case():
     assert len(results) == 1
     result = results[0]
     assert result.name == "ontology_export"
-    assert result.cold_ns > 0
+    assert result.backend_cold_ns is None
+    assert result.ogm_cold_ns > 0
     assert result.warm_p50_ns > 0
     assert result.warm_p95_ns > 0
     assert result.sample_count == 1
@@ -47,6 +48,8 @@ def test_benchmark_suite_returns_positive_timings_for_single_case():
         measured_iterations=1,
     )
     assert "ontology_export" in report
+    assert "backend-cold ms" in report
+    assert "ogm-cold ms" in report
 
 
 def test_benchmark_suite_supports_ndarray_case():
@@ -58,7 +61,9 @@ def test_benchmark_suite_supports_ndarray_case():
 
     assert len(results) == 1
     assert results[0].name == "ndarray_round_trip"
-    assert results[0].cold_ns > 0
+    assert results[0].backend_cold_ns is not None
+    assert results[0].backend_cold_ns > 0
+    assert results[0].ogm_cold_ns > 0
 
 
 def test_aggregate_benchmark_runs_uses_metric_medians():
@@ -66,7 +71,8 @@ def test_aggregate_benchmark_runs_uses_metric_medians():
         BenchmarkResult(
             name="case_a",
             description="desc a",
-            cold_ns=10,
+            backend_cold_ns=10,
+            ogm_cold_ns=12,
             warm_p50_ns=20,
             warm_p95_ns=30,
             warm_min_ns=15,
@@ -76,7 +82,8 @@ def test_aggregate_benchmark_runs_uses_metric_medians():
         BenchmarkResult(
             name="case_b",
             description="desc b",
-            cold_ns=100,
+            backend_cold_ns=100,
+            ogm_cold_ns=120,
             warm_p50_ns=200,
             warm_p95_ns=300,
             warm_min_ns=150,
@@ -88,7 +95,8 @@ def test_aggregate_benchmark_runs_uses_metric_medians():
         BenchmarkResult(
             name="case_a",
             description="desc a",
-            cold_ns=11,
+            backend_cold_ns=11,
+            ogm_cold_ns=13,
             warm_p50_ns=22,
             warm_p95_ns=33,
             warm_min_ns=14,
@@ -98,7 +106,8 @@ def test_aggregate_benchmark_runs_uses_metric_medians():
         BenchmarkResult(
             name="case_b",
             description="desc b",
-            cold_ns=90,
+            backend_cold_ns=90,
+            ogm_cold_ns=110,
             warm_p50_ns=210,
             warm_p95_ns=290,
             warm_min_ns=140,
@@ -110,7 +119,8 @@ def test_aggregate_benchmark_runs_uses_metric_medians():
         BenchmarkResult(
             name="case_a",
             description="desc a",
-            cold_ns=12,
+            backend_cold_ns=12,
+            ogm_cold_ns=11,
             warm_p50_ns=21,
             warm_p95_ns=31,
             warm_min_ns=13,
@@ -120,7 +130,8 @@ def test_aggregate_benchmark_runs_uses_metric_medians():
         BenchmarkResult(
             name="case_b",
             description="desc b",
-            cold_ns=95,
+            backend_cold_ns=95,
+            ogm_cold_ns=115,
             warm_p50_ns=205,
             warm_p95_ns=305,
             warm_min_ns=145,
@@ -135,7 +146,8 @@ def test_aggregate_benchmark_runs_uses_metric_medians():
         BenchmarkResult(
             name="case_a",
             description="desc a",
-            cold_ns=11,
+            backend_cold_ns=11,
+            ogm_cold_ns=12,
             warm_p50_ns=21,
             warm_p95_ns=31,
             warm_min_ns=14,
@@ -145,7 +157,8 @@ def test_aggregate_benchmark_runs_uses_metric_medians():
         BenchmarkResult(
             name="case_b",
             description="desc b",
-            cold_ns=95,
+            backend_cold_ns=95,
+            ogm_cold_ns=115,
             warm_p50_ns=205,
             warm_p95_ns=300,
             warm_min_ns=145,
@@ -161,7 +174,8 @@ def test_format_markdown_report_includes_fresh_process_runs():
             BenchmarkResult(
                 name="case_a",
                 description="desc a",
-                cold_ns=1_000_000,
+                backend_cold_ns=1_000_000,
+                ogm_cold_ns=1_500_000,
                 warm_p50_ns=2_000_000,
                 warm_p95_ns=3_000_000,
                 warm_min_ns=1_500_000,
@@ -175,3 +189,4 @@ def test_format_markdown_report_includes_fresh_process_runs():
     )
 
     assert "- Fresh-process runs: 3" in report
+    assert "| case | backend-cold ms | ogm-cold ms |" in report
