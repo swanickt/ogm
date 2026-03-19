@@ -23,7 +23,7 @@ class ResolvedFieldSpec:
     cardinality_min: int
     cardinality_max: int | float
     constraint_metadata: tuple[Any, ...]
+    union_member_annotations: tuple[Any, ...]
     uses_rdf_list: bool
     uses_ndarray_codec: bool
     type_adapter: TypeAdapter[Any]
-    annotation_analysis: Any

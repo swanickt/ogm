@@ -31,10 +31,10 @@ def _tuple_field_spec_for_test():
         cardinality_min=1,
         cardinality_max=float("inf"),
         constraint_metadata=(),
+        union_member_annotations=(),
         uses_rdf_list=True,
         uses_ndarray_codec=False,
         type_adapter=None,
-        annotation_analysis=None,
     )
 
 

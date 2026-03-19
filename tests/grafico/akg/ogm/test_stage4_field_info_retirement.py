@@ -74,8 +74,8 @@ def test_stage42_get_field_spec_replaces_legacy_field_info_facade():
     assert spec.python_type is Stage42Node
     assert spec.cardinality_min == 0
     assert math.isinf(spec.cardinality_max)
-    assert spec.annotation_analysis.is_container is True
-    assert spec.annotation_analysis.container_origin is list
+    assert spec.is_container is True
+    assert spec.container_origin is list
 
     computed_spec = Stage42Computed.get_field_spec("values")
     assert get_origin(computed_spec.python_type) is list

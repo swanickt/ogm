@@ -99,10 +99,10 @@ def _object_field_spec_for_test(
         cardinality_min=0,
         cardinality_max=float("inf"),
         constraint_metadata=(),
+        union_member_annotations=(),
         uses_rdf_list=False,
         uses_ndarray_codec=False,
         type_adapter=type_adapter,
-        annotation_analysis=None,
     )
 
 

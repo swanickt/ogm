@@ -159,7 +159,8 @@ def test_stage1_get_field_specs_expose_canonical_values():
     assert spec.python_type is Stage1Child
     assert spec.cardinality_min == 0
     assert spec.cardinality_max == float("inf")
-    assert spec.annotation_analysis.is_container is True
+    assert spec.is_container is True
+    assert spec.union_member_annotations == (list[Stage1Child],)
 
 
 def test_stage1_ensure_model_ready_rebuilds_once(monkeypatch):

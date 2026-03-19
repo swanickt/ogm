@@ -801,19 +801,15 @@ class KnowledgeGraph(BaseModel):
                 min_card = spec.cardinality_min
                 max_card = spec.cardinality_max
                 constraint_metadata = list(spec.constraint_metadata)
-                analysis_cached = spec.annotation_analysis
-
                 # store constraint metadata for this property and domain
                 if constraint_metadata:
                     property_domain_range_lookup[p_iri]["constraint_metadata"][
                         onto_cls.rdf_type
                     ] = constraint_metadata
                 try:
-                    # Use cached analysis; do not recompute here
-                    analysis_tp = analysis_cached
-
-                    # NDArray special-case: use analysis result for data properties
-                    if analysis_tp.is_ndarray and not issubclass(
+                    # Use the stable spec contract here rather than carrying a
+                    # separate analysis object through the field-spec cache.
+                    if spec.uses_ndarray_codec and not issubclass(
                         info["type"], ObjectProperty
                     ):
                         property_domain_range_lookup[p_iri]["rdfs_range"].add(
@@ -821,10 +817,12 @@ class KnowledgeGraph(BaseModel):
                         )
                         continue
 
-                    # Derive ranges using cached union/container analysis; avoid bespoke resolvers
+                    # Export-facing union members are stored directly on the spec
+                    # so later stages do not need to keep the transient
+                    # annotation-analysis object alive.
                     union_members: Iterable[Any] = (
-                        tuple(analysis_tp.union_args)
-                        if analysis_tp and analysis_tp.union_args
+                        tuple(spec.union_member_annotations)
+                        if spec.union_member_annotations
                         else (tp,)
                     )
 
@@ -1813,12 +1811,12 @@ Inherits from: GraphBaseModel
             cardinality_min=min_card,
             cardinality_max=max_card,
             constraint_metadata=tuple(constraint_metadata),
+            union_member_annotations=tuple(analysis.union_args),
             uses_rdf_list=bool(
                 analysis.is_container and analysis.container_origin is tuple
             ),
             uses_ndarray_codec=bool(analysis.is_ndarray),
             type_adapter=type_adapter,
-            annotation_analysis=analysis,
         )
 
     @classmethod
@@ -2720,11 +2718,10 @@ Inherits from: GraphBaseModel
                 else:
                     # Datatype property: qualify onDataRange with the datatype or a union of datatypes
                     dtype_node = None
-                    analysis = spec.annotation_analysis
-                    if analysis and analysis.union_args:
+                    if spec.union_member_annotations:
                         # Build union of data ranges from union alternatives (already non-None)
                         dtype_iris = []
-                        for a in analysis.union_args:
+                        for a in spec.union_member_annotations:
                             base = ogm_utils._unwrap_container_element_type(a)
                             dtype_iris.append(ogm_utils.cast_python_to_xsd(base))
                         dtype_uris = [URIRef(d) for d in dtype_iris if d is not None]

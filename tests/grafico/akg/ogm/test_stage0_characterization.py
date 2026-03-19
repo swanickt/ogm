@@ -421,8 +421,8 @@ def test_stage0_forward_reference_characterization():
 
     assert spec.python_type is Stage0ForwardRefB
     assert_cardinality(spec.cardinality_min, spec.cardinality_max, 0, math.inf)
-    assert spec.annotation_analysis.is_container is True
-    assert spec.annotation_analysis.container_origin is list
+    assert spec.is_container is True
+    assert spec.container_origin is list
 
 
 def test_stage0_multi_inheritance_override_characterization():
@@ -434,8 +434,8 @@ def test_stage0_multi_inheritance_override_characterization():
     assert_cardinality(
         child_spec.cardinality_min, child_spec.cardinality_max, 0, math.inf
     )
-    assert child_spec.annotation_analysis.is_container is True
-    assert child_spec.annotation_analysis.container_origin is list
+    assert child_spec.is_container is True
+    assert child_spec.container_origin is list
 
 
 class Stage0RoundTripOntology(BaseOntology):

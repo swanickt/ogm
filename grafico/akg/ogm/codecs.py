@@ -123,8 +123,7 @@ class LiteralValueCodec:
         **kwargs: Any,
     ) -> Any:
         casted = _iter_python_values(raw_values)
-        analysis = spec.annotation_analysis
-        if analysis.is_container and analysis.container_origin is not None:
+        if spec.is_container and spec.container_origin is not None:
             return casted
 
         if len(casted) == 1:
