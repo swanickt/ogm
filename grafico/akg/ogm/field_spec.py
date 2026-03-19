@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import TypeAdapter
 
+FieldCodecKind = Literal["object", "literal", "tuple_rdf_list", "ndarray"]
+
 
 @dataclass(frozen=True)
 class ResolvedFieldSpec:
@@ -22,8 +24,7 @@ class ResolvedFieldSpec:
     cardinality_max: int | float
     constraint_metadata: tuple[Any, ...]
     union_member_annotations: tuple[Any, ...]
-    uses_rdf_list: bool
-    uses_ndarray_codec: bool
+    codec_kind: FieldCodecKind
     type_adapter: TypeAdapter[Any]
 
     @property

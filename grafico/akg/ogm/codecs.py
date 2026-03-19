@@ -475,10 +475,10 @@ class NDArrayCodec:
 
 
 def select_field_codec(spec: ResolvedFieldSpec) -> FieldCodec:
-    if spec.property_kind == "object":
+    if spec.codec_kind == "object":
         return ObjectReferenceCodec()
-    if spec.uses_rdf_list:
+    if spec.codec_kind == "tuple_rdf_list":
         return TupleRdfListCodec()
-    if spec.uses_ndarray_codec:
+    if spec.codec_kind == "ndarray":
         return NDArrayCodec()
     return LiteralValueCodec()

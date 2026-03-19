@@ -100,8 +100,7 @@ class ResolvedFieldSpec:
     cardinality_max: int | float
     constraint_metadata: tuple[Any, ...]
     union_member_annotations: tuple[Any, ...]   # stable export/reasoning view
-    uses_rdf_list: bool                 # True for tuple-annotated fields
-    uses_ndarray_codec: bool
+    codec_kind: Literal["object", "literal", "tuple_rdf_list", "ndarray"]
     type_adapter: TypeAdapter[Any]      # cached, for validation/coercion
 ```
 
@@ -122,7 +121,7 @@ Two concrete examples show the current redundancy:
   `runtime_annotation`, `element_annotation`, `python_type`, and
   `object_target_cls` all collapse to the same target class.
 - For an optional NDArray data property such as `ConceptualAtoms.pbc`,
-  `container_origin=None`, `uses_ndarray_codec=True`, and
+  `container_origin=None`, `codec_kind="ndarray"`, and
   `union_member_annotations=(NDArray[...],)` coexist even though codec choice
   and optional-union structure are already largely determined elsewhere.
 
@@ -132,10 +131,11 @@ Planned field categories:
   `property_kind`, `is_optional`, `container_origin`, `element_annotation`,
   `cardinality_min`, `cardinality_max`, `constraint_metadata`,
   `union_member_annotations`, `type_adapter`.
-- **Candidates to remove or derive:** `uses_rdf_list`,
-  `uses_ndarray_codec`, and possibly `object_target_cls`.
+- **Candidates to remove or derive:** possibly `object_target_cls`.
 - **Already converted to derived surface:** `is_container :=
-  container_origin is not None`.
+  container_origin is not None`, and `codec_kind` now carries the single codec
+  discriminator that used to be split across `uses_rdf_list` and
+  `uses_ndarray_codec`.
 - **Candidates to rename or narrow:** `runtime_annotation` and `python_type`.
 
 Concrete slimming plan:
@@ -145,9 +145,8 @@ Concrete slimming plan:
    reintroducing annotation provenance fields by default.
 2. `is_container` is now derived from `container_origin` instead of being
    stored separately.
-3. Collapse codec booleans into one explicit discriminator such as
-   `codec_kind in {"object", "literal", "tuple_rdf_list", "ndarray"}` instead
-   of storing both `uses_rdf_list` and `uses_ndarray_codec`.
+3. Codec selection now lives on one explicit discriminator:
+   `codec_kind in {"object", "literal", "tuple_rdf_list", "ndarray"}`.
 4. Narrow `runtime_annotation` to the actual remaining validation need instead
    of carrying a broad rebuilt annotation indefinitely. Today its only active
    semantic use is NDArray shape/dtype validation.
@@ -241,8 +240,8 @@ The immediate tightening step is therefore:
   helper for now;
 - stop exposing `spec.annotation_analysis` to downstream callers;
 - copy the stable outputs needed later onto `ResolvedFieldSpec` directly
-  (`is_optional`, `is_container`, `container_origin`, `element_annotation`,
-  `union_member_annotations`, `uses_rdf_list`, `uses_ndarray_codec`);
+  (`is_optional`, `container_origin`, `element_annotation`,
+  `union_member_annotations`, `codec_kind`);
 - leave cardinality / constraint / normalized Python type ownership with the
   `TypeAdapter.core_schema` translator.
 
@@ -786,7 +785,8 @@ Required follow-up tasks:
    - Replace `build_fetched_mapping(owner_cls, ...)` with a spec-driven variant
      or inline the shaping where `field_specs` already exist.
    - Replace `_update_according_to_fetch()` tuple branching via
-     `ogm_utils.is_tuple_field()` with `ResolvedFieldSpec.uses_rdf_list`.
+     `ogm_utils.is_tuple_field()` with
+     `ResolvedFieldSpec.codec_kind == "tuple_rdf_list"`.
    - Move any remaining tuple metadata needed by codecs/export onto
      `ResolvedFieldSpec` so tuple codecs no longer inspect
      `runtime_annotation`.
@@ -818,8 +818,8 @@ Resolution update later on 2026-03-19:
   against constructor defaults, so setter-backed computed fields no longer lose
   remote values and new-instance setter failures are visible again.
 - `_update_according_to_fetch()` now treats tuple and NDArray fields as
-  scalar-like spec-driven values (`ResolvedFieldSpec.uses_rdf_list` /
-  `uses_ndarray_codec`) instead of rediscovering tuple shape from
+  scalar-like spec-driven values
+  (`ResolvedFieldSpec.codec_kind in {"tuple_rdf_list", "ndarray"}`) instead of rediscovering tuple shape from
   `model_fields`.
 - `LiteralValueCodec.decode_pulled_values()` now returns raw Python candidates,
   leaving final union / `Literal[...]` / container coercion to

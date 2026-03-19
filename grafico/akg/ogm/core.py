@@ -98,7 +98,7 @@ from grafico.akg.query import QueryClient
 import grafico.akg.ogm.utils as ogm_utils
 import grafico.akg.ogm.codecs as ogm_codecs
 import grafico.akg.ogm.graph_views as ogm_graph_views
-from grafico.akg.ogm.field_spec import ResolvedFieldSpec
+from grafico.akg.ogm.field_spec import FieldCodecKind, ResolvedFieldSpec
 
 
 _MODEL_READINESS_ERRORS = (
@@ -212,7 +212,7 @@ def _field_values_equal(
 ) -> bool:
     if left is ogm_codecs.MISSING or right is ogm_codecs.MISSING:
         return left is right
-    if spec is not None and spec.uses_ndarray_codec:
+    if spec is not None and spec.codec_kind == "ndarray":
         if left is None or right is None:
             return left is right
         try:
@@ -809,7 +809,7 @@ class KnowledgeGraph(BaseModel):
                 try:
                     # Use the stable spec contract here rather than carrying a
                     # separate analysis object through the field-spec cache.
-                    if spec.uses_ndarray_codec and not issubclass(
+                    if spec.codec_kind == "ndarray" and not issubclass(
                         info["type"], ObjectProperty
                     ):
                         property_domain_range_lookup[p_iri]["rdfs_range"].add(
@@ -1795,6 +1795,15 @@ Inherits from: GraphBaseModel
         ):
             object_target_cls = python_type
 
+        if property_kind == "object":
+            codec_kind: FieldCodecKind = "object"
+        elif analysis.is_ndarray:
+            codec_kind = "ndarray"
+        elif analysis.container_origin is tuple:
+            codec_kind = "tuple_rdf_list"
+        else:
+            codec_kind = "literal"
+
         return ResolvedFieldSpec(
             field_name=field_name,
             property_iri=prop_iri,
@@ -1810,10 +1819,7 @@ Inherits from: GraphBaseModel
             cardinality_max=max_card,
             constraint_metadata=tuple(constraint_metadata),
             union_member_annotations=tuple(analysis.union_args),
-            uses_rdf_list=bool(
-                analysis.is_container and analysis.container_origin is tuple
-            ),
-            uses_ndarray_codec=bool(analysis.is_ndarray),
+            codec_kind=codec_kind,
             type_adapter=type_adapter,
         )
 
@@ -2999,7 +3005,7 @@ Inherits from: GraphBaseModel
                 return ogm_codecs.MISSING
             if spec is None or spec.property_kind != "data":
                 return extracted[field]
-            if spec.uses_rdf_list or spec.uses_ndarray_codec:
+            if spec.codec_kind in {"tuple_rdf_list", "ndarray"}:
                 return self._decode_subject_graph_data_property(graph, spec)
             return extracted[field]
 
@@ -3008,7 +3014,7 @@ Inherits from: GraphBaseModel
             if (
                 spec is not None
                 and spec.property_kind == "data"
-                and (spec.uses_rdf_list or spec.uses_ndarray_codec)
+                and spec.codec_kind in {"tuple_rdf_list", "ndarray"}
             ):
                 fetched_val = decoded_data_value(fetched_graph, fv_fetched, field, spec)
                 cached_val = decoded_data_value(cached_graph, fv_cached, field, spec)
@@ -3448,7 +3454,7 @@ Inherits from: GraphBaseModel
         raw_values: list[Any] = []
         for obj in objects:
             if (
-                spec.uses_ndarray_codec
+                spec.codec_kind == "ndarray"
                 and getattr(obj, "datatype", None) == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
             ):
                 raw_values.append(str(obj))
@@ -3588,7 +3594,7 @@ Inherits from: GraphBaseModel
                     continue
 
                 validated = spec.type_adapter.validate_python(value)
-                if spec.uses_ndarray_codec:
+                if spec.codec_kind == "ndarray":
                     ndarray_fields.add(f)
                     pending_ndarrays[f] = validated
                     continue
@@ -3674,7 +3680,7 @@ Inherits from: GraphBaseModel
 
             # Computed ndarray fields pulled from KG may only exist in the
             # private backing store when the property is read-only.
-            if value is None and spec.uses_ndarray_codec:
+            if value is None and spec.codec_kind == "ndarray":
                 backing = getattr(self, "_kg_computed_backing", None) or {}
                 if field_name in backing:
                     value = backing[field_name]

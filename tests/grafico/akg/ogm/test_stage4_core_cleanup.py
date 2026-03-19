@@ -102,8 +102,7 @@ def _object_field_spec_for_test(
         cardinality_max=float("inf"),
         constraint_metadata=(),
         union_member_annotations=(),
-        uses_rdf_list=False,
-        uses_ndarray_codec=False,
+        codec_kind="object",
         type_adapter=type_adapter,
     )
 
