@@ -387,7 +387,7 @@ to have no readers.
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
-| Stage 4 | Follow-up required | The Stage 4 cleanup slices landed, but a 2026-03-19 code audit found remaining abstraction leaks in computed data-property reconciliation, tuple spec ownership, and literal-union decode semantics |
+| Stage 4 | Completed | The 2026-03-19 post-audit follow-up landed: computed tuple / NDArray reconciliation, literal-union decode semantics, and tuple spec ownership now route through the canonical spec + codec + TypeAdapter contract |
 
 Implementation snapshot for collaborators:
 
@@ -737,6 +737,35 @@ Required follow-up tasks:
 4. After those regressions are green, refresh the status table and validation
    snapshot before calling Stage 4 complete again.
 
+Resolution update later on 2026-03-19:
+
+- `_instantiate_or_update()` now merges pulled field mappings directly. New
+  instances apply the fetched subject graph directly instead of reconciling
+  against constructor defaults, so setter-backed computed fields no longer lose
+  remote values and new-instance setter failures are visible again.
+- `_update_according_to_fetch()` now treats tuple and NDArray fields as
+  scalar-like spec-driven values (`ResolvedFieldSpec.uses_rdf_list` /
+  `uses_ndarray_codec`) instead of rediscovering tuple shape from
+  `model_fields`.
+- `LiteralValueCodec.decode_pulled_values()` now returns raw Python candidates,
+  leaving final union / `Literal[...]` / container coercion to
+  `spec.type_adapter.validate_python(...)`.
+- `TupleRdfListCodec` no longer inspects raw runtime annotations; it consumes
+  `ResolvedFieldSpec.element_annotation` and `cardinality_max`, and the dead
+  helper surface (`build_fetched_mapping()`, `is_tuple_field()`,
+  `is_tuple_annotation()`, `tuple_element_type_from_args()`) is deleted.
+- Dedicated regressions now exist for setter-backed computed tuple pull,
+  setter-backed computed NDArray pull, required `Literal[...]` pull,
+  union-valued literal pull, and new-instance failure visibility at
+  `tests/grafico/akg/ogm/test_stage4_followup_cleanup.py`.
+- Validation snapshot after the follow-up slice:
+  `uv run pytest tests/grafico/akg/ogm -q` →
+  `373 passed, 10 xfailed, 10 xpassed, 33 warnings`.
+- `_LocalGraphQueryClient` remains as a local codec adapter in
+  `_decode_subject_graph_data_property()`, but it no longer changes field
+  semantics and is therefore treated as a non-blocking future cleanup rather
+  than a Stage 4 blocker.
+
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
 **Goal:** Lock down current behavior before any code changes.
@@ -873,11 +902,10 @@ Execution note as of 2026-03-19:
   object properties also cross `select_field_codec(spec)` and the shared
   object-property `TypeAdapter` shaping helper, removing the last main-path
   dependency on `shape_object_property()` / `shape_from_annotation()`.
-- **Stage 4 [Follow-up required]**: the cleanup slices landed, but the
-  post-implementation audit reopened a small follow-up slice because
-  `build_fetched_mapping()`, `is_tuple_field()`, `TupleRdfListCodec`, and
-  `LiteralValueCodec` still bypass or partially duplicate the canonical
-  spec-driven contract for computed data properties and union literals.
+- **Stage 4 [Completed]**: the cleanup slices and the same-day post-audit
+  follow-up are now both landed. Computed data-property pull/reconcile,
+  tuple codec metadata, and literal decode semantics all route through the
+  canonical spec-driven contract again.
 
 Tasks:
 
@@ -932,12 +960,11 @@ Execution note as of 2026-03-19:
   `except Exception` usage across `core.py`, `utils.py`, and `codecs.py` is
   down to one documented retry boundary locked by
   `tests/grafico/akg/ogm/test_stage4_exception_cleanup.py`.
-- **Post-audit follow-up [Pending]**: the 2026-03-19 review found that the
-  architecture still has three residual leaks: helper-level re-analysis of
-  computed data-property shape, manual literal casting ahead of
-  `TypeAdapter`, and tuple codecs that still inspect raw annotations instead
-  of consuming a fully closed `ResolvedFieldSpec` contract. The detailed tasks
-  are tracked in the audit subsection above.
+- **Post-audit follow-up [Completed]**: the 2026-03-19 review items are now
+  closed. The pull/reconcile path no longer re-analyzes computed tuple/NDArray
+  shape through helpers, literal decode now hands raw candidates to
+  `TypeAdapter`, tuple codecs consume resolved spec metadata instead of raw
+  annotations, and the dedicated regression suite is extended accordingly.
 
 Tasks:
 
@@ -1046,7 +1073,8 @@ performance, then line-count reduction.
   - multi-inheritance field overrides
 - **Coverage floor for remaining follow-up:** dedicated regressions exist for
   setter-backed computed tuple pull/reconcile, setter-backed computed NDArray
-  pull/reconcile, and union-valued literal pull behavior.
+  pull/reconcile, union-valued literal pull behavior, required `Literal[...]`
+  pull behavior, and new-instance failure visibility.
 
 ### 8.2 Architectural convergence
 
