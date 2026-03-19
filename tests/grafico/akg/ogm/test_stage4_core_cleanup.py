@@ -83,6 +83,10 @@ class Stage43b2ComputedSetterBoom(GraphBaseModel):
 def _object_field_spec_for_test(
     *, type_adapter, is_container=False, container_origin=None
 ):
+    resolved_container_origin = container_origin
+    if resolved_container_origin is None and is_container:
+        resolved_container_origin = list
+
     return ResolvedFieldSpec(
         field_name="children",
         property_iri="https://example.org/stage43b2_core/children",
@@ -90,8 +94,7 @@ def _object_field_spec_for_test(
         runtime_annotation=None,
         is_computed=False,
         is_optional=False,
-        is_container=is_container,
-        container_origin=container_origin,
+        container_origin=resolved_container_origin,
         element_annotation=None,
         python_type=Stage43b2CoreNode,
         object_target_cls=Stage43b2CoreNode,

@@ -92,7 +92,6 @@ class ResolvedFieldSpec:
     runtime_annotation: Any
     is_computed: bool
     is_optional: bool
-    is_container: bool
     container_origin: type | None       # list, set, frozenset, tuple, or None
     element_annotation: Any
     python_type: Any                    # base type after unwrapping
@@ -123,7 +122,7 @@ Two concrete examples show the current redundancy:
   `runtime_annotation`, `element_annotation`, `python_type`, and
   `object_target_cls` all collapse to the same target class.
 - For an optional NDArray data property such as `ConceptualAtoms.pbc`,
-  `is_container=False`, `container_origin=None`, `uses_ndarray_codec=True`, and
+  `container_origin=None`, `uses_ndarray_codec=True`, and
   `union_member_annotations=(NDArray[...],)` coexist even though codec choice
   and optional-union structure are already largely determined elsewhere.
 
@@ -133,8 +132,10 @@ Planned field categories:
   `property_kind`, `is_optional`, `container_origin`, `element_annotation`,
   `cardinality_min`, `cardinality_max`, `constraint_metadata`,
   `union_member_annotations`, `type_adapter`.
-- **Candidates to remove or derive:** `is_container`,
-  `uses_rdf_list`, `uses_ndarray_codec`, and possibly `object_target_cls`.
+- **Candidates to remove or derive:** `uses_rdf_list`,
+  `uses_ndarray_codec`, and possibly `object_target_cls`.
+- **Already converted to derived surface:** `is_container :=
+  container_origin is not None`.
 - **Candidates to rename or narrow:** `runtime_annotation` and `python_type`.
 
 Concrete slimming plan:
@@ -142,8 +143,8 @@ Concrete slimming plan:
 1. `declared_annotation` has now been removed from the stored spec contract.
    The remaining pruning work should continue from there rather than
    reintroducing annotation provenance fields by default.
-2. Replace trivial derived booleans with computed properties:
-   `is_container := container_origin is not None`.
+2. `is_container` is now derived from `container_origin` instead of being
+   stored separately.
 3. Collapse codec booleans into one explicit discriminator such as
    `codec_kind in {"object", "literal", "tuple_rdf_list", "ndarray"}` instead
    of storing both `uses_rdf_list` and `uses_ndarray_codec`.

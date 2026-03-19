@@ -14,7 +14,6 @@ class ResolvedFieldSpec:
     runtime_annotation: Any
     is_computed: bool
     is_optional: bool
-    is_container: bool
     container_origin: type | None
     element_annotation: Any
     python_type: Any
@@ -26,3 +25,7 @@ class ResolvedFieldSpec:
     uses_rdf_list: bool
     uses_ndarray_codec: bool
     type_adapter: TypeAdapter[Any]
+
+    @property
+    def is_container(self) -> bool:
+        return self.container_origin is not None

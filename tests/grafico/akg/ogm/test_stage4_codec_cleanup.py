@@ -22,7 +22,6 @@ def _tuple_field_spec_for_test():
         runtime_annotation=tuple[int, ...],
         is_computed=False,
         is_optional=False,
-        is_container=True,
         container_origin=tuple,
         element_annotation=int,
         python_type=int,

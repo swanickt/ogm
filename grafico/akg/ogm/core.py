@@ -1802,7 +1802,6 @@ Inherits from: GraphBaseModel
             runtime_annotation=runtime_annotation,
             is_computed=is_computed,
             is_optional=bool(analysis.is_optional),
-            is_container=bool(analysis.is_container),
             container_origin=analysis.container_origin,
             element_annotation=analysis.element_type,
             python_type=python_type,
