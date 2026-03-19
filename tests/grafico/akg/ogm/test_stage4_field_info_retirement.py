@@ -92,6 +92,7 @@ def test_stage42_field_spec_exposes_stable_shape_without_annotation_analysis():
     assert not hasattr(spec, "annotation_analysis")
     assert not hasattr(spec, "declared_annotation")
     assert not hasattr(spec, "runtime_annotation")
+    assert not hasattr(spec, "python_type")
     assert "is_container" not in type(spec).__dataclass_fields__
     assert "uses_rdf_list" not in type(spec).__dataclass_fields__
     assert "uses_ndarray_codec" not in type(spec).__dataclass_fields__
@@ -109,6 +110,7 @@ def test_stage42_field_spec_exposes_stable_shape_without_annotation_analysis():
     assert not hasattr(union_spec, "annotation_analysis")
     assert not hasattr(union_spec, "declared_annotation")
     assert not hasattr(union_spec, "runtime_annotation")
+    assert not hasattr(union_spec, "python_type")
     assert union_spec.is_container is False
     assert union_spec.codec_kind == "literal"
     assert union_spec.ndarray_annotation is None
