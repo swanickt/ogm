@@ -3327,6 +3327,30 @@ Inherits from: GraphBaseModel
         else:
             self.rdfs_comment = set()
 
+    def _build_subject_mapping_for_graph_export(self) -> Dict[str, Any]:
+        field_specs = self.__class__.get_field_specs()
+        exported: Dict[str, Any] = {}
+
+        for field_name, spec in field_specs.items():
+            value = getattr(self, field_name, None)
+
+            # Computed ndarray fields pulled from KG may only exist in the
+            # private backing store when the property is read-only.
+            if value is None and spec.uses_ndarray_codec:
+                backing = getattr(self, "_kg_computed_backing", None) or {}
+                if field_name in backing:
+                    value = backing[field_name]
+
+            if value is not None:
+                exported[field_name] = value
+
+        if self.rdfs_label is not None:
+            exported["rdfs_label"] = self.rdfs_label
+        if self.rdfs_comment is not None:
+            exported["rdfs_comment"] = self.rdfs_comment
+
+        return exported
+
     def graph(self, g: Graph = None) -> Graph:
         """
         This method adds all the outgoing triples of the calling object.
@@ -3339,149 +3363,17 @@ Inherits from: GraphBaseModel
         """
         if g is None:
             g = Graph()
-        g.add((URIRef(self.instance_iri), RDF.type, URIRef(self.rdf_type)))
-        for f, prop_iri in self.__class__.__irirefs__.items():
-            prop = KnowledgeGraph.property_lookup.get(prop_iri)
-            if issubclass(prop, ObjectProperty):
-                prop_field = (
-                    ogm_utils.to_set(getattr(self, f))
-                    if getattr(self, f) is not None
-                    else set()
-                )
-                for o in prop_field:
-                    g.add(
-                        (
-                            URIRef(self.instance_iri),
-                            URIRef(prop.predicate_iri),
-                            URIRef(o.instance_iri),
-                        )
-                    )
-            elif issubclass(prop, DatatypeProperty):
-                # Determine shape flags using centralized analyzer
-                ann_to_check = None
-                try:
-                    field_info = self.__class__.model_fields.get(f)
-                    if field_info is not None:
-                        ann_to_check = field_info.annotation
-                    else:
-                        # fallback: computed field return type
-                        cfi = self.__class__.model_computed_fields[f]
-                        ann_to_check = (
-                            getattr(cfi, "return_type", None) if cfi else None
-                        )
-                except Exception:
-                    ann_to_check = None
-
-                is_tuple, _tuple_args = (
-                    ogm_utils.is_tuple_annotation(ann_to_check)
-                    if ann_to_check is not None
-                    else (False, None)
-                )
-
-                # NDArray single-literal (detect from annotation or computed return_type)
-                is_ndarray_ann = (
-                    ogm_utils.is_ndarray_annotation(ann_to_check)
-                    if ann_to_check is not None
-                    else False
-                )
-                if is_ndarray_ann:
-                    try:
-                        arr_val = getattr(self, f, None)
-                        if arr_val is None:
-                            # fallback to KG backing for computed fields without setter
-                            backing = getattr(self, "_kg_computed_backing", None) or {}
-                            if f in backing:
-                                arr_val = backing[f]
-                        if arr_val is not None:
-                            json_payload = ogm_utils.encode_ndarray(arr_val)
-                            g.add(
-                                (
-                                    URIRef(self.instance_iri),
-                                    URIRef(prop.predicate_iri),
-                                    Literal(
-                                        json_payload,
-                                        datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI,
-                                    ),
-                                )
-                            )
-                            continue
-                    except Exception:
-                        pass
-
-                if is_tuple:
-                    # Emit a single rdf:List node connected via the predicate
-                    val = getattr(self, f)
-                    if val is not None:
-                        items = list(val) if isinstance(val, (tuple, list)) else [val]
-                        head = BNode()
-                        g.add(
-                            (
-                                URIRef(self.instance_iri),
-                                URIRef(prop.predicate_iri),
-                                head,
-                            )
-                        )
-                        current = head
-                        for i, item in enumerate(items):
-                            if isinstance(item, str):
-                                lit = Literal(item)
-                            else:
-                                dtype = ogm_utils.cast_python_to_xsd(type(item))
-                                lit = (
-                                    Literal(item, datatype=dtype)
-                                    if dtype
-                                    else Literal(item)
-                                )
-                            g.add((current, RDF.first, lit))
-                            if i < len(items) - 1:
-                                nxt = BNode()
-                                g.add((current, RDF.rest, nxt))
-                                current = nxt
-                            else:
-                                g.add((current, RDF.rest, RDF.nil))
-                    # no computed values for tuple-annotated fields
-                else:
-                    # Resolve values (explicit or computed via @computed_field)
-                    current_val = getattr(self, f)
-                    # Fallback runtime check for numpy arrays if annotation-based detection missed
-                    if isinstance(current_val, np.ndarray):
-                        json_payload = ogm_utils.encode_ndarray(current_val)
-                        g.add(
-                            (
-                                URIRef(self.instance_iri),
-                                URIRef(prop.predicate_iri),
-                                Literal(
-                                    json_payload,
-                                    datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI,
-                                ),
-                            )
-                        )
-                        continue  # skip normal emission
-                    prop_field = (
-                        ogm_utils.to_set(current_val)
-                        if current_val is not None
-                        else set()
-                    )
-                    for o in prop_field:
-                        # emit explicit XSD datatypes for non-strings (e.g., numbers, booleans)
-                        if isinstance(o, str):
-                            lit = Literal(o)
-                        else:
-                            dtype = ogm_utils.cast_python_to_xsd(type(o))
-                            lit = Literal(o, datatype=dtype) if dtype else Literal(o)
-                        g.add(
-                            (
-                                URIRef(self.instance_iri),
-                                URIRef(prop.predicate_iri),
-                                lit,
-                            )
-                        )
-        if bool(self.rdfs_comment):
-            for comment in self.rdfs_comment:
-                g.add((URIRef(self.instance_iri), RDFS.comment, Literal(comment)))
-        if bool(self.rdfs_label):
-            for label in self.rdfs_label:
-                g.add((URIRef(self.instance_iri), RDFS.label, Literal(label)))
+        # Stage 3.1 export path: reuse the same subject-graph builder used by
+        # reconciliation so tuple/ndarray/object encoding stays centralized.
+        field_specs = self.__class__.get_field_specs()
+        subject_graph = ogm_graph_views.build_subject_graph_from_mapping(
+            self._build_subject_mapping_for_graph_export(),
+            self.instance_iri,
+            field_specs,
+            self.rdf_type,
+        )
+        for triple in subject_graph:
+            g.add(triple)
         return g
 
     def triples(self) -> str:
