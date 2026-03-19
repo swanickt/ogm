@@ -3482,6 +3482,8 @@ Inherits from: GraphBaseModel
         # TypeAdapter validation happens.
         codec = ogm_codecs.select_field_codec(spec)
         raw_iris = codec.extract_subject_value(g, s, pred, spec)
+        if not raw_iris:
+            return ogm_codecs.MISSING
 
         target_cls = spec.object_target_cls or GraphBaseModel
         objects: list[Any] = []
@@ -3558,6 +3560,10 @@ Inherits from: GraphBaseModel
                 if spec is None:
                     continue
                 value = self._decode_subject_graph_object_property(g, spec)
+                if value is ogm_codecs.MISSING:
+                    # skip assignment if no value for this property in the graph
+                    # then we don't set it as None which overrides the default value
+                    continue
 
                 # For computed object properties without a setter, do not assign
                 # to avoid AttributeError. We still materialized/shallow-

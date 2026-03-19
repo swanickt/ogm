@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from pydantic import PrivateAttr, computed_field
+from pydantic import Field, PrivateAttr, computed_field
 
 import grafico.akg.ogm.codecs as ogm_codecs
 import grafico.akg.ogm.graph_views as ogm_graph_views
@@ -20,6 +20,9 @@ Stage32bChildProp = ObjectProperty.create_from_base(
 Stage32bBestFriendProp = ObjectProperty.create_from_base(
     "Stage32bBestFriendProp", Stage32bOntology
 )
+Stage32bPrimaryChildProp = ObjectProperty.create_from_base(
+    "Stage32bPrimaryChildProp", Stage32bOntology
+)
 
 
 @Stage32bOntology.irirefs()
@@ -34,6 +37,11 @@ class Stage32bNode(GraphBaseModel):
 class Stage32bHolder(GraphBaseModel):
     children: list[Stage32bNode] = []
     best_friend: Stage32bNode | None = None
+
+
+@Stage32bOntology.irirefs(primary_child=Stage32bPrimaryChildProp)
+class Stage32bDefaultHolder(GraphBaseModel):
+    primary_child: Stage32bNode = Field(default_factory=Stage32bNode)
 
 
 @Stage32bOntology.irirefs(children=Stage32bChildProp)
@@ -101,3 +109,18 @@ def test_stage32b_apply_computed_object_property_preserves_container_shape():
     assert isinstance(holder.children, list)
     assert len(holder.children) == 1
     assert holder.children[0].instance_iri == child.instance_iri
+
+
+def test_stage32b_apply_missing_object_property_preserves_default_value():
+    holder = Stage32bDefaultHolder()
+    original_child = holder.primary_child
+    g = ogm_graph_views.build_subject_graph_from_mapping(
+        {},
+        holder.instance_iri,
+        Stage32bDefaultHolder.get_field_specs(),
+        Stage32bDefaultHolder.rdf_type,
+    )
+
+    holder._apply_subject_graph_to_local(g, flag_connect_object=False)
+
+    assert holder.primary_child is original_child
