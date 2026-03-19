@@ -334,6 +334,40 @@ def test_stage43b2_all_triples_of_nodes_uses_triples_choices(monkeypatch):
     assert set(calls[1][2]) == expected_iris
 
 
+def test_stage43b2_resolve_object_target_class_reads_rdf_type_via_graph_objects(
+    monkeypatch,
+):
+    KnowledgeGraph.clear_object_lookup()
+
+    calls = []
+    original_objects = ogm_core.Graph.objects
+
+    def _raise_on_triples(self, *args, **kwargs):
+        raise AssertionError(
+            "_resolve_object_property_target_class should not scan rdf:type via graph.triples"
+        )
+
+    def wrapped_objects(self, subject=None, predicate=None, unique=False):
+        calls.append((subject, predicate, unique))
+        yield from original_objects(self, subject, predicate, unique)
+
+    monkeypatch.setattr(ogm_core.Graph, "triples", _raise_on_triples)
+    monkeypatch.setattr(ogm_core.Graph, "objects", wrapped_objects)
+
+    child_iri = "https://example.org/stage43b2_core/resolved-child"
+    g = Graph()
+    g.add((URIRef(child_iri), RDF.type, URIRef(Stage43b2CoreNode.rdf_type)))
+
+    resolved = Stage43b2CoreHolder._resolve_object_property_target_class(
+        _object_field_spec_for_test(type_adapter=TypeAdapter(Stage43b2CoreNode)),
+        child_iri,
+        graph=g,
+    )
+
+    assert resolved is Stage43b2CoreNode
+    assert calls == [(URIRef(child_iri), RDF.type, False)]
+
+
 def test_stage43b2_transitive_property_uses_rdflib_traversal(monkeypatch):
     calls = {"count": 0}
     original = ogm_core.Graph.transitive_objects
