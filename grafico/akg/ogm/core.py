@@ -60,6 +60,7 @@ import enum
 import hashlib
 import logging
 import math
+import threading
 import time
 import warnings
 from datetime import datetime
@@ -125,6 +126,7 @@ class KnowledgeGraph(BaseModel):
     class_lookup: ClassVar[Dict[str, Type[GraphBaseModel]]] = None
     property_lookup: ClassVar[Dict[str, Type[GraphBaseProperty]]] = None
     iri_loading_in_progress: ClassVar[Dict[str, GraphBaseModel]] = None
+    _registry_lock: ClassVar[Any] = threading.RLock()
 
     @classmethod
     def graph(cls) -> Graph:
@@ -175,14 +177,20 @@ class KnowledgeGraph(BaseModel):
         Returns:
             A dictionary of GraphBaseModel (pydantic) objects with their IRIs as keys
         """
-        if cls.class_lookup is None:
-            return {}
-        return {
-            i: o
-            for clz in cls.class_lookup.values()
-            if bool(clz.object_lookup)
-            for i, o in clz.object_lookup.items()
-        }
+        with cls._registry_lock:
+            if cls.class_lookup is None:
+                return {}
+
+            lookup_snapshots: List[Dict[str, GraphBaseModel]] = []
+            for model_cls in cls.class_lookup.values():
+                lookup = model_cls.object_lookup
+                if lookup:
+                    lookup_snapshots.append(lookup.copy())
+
+        object_lookup: Dict[str, GraphBaseModel] = {}
+        for lookup in lookup_snapshots:
+            object_lookup.update(lookup)
+        return object_lookup
 
     @classmethod
     def get_object_from_lookup(cls, iri: str) -> Optional[GraphBaseModel]:
@@ -195,14 +203,23 @@ class KnowledgeGraph(BaseModel):
         Returns:
             Optional[GraphBaseModel]: The object if it exists, otherwise None.
         """
-        return cls.construct_object_lookup().get(iri, None)
+        with cls._registry_lock:
+            if cls.class_lookup is None:
+                return None
+            for model_cls in cls.class_lookup.values():
+                lookup = model_cls.object_lookup
+                if lookup and iri in lookup:
+                    return lookup[iri]
+        return None
 
     @classmethod
     def clear_object_lookup(cls):
         """This method is used to clear the object lookup dictionary in Python memory."""
-        if cls.class_lookup:
-            for cls in cls.class_lookup.values():
-                cls.clear_object_lookup()
+        with cls._registry_lock:
+            if cls.class_lookup:
+                for model_cls in cls.class_lookup.values():
+                    if model_cls.object_lookup is not None:
+                        model_cls.object_lookup.clear()
 
     @classmethod
     def _add_iri_to_loading(cls, iri_placeholder: GraphBaseModel):
@@ -213,9 +230,10 @@ class KnowledgeGraph(BaseModel):
         Args:
             iri_placeholder: The object that is being loaded into Python memory
         """
-        if cls.iri_loading_in_progress is None:
-            cls.iri_loading_in_progress = dict()
-        cls.iri_loading_in_progress[iri_placeholder.instance_iri] = iri_placeholder
+        with cls._registry_lock:
+            if cls.iri_loading_in_progress is None:
+                cls.iri_loading_in_progress = dict()
+            cls.iri_loading_in_progress[iri_placeholder.instance_iri] = iri_placeholder
 
     @classmethod
     def _is_iri_been_loading(cls, iri: str) -> bool:
@@ -228,9 +246,10 @@ class KnowledgeGraph(BaseModel):
         Returns:
             bool: Boolean value whether the given IRI is being loaded
         """
-        if cls.iri_loading_in_progress is None:
-            cls.iri_loading_in_progress = dict()
-        return iri in cls.iri_loading_in_progress
+        with cls._registry_lock:
+            if cls.iri_loading_in_progress is None:
+                cls.iri_loading_in_progress = dict()
+            return iri in cls.iri_loading_in_progress
 
     @classmethod
     def _remove_iri_from_loading(cls, iri: str):
@@ -240,10 +259,11 @@ class KnowledgeGraph(BaseModel):
         Args:
             iri (str): The IRI of the object that is loaded into Python memory
         """
-        if cls.iri_loading_in_progress is None:
-            cls.iri_loading_in_progress = dict()
-        else:
-            cls.iri_loading_in_progress.pop(iri, None)
+        with cls._registry_lock:
+            if cls.iri_loading_in_progress is None:
+                cls.iri_loading_in_progress = dict()
+            else:
+                cls.iri_loading_in_progress.pop(iri, None)
 
     @classmethod
     def _register_ontology(cls, ontology: BaseOntology):
@@ -253,9 +273,10 @@ class KnowledgeGraph(BaseModel):
         Args:
             ontology (BaseOntology): The ontology object to be registered
         """
-        if cls.ontology_lookup is None:
-            cls.ontology_lookup = {}
-        cls.ontology_lookup[ontology.namespace_iri] = ontology
+        with cls._registry_lock:
+            if cls.ontology_lookup is None:
+                cls.ontology_lookup = {}
+            cls.ontology_lookup[ontology.namespace_iri] = ontology
 
     @classmethod
     def _register_class(cls, ontology_class: GraphBaseModel, dev_mode: bool = False):
@@ -265,14 +286,15 @@ class KnowledgeGraph(BaseModel):
         Args:
             ontology_class (GraphBaseModel): The class to be registered
         """
-        if cls.class_lookup is None:
-            cls.class_lookup = {}
+        with cls._registry_lock:
+            if cls.class_lookup is None:
+                cls.class_lookup = {}
 
-        if ontology_class.rdf_type in cls.class_lookup and not dev_mode:
-            raise ValueError(
-                f"Class with rdf_type {ontology_class.rdf_type} already exists in the knowledge graph: {cls.class_lookup[ontology_class.rdf_type]}."
-            )
-        cls.class_lookup[ontology_class.rdf_type] = ontology_class
+            if ontology_class.rdf_type in cls.class_lookup and not dev_mode:
+                raise ValueError(
+                    f"Class with rdf_type {ontology_class.rdf_type} already exists in the knowledge graph: {cls.class_lookup[ontology_class.rdf_type]}."
+                )
+            cls.class_lookup[ontology_class.rdf_type] = ontology_class
 
     @classmethod
     def _register_property(cls, prop: GraphBaseProperty, dev_mode: bool = False):
@@ -282,14 +304,15 @@ class KnowledgeGraph(BaseModel):
         Args:
             prop (GraphBaseProperty): The property to be registered
         """
-        if cls.property_lookup is None:
-            cls.property_lookup = {}
+        with cls._registry_lock:
+            if cls.property_lookup is None:
+                cls.property_lookup = {}
 
-        if prop.predicate_iri in cls.property_lookup and not dev_mode:
-            raise ValueError(
-                f"Property with predicate IRI {prop.predicate_iri} already exists in the knowledge graph: {cls.property_lookup[prop.predicate_iri]}."
-            )
-        cls.property_lookup[prop.predicate_iri] = prop
+            if prop.predicate_iri in cls.property_lookup and not dev_mode:
+                raise ValueError(
+                    f"Property with predicate IRI {prop.predicate_iri} already exists in the knowledge graph: {cls.property_lookup[prop.predicate_iri]}."
+                )
+            cls.property_lookup[prop.predicate_iri] = prop
 
     @classmethod
     def _construct_property_domain_range_lookup(
@@ -305,8 +328,13 @@ class KnowledgeGraph(BaseModel):
             Dict[str, Dict[str, str]]: The dictionary of property domain and range lookup,
                 in the format of {predicate_iri: {'rdfs_domain': set, 'rdfs_range': set, 'constraint_metadata': dict}}
         """
+        with cls._registry_lock:
+            registered_classes = (
+                tuple(cls.class_lookup.values()) if cls.class_lookup else tuple()
+            )
+
         property_domain_range_lookup = {}
-        for onto_cls in cls.class_lookup.values():
+        for onto_cls in registered_classes:
             try:
                 # force=True is used to ensure that the model is rebuilt to accommodate inherited ForwardRefs
                 # see https://github.com/pydantic/pydantic/issues/12075
@@ -380,8 +408,8 @@ class KnowledgeGraph(BaseModel):
                                 if isinstance(base, str)
                                 else getattr(base, "__forward_arg__", None)
                             )
-                            if isinstance(name, str) and KnowledgeGraph.class_lookup:
-                                for cls_obj in KnowledgeGraph.class_lookup.values():
+                            if isinstance(name, str):
+                                for cls_obj in registered_classes:
                                     if cls_obj.__name__ == name:
                                         property_domain_range_lookup[p_iri][
                                             "rdfs_range"
@@ -481,17 +509,18 @@ class BaseOntology(BaseModel):
             ontolgy_class (GraphBaseModel): The GraphBaseModel class to be registered
         """
         # register with rdf:type as key
-        if cls.class_lookup is None:
-            cls.class_lookup = {}
+        with KnowledgeGraph._registry_lock:
+            if cls.class_lookup is None:
+                cls.class_lookup = {}
 
-        if ontolgy_class.rdf_type in cls.class_lookup and not cls.is_dev_mode():
-            raise ValueError(
-                f"Class with rdf_type {ontolgy_class.rdf_type} already exists in {cls}: {cls.class_lookup[ontolgy_class.rdf_type]}."
-            )
-        cls.class_lookup[ontolgy_class.rdf_type] = ontolgy_class
+            if ontolgy_class.rdf_type in cls.class_lookup and not cls.is_dev_mode():
+                raise ValueError(
+                    f"Class with rdf_type {ontolgy_class.rdf_type} already exists in {cls}: {cls.class_lookup[ontolgy_class.rdf_type]}."
+                )
+            cls.class_lookup[ontolgy_class.rdf_type] = ontolgy_class
 
-        # also register with knowledge graph
-        KnowledgeGraph._register_class(ontolgy_class, cls.is_dev_mode())
+            # also register with knowledge graph
+            KnowledgeGraph._register_class(ontolgy_class, cls.is_dev_mode())
 
     @classmethod
     def _register_object_property(cls, prop: ObjectProperty):
@@ -503,17 +532,21 @@ class BaseOntology(BaseModel):
             prop (ObjectProperty): The ObjectProperty class to be registered
         """
         # register with iri as key
-        if cls.object_property_lookup is None:
-            cls.object_property_lookup = {}
+        with KnowledgeGraph._registry_lock:
+            if cls.object_property_lookup is None:
+                cls.object_property_lookup = {}
 
-        if prop.predicate_iri in cls.object_property_lookup and not cls.is_dev_mode():
-            raise ValueError(
-                f"Object property with predicate IRI {prop.predicate_iri} already exists in {cls}: {cls.object_property_lookup[prop.predicate_iri]}."
-            )
-        cls.object_property_lookup[prop.predicate_iri] = prop
+            if (
+                prop.predicate_iri in cls.object_property_lookup
+                and not cls.is_dev_mode()
+            ):
+                raise ValueError(
+                    f"Object property with predicate IRI {prop.predicate_iri} already exists in {cls}: {cls.object_property_lookup[prop.predicate_iri]}."
+                )
+            cls.object_property_lookup[prop.predicate_iri] = prop
 
-        # also register with knowledge graph
-        KnowledgeGraph._register_property(prop, cls.is_dev_mode())
+            # also register with knowledge graph
+            KnowledgeGraph._register_property(prop, cls.is_dev_mode())
 
     @classmethod
     def _register_data_property(cls, prop: DatatypeProperty):
@@ -525,17 +558,18 @@ class BaseOntology(BaseModel):
             prop (DatatypeProperty): The DatatypeProperty class to be registered
         """
         # register with iri as key
-        if cls.data_property_lookup is None:
-            cls.data_property_lookup = {}
+        with KnowledgeGraph._registry_lock:
+            if cls.data_property_lookup is None:
+                cls.data_property_lookup = {}
 
-        if prop.predicate_iri in cls.data_property_lookup and not cls.is_dev_mode():
-            raise ValueError(
-                f"Data property with predicate IRI {prop.predicate_iri} already exists in {cls}: {cls.data_property_lookup[prop.predicate_iri]}."
-            )
-        cls.data_property_lookup[prop.predicate_iri] = prop
+            if prop.predicate_iri in cls.data_property_lookup and not cls.is_dev_mode():
+                raise ValueError(
+                    f"Data property with predicate IRI {prop.predicate_iri} already exists in {cls}: {cls.data_property_lookup[prop.predicate_iri]}."
+                )
+            cls.data_property_lookup[prop.predicate_iri] = prop
 
-        # also register with knowledge graph
-        KnowledgeGraph._register_property(prop, cls.is_dev_mode())
+            # also register with knowledge graph
+            KnowledgeGraph._register_property(prop, cls.is_dev_mode())
 
     @classmethod
     def export_to_graph(cls, g: Graph = None) -> Graph:
@@ -583,47 +617,59 @@ class BaseOntology(BaseModel):
                     Literal(cls.owl_versionInfo),
                 )
             )
+        with KnowledgeGraph._registry_lock:
+            ontology_classes = (
+                tuple(cls.class_lookup.values()) if cls.class_lookup else tuple()
+            )
+            object_properties = (
+                tuple(cls.object_property_lookup.values())
+                if cls.object_property_lookup
+                else tuple()
+            )
+            data_properties = (
+                tuple(cls.data_property_lookup.values())
+                if cls.data_property_lookup
+                else tuple()
+            )
+
         # handle all classes
-        if bool(cls.class_lookup):
-            for clz in cls.class_lookup.values():
-                g = clz._export_to_owl(g)
+        for clz in ontology_classes:
+            g = clz._export_to_owl(g)
         # handle all object and data properties
         property_domain_range_lookup = (
             KnowledgeGraph._construct_property_domain_range_lookup()
         )
-        if bool(cls.object_property_lookup):
-            for prop in cls.object_property_lookup.values():
-                prop_lookup = property_domain_range_lookup.get(
-                    prop.predicate_iri,
-                    {
-                        "rdfs_domain": set(),
-                        "rdfs_range": set(),
-                        "constraint_metadata": {},
-                    },
-                )
-                g = prop._export_to_owl(
-                    g,
-                    prop_lookup["rdfs_domain"],
-                    prop_lookup["rdfs_range"],
-                    prop_lookup["constraint_metadata"],
-                )
+        for prop in object_properties:
+            prop_lookup = property_domain_range_lookup.get(
+                prop.predicate_iri,
+                {
+                    "rdfs_domain": set(),
+                    "rdfs_range": set(),
+                    "constraint_metadata": {},
+                },
+            )
+            g = prop._export_to_owl(
+                g,
+                prop_lookup["rdfs_domain"],
+                prop_lookup["rdfs_range"],
+                prop_lookup["constraint_metadata"],
+            )
         # handle all data properties
-        if bool(cls.data_property_lookup):
-            for prop in cls.data_property_lookup.values():
-                prop_lookup = property_domain_range_lookup.get(
-                    prop.predicate_iri,
-                    {
-                        "rdfs_domain": set(),
-                        "rdfs_range": set(),
-                        "constraint_metadata": {},
-                    },
-                )
-                g = prop._export_to_owl(
-                    g,
-                    prop_lookup["rdfs_domain"],
-                    prop_lookup["rdfs_range"],
-                    prop_lookup["constraint_metadata"],
-                )
+        for prop in data_properties:
+            prop_lookup = property_domain_range_lookup.get(
+                prop.predicate_iri,
+                {
+                    "rdfs_domain": set(),
+                    "rdfs_range": set(),
+                    "constraint_metadata": {},
+                },
+            )
+            g = prop._export_to_owl(
+                g,
+                prop_lookup["rdfs_domain"],
+                prop_lookup["rdfs_range"],
+                prop_lookup["constraint_metadata"],
+            )
 
         return g
 
@@ -1439,28 +1485,29 @@ Inherits from: GraphBaseModel
         iri = data.get("instance_iri")
         is_shallow_construct = data.get("_shallow_construct", False)
 
-        if iri and cls.object_lookup and iri in cls.object_lookup:
-            existing_obj = cls.object_lookup[iri]
+        with KnowledgeGraph._registry_lock:
+            if iri and cls.object_lookup and iri in cls.object_lookup:
+                existing_obj = cls.object_lookup[iri]
 
-            if is_shallow_construct:
-                # shallow construction - just return existing object regardless of state
-                return existing_obj
-            else:
-                # normal construction - check type compatibility
-                if existing_obj.is_shallow():
-                    # existing object is shallow - we'll replace its fields in __init__
-                    # but return the existing object to maintain references
+                if is_shallow_construct:
+                    # shallow construction - just return existing object regardless of state
                     return existing_obj
                 else:
-                    # existing object is already loaded - check if it's the same type
-                    if type(existing_obj) == cls:
-                        # same type - return existing object
+                    # normal construction - check type compatibility
+                    if existing_obj.is_shallow():
+                        # existing object is shallow - we'll replace its fields in __init__
+                        # but return the existing object to maintain references
                         return existing_obj
                     else:
-                        # different type - create new object for view switching
-                        # this supports multi-inheritance instances in knowledge graphs
-                        # where the same IRI can be viewed as different types
-                        pass  # fall through to create new object
+                        # existing object is already loaded - check if it's the same type
+                        if type(existing_obj) == cls:
+                            # same type - return existing object
+                            return existing_obj
+                        else:
+                            # different type - create new object for view switching
+                            # this supports multi-inheritance instances in knowledge graphs
+                            # where the same IRI can be viewed as different types
+                            pass  # fall through to create new object
 
         # no existing object or different class - create new object
         return super().__new__(cls)
@@ -1627,37 +1674,40 @@ Inherits from: GraphBaseModel
         With simplified state management, most logic is handled in __new__.
         Supports view switching for multi-inheritance instances.
         """
-        if self.__class__.object_lookup is None:
-            self.__class__.object_lookup = {}
+        with KnowledgeGraph._registry_lock:
+            if self.__class__.object_lookup is None:
+                self.__class__.object_lookup = {}
 
-        # check if any object with the same IRI exists across all classes (for view switching warning)
-        existing_obj_global = KnowledgeGraph.get_object_from_lookup(self.instance_iri)
-        existing_obj_local = self.__class__.object_lookup.get(self.instance_iri)
+            # check if any object with the same IRI exists across all classes (for view switching warning)
+            existing_obj_global = KnowledgeGraph.get_object_from_lookup(
+                self.instance_iri
+            )
+            existing_obj_local = self.__class__.object_lookup.get(self.instance_iri)
 
-        if existing_obj_local is None:
-            # no existing object in this class's lookup
-            if existing_obj_global is not None and type(existing_obj_global) != type(
-                self
-            ):
-                # different type exists globally - this is a view switch, issue warning
+            if existing_obj_local is None:
+                # no existing object in this class's lookup
+                if existing_obj_global is not None and type(
+                    existing_obj_global
+                ) != type(self):
+                    # different type exists globally - this is a view switch, issue warning
+                    warnings.warn(
+                        f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with type {type(existing_obj_global).__name__}. "
+                        f"Replacing its registration now with type {type(self).__name__}.",
+                        UserWarning,
+                        stacklevel=3,
+                    )
+                # register this object
+                self.__class__.object_lookup[self.instance_iri] = self
+            elif type(existing_obj_local) != type(self):
+                # different type in local lookup - this shouldn't happen with current __new__ logic, but handle it
                 warnings.warn(
-                    f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with type {type(existing_obj_global).__name__}. "
+                    f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with type {type(existing_obj_local).__name__}. "
                     f"Replacing its registration now with type {type(self).__name__}.",
                     UserWarning,
                     stacklevel=3,
                 )
-            # register this object
-            self.__class__.object_lookup[self.instance_iri] = self
-        elif type(existing_obj_local) != type(self):
-            # different type in local lookup - this shouldn't happen with current __new__ logic, but handle it
-            warnings.warn(
-                f"An object with the same IRI {self.instance_iri} has already been instantiated and registered with type {type(existing_obj_local).__name__}. "
-                f"Replacing its registration now with type {type(self).__name__}.",
-                UserWarning,
-                stacklevel=3,
-            )
-            self.__class__.object_lookup[self.instance_iri] = self
-        # if same type, don't register again (existing object should be used)
+                self.__class__.object_lookup[self.instance_iri] = self
+            # if same type, don't register again (existing object should be used)
 
     def is_shallow(self) -> bool:
         """Check if this object is shallow (not fully loaded)."""
@@ -1681,14 +1731,17 @@ Inherits from: GraphBaseModel
             Type[GraphBaseModel]: A shallow instance of the class or existing object
         """
         # check if object already exists in registry - return it instead of creating duplicates
-        if cls.object_lookup and instance_iri in cls.object_lookup:
-            existing_obj = cls.object_lookup[instance_iri]
-            return existing_obj
+        with KnowledgeGraph._registry_lock:
+            if cls.object_lookup and instance_iri in cls.object_lookup:
+                existing_obj = cls.object_lookup[instance_iri]
+                return existing_obj
 
-        # create new shallow object using model_construct to bypass validation
-        obj = cls.model_construct(instance_iri=instance_iri, _shallow_construct=True)
+            # create new shallow object using model_construct to bypass validation
+            obj = cls.model_construct(
+                instance_iri=instance_iri, _shallow_construct=True
+            )
 
-        return obj
+            return obj
 
     @classmethod
     def get_by_iri(cls, iri: str) -> Optional["GraphBaseModel"]:
@@ -1701,8 +1754,9 @@ Inherits from: GraphBaseModel
         Returns:
             The object if found, None otherwise
         """
-        if cls.object_lookup and iri in cls.object_lookup:
-            return cls.object_lookup[iri]
+        with KnowledgeGraph._registry_lock:
+            if cls.object_lookup and iri in cls.object_lookup:
+                return cls.object_lookup[iri]
         return None
 
     @classmethod
@@ -1753,13 +1807,21 @@ Inherits from: GraphBaseModel
         """
         g_to_remove = Graph()
         g_to_add = Graph()
+        with KnowledgeGraph._registry_lock:
+            object_iris = (
+                tuple(cls.object_lookup.keys()) if cls.object_lookup else tuple()
+            )
+            objects = (
+                tuple(cls.object_lookup.values()) if cls.object_lookup else tuple()
+            )
+
         cls.pull_from_kg(
-            cls.object_lookup.keys(),
+            object_iris,
             query_client,
             recursive_depth,
             force_overwrite_local,
         )
-        for obj in cls.object_lookup.values():
+        for obj in objects:
             g_to_remove, g_to_add = obj._collect_diff_to_graph(
                 g_to_remove, g_to_add, recursive_depth
             )
@@ -1772,10 +1834,9 @@ Inherits from: GraphBaseModel
         """
         This function clears the lookup dictionary of the class.
         """
-        if cls.object_lookup is not None:
-            iris = list(cls.object_lookup.keys())
-            for i in iris:
-                del cls.object_lookup[i]
+        with KnowledgeGraph._registry_lock:
+            if cls.object_lookup is not None:
+                cls.object_lookup.clear()
 
     @classmethod
     def pull_from_kg(

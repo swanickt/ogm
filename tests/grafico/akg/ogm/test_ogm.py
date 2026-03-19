@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 import warnings
 from typing import Annotated, ClassVar, ForwardRef, List, Optional, Set
@@ -355,6 +356,87 @@ def test_register_and_clear():
     assert not bool(KnowledgeGraph.construct_object_lookup())
     for cls in [A, B, C, D]:
         assert not bool(cls.object_lookup)
+
+
+def test_construct_object_lookup_tolerates_concurrent_registration(monkeypatch):
+    class CoordinatedLookup(dict):
+        def __init__(
+            self,
+            *args,
+            first_item_seen: threading.Event,
+            mutation_done: threading.Event,
+            **kwargs,
+        ):
+            super().__init__(*args, **kwargs)
+            self._first_item_seen = first_item_seen
+            self._mutation_done = mutation_done
+
+        def copy(self):
+            snapshot = dict(super().items())
+            self._first_item_seen.set()
+            return snapshot
+
+        def items(self):
+            iterator = iter(super().items())
+            parent = self
+            first_item = True
+
+            class _ItemsIterator:
+                def __iter__(self):
+                    return self
+
+                def __next__(self):
+                    nonlocal first_item
+                    if not first_item:
+                        parent._mutation_done.wait(timeout=0.2)
+                    item = next(iterator)
+                    if first_item:
+                        first_item = False
+                        parent._first_item_seen.set()
+                    return item
+
+            return _ItemsIterator()
+
+    first_item_seen = threading.Event()
+    mutation_done = threading.Event()
+    thread_errors = []
+    initial_obj_1 = object()
+    initial_obj_2 = object()
+    lookup = CoordinatedLookup(
+        {
+            "http://example.org/existing-1": initial_obj_1,
+            "http://example.org/existing-2": initial_obj_2,
+        },
+        first_item_seen=first_item_seen,
+        mutation_done=mutation_done,
+    )
+
+    monkeypatch.setattr(TestModel, "object_lookup", lookup)
+    monkeypatch.setattr(KnowledgeGraph, "class_lookup", {TestModel.rdf_type: TestModel})
+    monkeypatch.setattr(KnowledgeGraph, "get_object_from_lookup", lambda iri: None)
+
+    def register_late_object():
+        try:
+            first_item_seen.wait(timeout=0.2)
+            TestModel(instance_iri="http://example.org/late", name="Late")
+        except Exception as exc:  # pragma: no cover - surfaced by assertion below
+            thread_errors.append(exc)
+        finally:
+            mutation_done.set()
+
+    writer = threading.Thread(target=register_late_object, daemon=True)
+    writer.start()
+
+    try:
+        aggregated = KnowledgeGraph.construct_object_lookup()
+    finally:
+        writer.join(timeout=1)
+
+    assert not writer.is_alive()
+    assert not thread_errors
+    assert aggregated["http://example.org/existing-1"] is initial_obj_1
+    assert aggregated["http://example.org/existing-2"] is initial_obj_2
+    assert "http://example.org/late" in lookup
 
 
 def test_irirefs():
