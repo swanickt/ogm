@@ -259,6 +259,40 @@ def test_stage43b2_collect_diff_rejects_degraded_fallback_for_blank_nodes(
         inst._collect_diff_to_graph(Graph(), Graph(), 0)
 
 
+def test_stage43b2_recursive_diff_reads_cached_child_iris_via_graph_objects(
+    monkeypatch,
+):
+    calls = []
+    original = ogm_core.Graph.objects
+
+    def wrapped(self, subject=None, predicate=None, unique=False):
+        calls.append((subject, predicate, unique))
+        yield from original(self, subject, predicate, unique)
+
+    monkeypatch.setattr(ogm_core.Graph, "objects", wrapped)
+
+    child = Stage43b2CoreNode()
+    child._latest_cache_graph = child._materialize_graph(0)
+
+    holder = Stage43b2CoreHolder(children=[child])
+    holder._latest_cache_graph = holder._materialize_graph(0)
+    holder.children = []
+
+    g_to_remove, g_to_add = holder._collect_diff_to_graph(Graph(), Graph(), 1)
+
+    assert (
+        URIRef(holder.instance_iri),
+        URIRef(Stage43b2ChildProp.predicate_iri),
+        URIRef(child.instance_iri),
+    ) in g_to_remove
+    assert len(g_to_add) == 0
+    assert any(
+        subject == URIRef(holder.instance_iri)
+        and predicate == URIRef(Stage43b2ChildProp.predicate_iri)
+        for subject, predicate, _unique in calls
+    )
+
+
 def test_stage43b2_all_triples_of_nodes_uses_triples_choices(monkeypatch):
     calls = []
     original = ogm_core.Graph.triples_choices
