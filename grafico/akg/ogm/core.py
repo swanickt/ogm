@@ -3808,7 +3808,7 @@ Inherits from: GraphBaseModel
 
         # rdfs fields
         labels = set()
-        for _, _, o in g.triples((s, RDFS.label, None)):
+        for o in g.objects(s, RDFS.label):
             try:
                 labels.add(o.toPython())
             except AttributeError:
@@ -3819,7 +3819,7 @@ Inherits from: GraphBaseModel
             self.rdfs_label = set()
 
         comments = set()
-        for _, _, o in g.triples((s, RDFS.comment, None)):
+        for o in g.objects(s, RDFS.comment):
             try:
                 comments.add(o.toPython())
             except AttributeError:

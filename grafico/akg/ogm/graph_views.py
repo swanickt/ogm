@@ -106,15 +106,13 @@ def extract_field_values_from_subject_graph(
         value = codec.extract_subject_value(g, s, pred, spec)
         if value is not MISSING:
             result[f] = value
-    labels: Set[str] = set()
-    for _, _, o in g.triples((s, RDFS.label, None)):
-        labels.add(_coerce_rdfs_term_value(o))
+    labels: Set[str] = {_coerce_rdfs_term_value(o) for o in g.objects(s, RDFS.label)}
     if labels:
         result["rdfs_label"] = labels
 
-    comments: Set[str] = set()
-    for _, _, o in g.triples((s, RDFS.comment, None)):
-        comments.add(_coerce_rdfs_term_value(o))
+    comments: Set[str] = {
+        _coerce_rdfs_term_value(o) for o in g.objects(s, RDFS.comment)
+    }
     if comments:
         result["rdfs_comment"] = comments
 
