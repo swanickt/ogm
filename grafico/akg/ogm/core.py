@@ -55,7 +55,6 @@ GraphBaseModelT = TypeVar("GraphBaseModelT", bound="GraphBaseModel")
 PropertyT = TypeVar("PropertyT", bound="GraphBaseProperty")
 
 import base64
-import copy
 import enum
 import hashlib
 import logging
@@ -4046,7 +4045,15 @@ class TransitiveProperty(ObjectProperty):
         Returns:
             Set: The set that contains the transitive objects
         """
-        # check if instance is a string and look it up in the knowledge graph
+        if isinstance(instance, str):
+            instance_iri = instance
+            instance = KnowledgeGraph.get_object_from_lookup(instance_iri)
+            if instance is None:
+                warnings.warn(
+                    f"Transitive objects for object property {cls.predicate_iri} not looked up beyond instance {instance_iri} as it is not found in the Python memory."
+                )
+                return set()
+
         if instance.is_shallow():
             # warn if the instance is not found
             # there could be further transitive objects in the remote knowledge graph
@@ -4056,21 +4063,36 @@ class TransitiveProperty(ObjectProperty):
             )
             return set()
 
-        # get the transitive objects from the instance using the predicate IRI
-        _transitive_objects = instance.get_object_property_by_iri(cls.predicate_iri)
-        # initialise the transitive objects set with a deep copy of _transitive_objects, or an empty set if it's None
-        transitive_objects = (
-            set(copy.deepcopy(_transitive_objects)) if _transitive_objects else set()
-        )
+        local_graph = instance._materialize_graph(-1)
+        subject = URIRef(instance.instance_iri)
+        predicate = URIRef(cls.predicate_iri)
+        transitive_objects = set()
+        unresolved_terms = set()
 
-        # if there are no transitive objects, return the initialised set (which is an empty set)
-        if not _transitive_objects:
-            return transitive_objects
+        # RDFLib already provides cycle-safe transitive traversal over the
+        # materialized local graph; the OGM layer only maps terms back to
+        # registered objects when they exist in memory.
+        for term in local_graph.transitive_objects(subject, predicate):
+            if term is None or term == subject:
+                continue
+            if isinstance(term, URIRef):
+                iri = str(term)
+                obj = KnowledgeGraph.get_object_from_lookup(iri)
+                if obj is not None:
+                    transitive_objects.add(obj)
+                    if obj.is_shallow():
+                        unresolved_terms.add(iri)
+                    continue
 
-        # recursively find and accumulate transitive objects for each object in _transitive_objects
-        for o in _transitive_objects:
-            transitive_objects = transitive_objects.union(
-                cls.obtain_transitive_objects(o)
+                transitive_objects.add(iri)
+                unresolved_terms.add(iri)
+                continue
+
+            transitive_objects.add(term)
+
+        if unresolved_terms:
+            warnings.warn(
+                f"Transitive objects for object property {cls.predicate_iri} are limited to the local graph rooted at {instance.instance_iri}; some reachable objects are only shallow or unresolved in Python memory."
             )
 
         return transitive_objects
