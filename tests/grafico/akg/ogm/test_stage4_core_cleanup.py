@@ -65,6 +65,10 @@ Stage43b2ComputedStatusProp = DatatypeProperty.create_from_base(
     "Stage43b2ComputedStatusProp",
     Stage43b2CoreOntology,
 )
+Stage43b2TupleProp = DatatypeProperty.create_from_base(
+    "Stage43b2TupleProp",
+    Stage43b2CoreOntology,
+)
 
 
 @Stage43b2CoreOntology.irirefs(value=Stage43b2UnionProp)
@@ -89,6 +93,11 @@ class Stage43b2ComputedSetterBoom(GraphBaseModel):
     @status.setter
     def status(self, _value: str) -> None:
         raise RuntimeError("boom")
+
+
+@Stage43b2CoreOntology.irirefs(coords=Stage43b2TupleProp)
+class Stage43b2TupleHolder(GraphBaseModel):
+    coords: tuple[int, int] = (1, 2)
 
 
 def _object_field_spec_for_test(
@@ -206,6 +215,48 @@ def test_stage43b2_shape_object_property_value_propagates_non_validation_errors(
 
     with pytest.raises(RuntimeError, match="boom"):
         GraphBaseModel._shape_object_property_value(spec, [Stage43b2CoreNode()])
+
+
+def test_stage43b2_collect_diff_degraded_fallback_warns_for_non_bnode_graphs(
+    monkeypatch,
+):
+    inst = Stage43b2UnionModel(value="cached")
+    inst._latest_cache_graph = inst._materialize_graph(0)
+    inst.value = "updated"
+
+    def _boom(_cache_level, _now_level):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(ogm_core, "graph_diff", _boom)
+
+    with pytest.warns(RuntimeWarning, match="raw triple-set diff"):
+        g_to_remove, g_to_add = inst._collect_diff_to_graph(Graph(), Graph(), 0)
+
+    assert (
+        URIRef(inst.instance_iri),
+        URIRef(Stage43b2UnionProp.predicate_iri),
+        Literal("cached"),
+    ) in g_to_remove
+    assert (
+        URIRef(inst.instance_iri),
+        URIRef(Stage43b2UnionProp.predicate_iri),
+        Literal("updated"),
+    ) in g_to_add
+
+
+def test_stage43b2_collect_diff_rejects_degraded_fallback_for_blank_nodes(
+    monkeypatch,
+):
+    inst = Stage43b2TupleHolder(coords=(1, 2))
+    inst._latest_cache_graph = inst._materialize_graph(0)
+
+    def _boom(_cache_level, _now_level):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(ogm_core, "graph_diff", _boom)
+
+    with pytest.raises(RuntimeError, match="blank-node-sensitive diff"):
+        inst._collect_diff_to_graph(Graph(), Graph(), 0)
 
 
 def test_stage43b2_all_triples_of_nodes_uses_triples_choices(monkeypatch):
