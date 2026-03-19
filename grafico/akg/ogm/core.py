@@ -359,13 +359,12 @@ class KnowledgeGraph(BaseModel):
                 property_domain_range_lookup[p_iri]["rdfs_domain"].add(
                     onto_cls.rdf_type
                 )
-                (
-                    tp,
-                    min_card,
-                    max_card,
-                    constraint_metadata,
-                    analysis_cached,  # Use cached analysis if available
-                ) = onto_cls.get_field_info_for_ogm(info["field"])
+                spec = onto_cls.get_field_spec(info["field"])
+                tp = spec.python_type
+                min_card = spec.cardinality_min
+                max_card = spec.cardinality_max
+                constraint_metadata = list(spec.constraint_metadata)
+                analysis_cached = spec.annotation_analysis
 
                 # store constraint metadata for this property and domain
                 if constraint_metadata:
@@ -1071,9 +1070,6 @@ class GraphBaseModel(BaseModel):
         object_lookup: ClassVar[Optional[Dict[str, "GraphBaseModel"]]]
         __irirefs__: ClassVar[Optional[Dict[str, str]]]
         __field_spec_cache__: ClassVar[Optional[Dict[str, ResolvedFieldSpec]]]
-        __field_info_cache__: ClassVar[
-            Optional[Dict[str, Tuple[Type, int, int, List[Any], Any]]]
-        ]
         _model_ready: ClassVar[bool]
 
     class Config:
@@ -1110,12 +1106,6 @@ class GraphBaseModel(BaseModel):
     instance_iri: SkipJsonSchema[str] = Field(default="")
     __irirefs__: ClassVar[Dict[str, str]] = None
     __field_spec_cache__: ClassVar[Dict[str, ResolvedFieldSpec]] = None
-    # __field_info_cache__ - cache for processed field information:
-    # {field_name: (unpacked_type, min_cardinality, max_cardinality, constraint_metadata, annotation_analysis)}
-    # annotation_analysis is an AnnotationAnalysis object containing container shape, optional flag, etc.
-    __field_info_cache__: ClassVar[Dict[str, Tuple[Type, int, int, List[Any], Any]]] = (
-        None
-    )
     _model_ready: ClassVar[bool] = False
     # Graph snapshot cache of last-known state (full materialized graph)
     _latest_cache_graph: Graph = PrivateAttr(default_factory=Graph)
@@ -1215,11 +1205,6 @@ class GraphBaseModel(BaseModel):
         # Use __dict__ so we only initialize caches owned by this concrete
         # class, not an inherited alias from a parent model.
         if (
-            "__field_info_cache__" not in cls.__dict__
-            or cls.__field_info_cache__ is None
-        ):
-            cls.__field_info_cache__ = {}
-        if (
             "__field_spec_cache__" not in cls.__dict__
             or cls.__field_spec_cache__ is None
         ):
@@ -1266,7 +1251,6 @@ Inherits from: GraphBaseModel
         # Each subclass owns its own readiness and cache state. Parent/child
         # classes must not share these dicts because field overrides and merged
         # iri mappings diverge per subclass.
-        cls.__field_info_cache__ = {}
         cls.__field_spec_cache__ = {}
         cls._model_ready = False
 
@@ -1275,7 +1259,6 @@ Inherits from: GraphBaseModel
         # Specs depend on both pydantic field resolution and the final __irirefs__
         # mapping set, so invalidation must clear both caches together.
         cls._model_ready = False
-        cls.__field_info_cache__ = {}
         cls.__field_spec_cache__ = {}
 
     @classmethod
@@ -1286,7 +1269,7 @@ Inherits from: GraphBaseModel
         # still required to accommodate inherited ForwardRefs before either
         # cache is hydrated. See https://github.com/pydantic/pydantic/issues/12075.
         cls.model_rebuild(force=True)
-        cls._process_field_info_cache()
+        cls._hydrate_field_spec_cache()
         cls._model_ready = True
 
     @classmethod
@@ -1296,15 +1279,14 @@ Inherits from: GraphBaseModel
         )
 
     @classmethod
-    def _process_field_info_cache(cls):
+    def _hydrate_field_spec_cache(cls):
         """
-        Hydrate both the canonical field-spec cache and the legacy field-info cache.
+        Hydrate the canonical field-spec cache.
 
         Iterate mapped fields only so declared fields and computed fields share
         one resolution path keyed by the final iri mapping set.
         """
         cls.__field_spec_cache__ = {}
-        cls.__field_info_cache__ = {}
 
         fields_to_process = dict(getattr(cls, "__irirefs__", {}) or {})
         if not fields_to_process:
@@ -1319,18 +1301,11 @@ Inherits from: GraphBaseModel
                 # will regenerate the full cache from scratch.
                 logger.debug(
                     f"Failed to build field spec for '{field_name}' in class '{cls.__name__}': {e}. "
-                    f"Field cache will be incomplete for this field."
+                    f"Field-spec cache will be incomplete for this field."
                 )
                 continue
 
             cls.__field_spec_cache__[field_name] = spec
-            cls.__field_info_cache__[field_name] = (
-                spec.python_type,
-                spec.cardinality_min,
-                spec.cardinality_max,
-                list(spec.constraint_metadata),
-                spec.annotation_analysis,
-            )
 
     @classmethod
     def _build_field_spec(cls, field_name: str) -> ResolvedFieldSpec:
@@ -1361,12 +1336,15 @@ Inherits from: GraphBaseModel
             declared_annotation = computed_info.return_type
             runtime_annotation = computed_info.return_type
             python_type, min_card, max_card, constraint_metadata = (
-                ogm_utils.unpack_computed_field_info(field_name, runtime_annotation)
+                ogm_utils._unpack_computed_field_info_legacy(
+                    field_name,
+                    runtime_annotation,
+                )
             )
             if prop_cls is not None and issubclass(prop_cls, ObjectProperty):
                 # Preserve legacy compatibility semantics: object properties
                 # expose the target class rather than the outer container type
-                # through get_field_info_for_ogm().
+                # through the canonical field spec.
                 python_type = ogm_utils.unwrap_container_element_type(python_type)
             analysis = ogm_utils.analyze_annotation(
                 runtime_annotation if runtime_annotation is not None else python_type
@@ -1386,7 +1364,7 @@ Inherits from: GraphBaseModel
             except Exception:
                 runtime_annotation = field_info.annotation
             python_type, min_card, max_card, constraint_metadata = (
-                ogm_utils.unpack_field_info(field_name, field_info)
+                ogm_utils._unpack_field_info_legacy(field_name, field_info)
             )
             analysis = ogm_utils.analyze_annotation(runtime_annotation)
             adapter_target = runtime_annotation
@@ -1451,37 +1429,6 @@ Inherits from: GraphBaseModel
     def get_field_specs(cls) -> Dict[str, ResolvedFieldSpec]:
         cls._ensure_model_ready()
         return dict(cls.__field_spec_cache__)
-
-    @classmethod
-    def get_field_info_for_ogm(
-        cls, field_name: str
-    ) -> Tuple[Type, int, int, List[Any], Any]:
-        """
-        Compatibility facade over ResolvedFieldSpec for legacy OGM call sites.
-
-        Args:
-            field_name: Name of the field to get information for
-
-        Returns:
-            Tuple of (unpacked_type, min_cardinality, max_cardinality, constraint_metadata, annotation_analysis)
-            - unpacked_type: The base type after unwrapping containers/Optional
-            - min_cardinality: Minimum cardinality constraint
-            - max_cardinality: Maximum cardinality constraint
-            - constraint_metadata: List of constraint metadata objects
-            - annotation_analysis: AnnotationAnalysis object with container shape info (or None if unavailable)
-
-        Raises:
-            KeyError: If field is not found
-            ValueError: If field info could not be processed
-        """
-        spec = cls.get_field_spec(field_name)
-        return (
-            spec.python_type,
-            spec.cardinality_min,
-            spec.cardinality_max,
-            list(spec.constraint_metadata),
-            spec.annotation_analysis,
-        )
 
     def __new__(cls, **data):
         """
@@ -2335,9 +2282,11 @@ Inherits from: GraphBaseModel
         # add cardinality for object and data properties
         for prop_iri, prop_dct in cls.get_object_and_data_properties().items():
             prop = prop_dct["type"]
-            tp, min_car, max_car, constraint_metadata, _ = cls.get_field_info_for_ogm(
-                prop_dct["field"]
-            )
+            spec = cls.get_field_spec(prop_dct["field"])
+            tp = spec.python_type
+            min_car = spec.cardinality_min
+            max_car = spec.cardinality_max
+            constraint_metadata = list(spec.constraint_metadata)
             if any([bool(min_car), max_car not in (None, math.inf, float("inf"))]):
                 restriction = BNode()
                 flag_qualified_cardinality = False
@@ -2378,7 +2327,7 @@ Inherits from: GraphBaseModel
                 else:
                     # Datatype property: qualify onDataRange with the datatype or a union of datatypes
                     dtype_node = None
-                    analysis = cls.get_field_info_for_ogm(prop_dct["field"])[4]
+                    analysis = spec.annotation_analysis
                     if analysis and analysis.union_args:
                         # Build union of data ranges from union alternatives (already non-None)
                         dtype_iris = []
@@ -2460,7 +2409,7 @@ Inherits from: GraphBaseModel
 
             # get the current class's field type
             try:
-                current_type, _, _, _, _ = cls.get_field_info_for_ogm(field_name)
+                current_type = cls.get_field_spec(field_name).python_type
             except (ValueError, KeyError):
                 # skip fields that can't be processed (might have forward refs or other issues)
                 continue
@@ -2484,9 +2433,7 @@ Inherits from: GraphBaseModel
                             f"Failed to rebuild model for class {parent_cls.__name__}: {e}.\n\nFor further information visit https://errors.pydantic.dev/2.11/u/undefined-annotation. This may cause issues with field introspection."
                         )
                     try:
-                        parent_type, _, _, _, _ = parent_cls.get_field_info_for_ogm(
-                            field_name
-                        )
+                        parent_type = parent_cls.get_field_spec(field_name).python_type
                         break  # use the first parent that defines this field
                     except (ValueError, KeyError):
                         continue
@@ -2989,7 +2936,7 @@ Inherits from: GraphBaseModel
                 all_iris = current_iris | cached_iris
                 # get declared target class for this field
                 try:
-                    target_cls, _, _, _, _ = self.__class__.get_field_info_for_ogm(f)
+                    target_cls = self.__class__.get_field_spec(f).object_target_cls
                 except Exception:
                     target_cls = None
                 for iri in all_iris:

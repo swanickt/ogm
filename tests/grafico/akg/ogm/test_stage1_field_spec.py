@@ -149,19 +149,17 @@ def test_stage1_get_field_spec_for_computed_field():
     assert spec.type_adapter.validate_python([1, 2.5]) == [1.0, 2.5]
 
 
-def test_stage1_get_field_specs_and_compat_facade_agree():
+def test_stage1_get_field_specs_expose_canonical_values():
     specs = Stage1Model.get_field_specs()
 
     assert set(specs) == {"name", "children", "coords", "array"}
     assert specs["name"] is Stage1Model.get_field_spec("name")
 
     spec = specs["children"]
-    compat = Stage1Model.get_field_info_for_ogm("children")
-    assert compat[0] is spec.python_type
-    assert compat[1] == spec.cardinality_min
-    assert compat[2] == spec.cardinality_max
-    assert compat[3] == list(spec.constraint_metadata)
-    assert compat[4] is spec.annotation_analysis
+    assert spec.python_type is Stage1Child
+    assert spec.cardinality_min == 0
+    assert spec.cardinality_max == float("inf")
+    assert spec.annotation_analysis.is_container is True
 
 
 def test_stage1_ensure_model_ready_rebuilds_once(monkeypatch):
@@ -177,7 +175,6 @@ def test_stage1_ensure_model_ready_rebuilds_once(monkeypatch):
 
     Stage1Model._model_ready = False
     Stage1Model.__field_spec_cache__ = {}
-    Stage1Model.__field_info_cache__ = {}
 
     Stage1Model._ensure_model_ready()
     Stage1Model._ensure_model_ready()

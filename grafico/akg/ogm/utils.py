@@ -888,7 +888,7 @@ def build_owl_union_node(
     return holder
 
 
-def unpack_field_info(field_name: str, field_info: FieldInfo):
+def _unpack_field_info_legacy(field_name: str, field_info: FieldInfo):
     """Unpack a FieldInfo object to extract type, cardinality, and constraint metadata.
 
     Returns:
@@ -1318,7 +1318,7 @@ def unpack_field_info(field_name: str, field_info: FieldInfo):
     return unpacked_type, min_card, max_card, element_metadata
 
 
-def unpack_computed_field_info(
+def _unpack_computed_field_info_legacy(
     field_name: str, return_type: Any
 ) -> Tuple[Any, int, int, List[Any]]:
     """Unpack a computed_field's return_type into (base_type, min_card, max_card, constraint_metadata).

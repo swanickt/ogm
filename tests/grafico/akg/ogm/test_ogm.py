@@ -3378,10 +3378,9 @@ def test_field_type_override_owl_export():
     print(g.serialize(format="turtle"))
 
     # verify that the parent class still has the original type
-    parent_field_info = TestParentClass.get_field_info_for_ogm("has")
-    parent_unpacked_type, _, _, _, _ = parent_field_info
-    assert parent_unpacked_type == TestTypeX, (
-        f"Parent class field type changed unexpectedly: expected TestTypeX, got {parent_unpacked_type}"
+    parent_spec = TestParentClass.get_field_spec("has")
+    assert parent_spec.python_type == TestTypeX, (
+        f"Parent class field type changed unexpectedly: expected TestTypeX, got {parent_spec.python_type}"
     )
 
     # check that the parent class doesn't have the restriction
@@ -3508,28 +3507,16 @@ def test_field_type_override_owl_export():
 
     # verify that the field type override works correctly at runtime for multiple inheritance
     # test that field info cache correctly identifies the overridden type
-    multi_child_field_info = TestMultipleInheritanceChildClass.get_field_info_for_ogm(
-        "has"
-    )
-    unpacked_type, min_card, max_card, constraint_metadata, _ = multi_child_field_info
-
     # the overridden field should point to TestTypeZ, not TestTypeX
-    assert unpacked_type == TestTypeZ, (
-        f"Expected field type to be TestTypeZ, but got {unpacked_type}"
+    multi_child_spec = TestMultipleInheritanceChildClass.get_field_spec("has")
+    assert multi_child_spec.python_type == TestTypeZ, (
+        f"Expected field type to be TestTypeZ, but got {multi_child_spec.python_type}"
     )
 
     # also verify for regular single inheritance child class
-    child_field_info = TestChildClass.get_field_info_for_ogm("has")
-    unpacked_type, min_card, max_card, constraint_metadata, _ = child_field_info
-    (
-        unpacked_type_single,
-        min_card_single,
-        max_card_single,
-        constraint_metadata_single,
-        _,
-    ) = child_field_info
-    assert unpacked_type_single == TestTypeZ, (
-        f"Expected field type to be TestTypeZ for single inheritance, but got {unpacked_type_single}"
+    child_spec = TestChildClass.get_field_spec("has")
+    assert child_spec.python_type == TestTypeZ, (
+        f"Expected field type to be TestTypeZ for single inheritance, but got {child_spec.python_type}"
     )
 
 

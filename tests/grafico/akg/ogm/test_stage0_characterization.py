@@ -30,10 +30,10 @@ from grafico.akg.ogm import (
 from grafico.akg.ogm.utils import (
     _coerce_scalar_legacy,
     _shape_from_annotation_legacy,
+    _unpack_field_info_legacy as unpack_field_info,
     AKG_NDARRAY_DATATYPE_IRI,
     EnumConstraint,
     analyze_annotation,
-    unpack_field_info,
 )
 from grafico.akg.query import RdflibClient
 
@@ -117,7 +117,7 @@ def assert_no_constraints(metadata):
             assert_no_constraints,
         ),  # type: ignore
         (
-            Optional[NDArray[Shape["*"], np.float32]],
+            Optional[NDArray[Shape["*"], np.float32]],  # type: ignore
             AKG_NDARRAY_DATATYPE_IRI,
             (0, 1),
             assert_no_constraints,
@@ -453,27 +453,25 @@ def test_stage0_forward_reference_characterization():
     )
 
     Stage0ForwardRefA.model_rebuild()
-    resolved_type, min_card, max_card, _, analysis = (
-        Stage0ForwardRefA.get_field_info_for_ogm("children")
-    )
+    spec = Stage0ForwardRefA.get_field_spec("children")
 
-    assert resolved_type is Stage0ForwardRefB
-    assert_cardinality(min_card, max_card, 0, math.inf)
-    assert analysis.is_container is True
-    assert analysis.container_origin is list
+    assert spec.python_type is Stage0ForwardRefB
+    assert_cardinality(spec.cardinality_min, spec.cardinality_max, 0, math.inf)
+    assert spec.annotation_analysis.is_container is True
+    assert spec.annotation_analysis.container_origin is list
 
 
 def test_stage0_multi_inheritance_override_characterization():
-    parent_type, _, _, _, _ = Stage0Parent.get_field_info_for_ogm("has")
-    child_type, min_card, max_card, _, analysis = (
-        Stage0MultiInheritanceChild.get_field_info_for_ogm("has")
-    )
+    parent_spec = Stage0Parent.get_field_spec("has")
+    child_spec = Stage0MultiInheritanceChild.get_field_spec("has")
 
-    assert parent_type is Stage0TypeX
-    assert child_type is Stage0TypeY
-    assert_cardinality(min_card, max_card, 0, math.inf)
-    assert analysis.is_container is True
-    assert analysis.container_origin is list
+    assert parent_spec.python_type is Stage0TypeX
+    assert child_spec.python_type is Stage0TypeY
+    assert_cardinality(
+        child_spec.cardinality_min, child_spec.cardinality_max, 0, math.inf
+    )
+    assert child_spec.annotation_analysis.is_container is True
+    assert child_spec.annotation_analysis.container_origin is list
 
 
 class Stage0RoundTripOntology(BaseOntology):

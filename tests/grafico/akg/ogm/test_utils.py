@@ -37,7 +37,7 @@ from grafico.akg.ogm.exceptions import (
 )
 from grafico.akg.ogm.utils import (
     EnumConstraint,
-    unpack_field_info,
+    _unpack_field_info_legacy as unpack_field_info,
 )
 from grafico.akg.ogm import utils
 
@@ -1481,15 +1481,13 @@ class ComputedModel(GraphBaseModel):
     ],
 )
 def test_computed_field_cardinality_and_type(field_name, type_check, expected_card):
-    """Ensure get_field_info_for_ogm resolves computed_field return types and cardinality."""
-    unpacked_type, min_card, max_card, constraint_metadata, _ = (
-        ComputedModel.get_field_info_for_ogm(field_name)
+    """Ensure get_field_spec resolves computed-field types and cardinality."""
+    spec = ComputedModel.get_field_spec(field_name)
+    assert type_check(spec.python_type), (
+        f"Type check failed for {field_name}: got {spec.python_type}"
     )
-    assert type_check(unpacked_type), (
-        f"Type check failed for {field_name}: got {unpacked_type}"
-    )
-    assert min_card == expected_card[0]
+    assert spec.cardinality_min == expected_card[0]
     if math.isinf(expected_card[1]):
-        assert math.isinf(max_card)
+        assert math.isinf(spec.cardinality_max)
     else:
-        assert max_card == expected_card[1]
+        assert spec.cardinality_max == expected_card[1]
