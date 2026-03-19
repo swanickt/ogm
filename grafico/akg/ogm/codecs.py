@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable, Protocol
 
 from rdflib import BNode, Graph, Literal, URIRef
@@ -121,42 +122,14 @@ class LiteralValueCodec:
         raw_values: Iterable[Any],
         **kwargs: Any,
     ) -> Any:
-        owner_cls = kwargs.get("owner_cls")
-
-        cast_type = spec.python_type
-        try:
-            if not isinstance(cast_type, type):
-                cast_type = str
-        except TypeError:
-            cast_type = str
-
-        if spec.is_computed:
-            # Preserve the old pull semantics for computed-field mappings:
-            # cast remote literals to strings and let the computed accessor
-            # derive its runtime value instead of pretending the field is a
-            # regular declared model field.
-            cast_type = str
-
-        casted = [cast_type(value) for value in raw_values]
-
-        if spec.is_computed:
-            return casted[0] if len(casted) == 1 else casted
-
+        casted = _iter_python_values(raw_values)
         analysis = spec.annotation_analysis
         if analysis.is_container and analysis.container_origin is not None:
-            return analysis.container_origin(casted)
+            return casted
 
         if len(casted) == 1:
             return casted[0]
 
-        if owner_cls is not None and spec.field_name in getattr(
-            owner_cls, "model_fields", {}
-        ):
-            raise ValueError(
-                f"Error: the data property {spec.field_name} of class {owner_cls.__name__} "
-                f"has multiple values, but it is expected to have only one value as FieldInfo: "
-                f"{owner_cls.model_fields[spec.field_name]}."
-            )
         return casted
 
     def extract_subject_value(
@@ -189,16 +162,15 @@ class LiteralValueCodec:
 
 
 class TupleRdfListCodec:
-    def _tuple_args(self, spec: ResolvedFieldSpec) -> tuple[Any, ...]:
-        _is_tuple, args = ogm_utils.is_tuple_annotation(spec.runtime_annotation)
-        return tuple(args or ())
-
     def _tuple_element_type(self, spec: ResolvedFieldSpec) -> Any:
-        return ogm_utils.tuple_element_type_from_args(self._tuple_args(spec))
+        return ogm_utils._unwrap_container_element_type(spec.element_annotation)
+
+    def _fixed_tuple_length(self, spec: ResolvedFieldSpec) -> int | None:
+        if spec.cardinality_max in (math.inf, float("inf")):
+            return None
+        return int(spec.cardinality_max)
 
     def _tuple_placeholder(self, spec: ResolvedFieldSpec) -> tuple[Any, ...]:
-        tuple_args = self._tuple_args(spec)
-
         def _default_for(tp: Any) -> Any:
             if tp is bool:
                 return False
@@ -210,14 +182,15 @@ class TupleRdfListCodec:
                 return ""
             return None
 
-        if len(tuple_args) == 2 and tuple_args[1] is Ellipsis:
+        expected_len = self._fixed_tuple_length(spec)
+        if expected_len is None:
             return tuple()
-        if tuple_args:
+        if expected_len > 0:
             base_t = self._tuple_element_type(spec)
             dv = _default_for(base_t if isinstance(base_t, type) else Any)
             if dv is None:
                 dv = False
-            return tuple(dv for _ in range(len(tuple_args)))
+            return tuple(dv for _ in range(expected_len))
         return tuple()
 
     def _coerce_tuple_item(self, value: Any, elem_type: Any) -> Any:
@@ -346,10 +319,7 @@ class TupleRdfListCodec:
                 break
             current = nxt
 
-        tuple_args = self._tuple_args(spec)
-        expected_len = None
-        if tuple_args and not (len(tuple_args) == 2 and tuple_args[1] is Ellipsis):
-            expected_len = len(tuple_args)
+        expected_len = self._fixed_tuple_length(spec)
         if (expected_len is None and len(items) == 0) or (
             expected_len is not None and len(items) < expected_len
         ):

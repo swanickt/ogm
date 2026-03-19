@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 import numpy as np
 import pytest
@@ -32,6 +32,10 @@ Stage4FollowupArrayProp = DatatypeProperty.create_from_base(
 )
 Stage4FollowupUnionProp = DatatypeProperty.create_from_base(
     "Stage4FollowupUnionProp",
+    Stage4FollowupOntology,
+)
+Stage4FollowupLiteralProp = DatatypeProperty.create_from_base(
+    "Stage4FollowupLiteralProp",
     Stage4FollowupOntology,
 )
 Stage4FollowupStatusProp = DatatypeProperty.create_from_base(
@@ -73,6 +77,11 @@ class Stage4FollowupComputedArrayHolder(GraphBaseModel):
 @Stage4FollowupOntology.irirefs(value=Stage4FollowupUnionProp)
 class Stage4FollowupUnionHolder(GraphBaseModel):
     value: str | int | bool
+
+
+@Stage4FollowupOntology.irirefs(value=Stage4FollowupLiteralProp)
+class Stage4FollowupLiteralHolder(GraphBaseModel):
+    value: Literal[41, 42]
 
 
 @Stage4FollowupOntology.irirefs(status=Stage4FollowupStatusProp)
@@ -186,6 +195,22 @@ def test_stage4_followup_literal_codec_defers_union_coercion_to_type_adapter(
 
     assert pulled.value == value
     assert type(pulled.value) is expected_type
+
+
+def test_stage4_followup_literal_codec_preserves_literal_value_type():
+    KnowledgeGraph.clear_object_lookup()
+    inst = Stage4FollowupLiteralHolder(value=42)
+    client = RdflibClient(inst.graph())
+
+    KnowledgeGraph.clear_object_lookup()
+    pulled = Stage4FollowupLiteralHolder.pull_from_kg(
+        inst.instance_iri,
+        client,
+        recursive_depth=0,
+    )[0]
+
+    assert pulled.value == 42
+    assert type(pulled.value) is int
 
 
 def test_stage4_followup_new_instance_reconciliation_failures_are_visible():
