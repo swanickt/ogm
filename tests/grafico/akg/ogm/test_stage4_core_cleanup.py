@@ -87,7 +87,6 @@ def _object_field_spec_for_test(
         field_name="children",
         property_iri="https://example.org/stage43b2_core/children",
         property_kind="object",
-        declared_annotation=None,
         runtime_annotation=None,
         is_computed=False,
         is_optional=False,

@@ -89,7 +89,6 @@ class ResolvedFieldSpec:
     field_name: str
     property_iri: str
     property_kind: Literal["object", "data"]
-    declared_annotation: Any
     runtime_annotation: Any
     is_computed: bool
     is_optional: bool
@@ -121,8 +120,8 @@ implementation artifacts.
 Two concrete examples show the current redundancy:
 
 - For a simple required object property such as `ConceptualAtoms.xyz`,
-  `declared_annotation`, `runtime_annotation`, `element_annotation`,
-  `python_type`, and `object_target_cls` all collapse to the same target class.
+  `runtime_annotation`, `element_annotation`, `python_type`, and
+  `object_target_cls` all collapse to the same target class.
 - For an optional NDArray data property such as `ConceptualAtoms.pbc`,
   `is_container=False`, `container_origin=None`, `uses_ndarray_codec=True`, and
   `union_member_annotations=(NDArray[...],)` coexist even though codec choice
@@ -134,14 +133,15 @@ Planned field categories:
   `property_kind`, `is_optional`, `container_origin`, `element_annotation`,
   `cardinality_min`, `cardinality_max`, `constraint_metadata`,
   `union_member_annotations`, `type_adapter`.
-- **Candidates to remove or derive:** `declared_annotation`, `is_container`,
+- **Candidates to remove or derive:** `is_container`,
   `uses_rdf_list`, `uses_ndarray_codec`, and possibly `object_target_cls`.
 - **Candidates to rename or narrow:** `runtime_annotation` and `python_type`.
 
 Concrete slimming plan:
 
-1. Remove debug-only or provenance-only storage once no production caller
-   depends on it. `declared_annotation` is the first candidate.
+1. `declared_annotation` has now been removed from the stored spec contract.
+   The remaining pruning work should continue from there rather than
+   reintroducing annotation provenance fields by default.
 2. Replace trivial derived booleans with computed properties:
    `is_container := container_origin is not None`.
 3. Collapse codec booleans into one explicit discriminator such as

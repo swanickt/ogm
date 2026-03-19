@@ -1799,7 +1799,6 @@ Inherits from: GraphBaseModel
             field_name=field_name,
             property_iri=prop_iri,
             property_kind=property_kind,
-            declared_annotation=declared_annotation,
             runtime_annotation=runtime_annotation,
             is_computed=is_computed,
             is_optional=bool(analysis.is_optional),

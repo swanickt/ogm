@@ -11,7 +11,6 @@ class ResolvedFieldSpec:
     field_name: str
     property_iri: str
     property_kind: Literal["object", "data"]
-    declared_annotation: Any
     runtime_annotation: Any
     is_computed: bool
     is_optional: bool

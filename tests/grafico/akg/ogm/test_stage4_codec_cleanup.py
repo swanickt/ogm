@@ -19,7 +19,6 @@ def _tuple_field_spec_for_test():
         field_name="coords",
         property_iri="https://example.org/stage43b2_codec/coords",
         property_kind="data",
-        declared_annotation=tuple[int, ...],
         runtime_annotation=tuple[int, ...],
         is_computed=False,
         is_optional=False,
