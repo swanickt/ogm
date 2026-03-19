@@ -433,7 +433,7 @@ def validate_ndarray_shape_dtype(arr: np.ndarray, ann: Any) -> None:  # type: ig
 #         return ""
 
 
-def coerce_scalar(v: Any, tp: Any) -> Any:
+def _coerce_scalar_legacy(v: Any, tp: Any) -> Any:
     """Coerce a single scalar value v to type tp, with boolean-friendly handling.
 
     If tp is not a type, returns v or str(v) as best effort.
@@ -450,7 +450,7 @@ def coerce_scalar(v: Any, tp: Any) -> Any:
         return v
 
 
-def shape_from_annotation(values: List[Any], ann: Any) -> Any:
+def _shape_from_annotation_legacy(values: List[Any], ann: Any) -> Any:
     """Shape a list of values into the correct container/scalar according to the annotation.
 
     - If annotation is List/Set/etc., construct that container from values.
@@ -650,49 +650,6 @@ def build_fetched_mapping(
     fetched.update(dp_shaped)
     fetched.update(rdfs_properties_dict or {})
     return fetched
-
-
-def shape_object_property(values: List[Any], owner_cls: Any, field_name: str) -> Any:
-    """Shape object-property values according to model field annotation or computed return_type.
-
-    Rules:
-    - If field is a declared model field: use its annotation to shape via shape_from_annotation.
-      Preserve existing behavior: if annotation expects a scalar (plain T or Union[T, ...] with scalar first alt),
-      raise ValueError when multiple values are present.
-    - Else if field is a computed_field: use return_type to shape via shape_from_annotation (no multiplicity error).
-    - Else: return list(values).
-    """
-    try:
-        model_fields = getattr(owner_cls, "model_fields", {}) or {}
-        if field_name in model_fields:
-            ann = model_fields[field_name].annotation
-            shaped = shape_from_annotation(list(values), ann)
-            origin = get_origin(ann)
-            if origin is Union:
-                args = get_args(ann) or (None,)
-                inner = args[0]
-                inner_origin = get_origin(inner)
-                if inner_origin is None and len(values) > 1:
-                    raise ValueError(
-                        f"Error: the object property {field_name} of class {owner_cls.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {model_fields[field_name]} ."
-                    )
-            elif origin is None:
-                if len(values) > 1:
-                    raise ValueError(
-                        f"Error: the object property {field_name} of class {owner_cls.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {model_fields[field_name]} ."
-                    )
-            return shaped
-
-        # Not a declared model field; try computed_field return_type
-        c_map = getattr(owner_cls, "model_computed_fields", {}) or {}
-        cfi = c_map.get(field_name)
-        ret = getattr(cfi, "return_type", None) if cfi else None
-        if ret is not None:
-            return shape_from_annotation(list(values), ret)
-        return list(values)
-    except Exception:
-        # Fallback to list on any unexpected condition
-        return list(values)
 
 
 def check_valid_url(url: str) -> str:

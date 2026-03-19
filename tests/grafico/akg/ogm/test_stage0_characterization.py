@@ -28,11 +28,11 @@ from grafico.akg.ogm import (
     ObjectProperty,
 )
 from grafico.akg.ogm.utils import (
+    _coerce_scalar_legacy,
+    _shape_from_annotation_legacy,
     AKG_NDARRAY_DATATYPE_IRI,
     EnumConstraint,
     analyze_annotation,
-    coerce_scalar,
-    shape_from_annotation,
     unpack_field_info,
 )
 from grafico.akg.query import RdflibClient
@@ -375,7 +375,7 @@ def test_stage0_analyze_annotation_characterization(annotation, expected_flags):
     ],
 )
 def test_stage0_shape_from_annotation_characterization(values, annotation, expected):
-    assert shape_from_annotation(values, annotation) == expected
+    assert _shape_from_annotation_legacy(values, annotation) == expected
 
 
 @pytest.mark.parametrize(
@@ -390,7 +390,7 @@ def test_stage0_shape_from_annotation_characterization(values, annotation, expec
     ],
 )
 def test_stage0_coerce_scalar_characterization(value, target_type, expected):
-    assert coerce_scalar(value, target_type) == expected
+    assert _coerce_scalar_legacy(value, target_type) == expected
 
 
 class Stage0StructuralOntology(BaseOntology):

@@ -64,11 +64,7 @@ def test_stage33_pull_object_properties_route_through_codec_not_shape_helper(
     monkeypatch.setattr(
         ogm_codecs.ObjectReferenceCodec, "decode_pulled_values", wrapped_decode
     )
-
-    def fail_shape_helper(*args, **kwargs):
-        raise AssertionError("legacy shape_object_property helper should not be used")
-
-    monkeypatch.setattr(ogm_utils, "shape_object_property", fail_shape_helper)
+    assert not hasattr(ogm_utils, "shape_object_property")
 
     KnowledgeGraph.clear_object_lookup()
     holder_iri = "https://example.org/stage33/holder"
@@ -116,14 +112,8 @@ def test_stage33_pull_object_properties_route_through_codec_not_shape_helper(
     assert pulled.best_friend.instance_iri == child_1_iri
 
 
-def test_stage33_pull_computed_object_property_preserves_container_shape(
-    monkeypatch,
-):
-    def fail_shape_helper(*args, **kwargs):
-        raise AssertionError("legacy shape_object_property helper should not be used")
-
-    monkeypatch.setattr(ogm_utils, "shape_object_property", fail_shape_helper)
-
+def test_stage33_pull_computed_object_property_preserves_container_shape():
+    assert not hasattr(ogm_utils, "shape_object_property")
     KnowledgeGraph.clear_object_lookup()
     holder_iri = "https://example.org/stage33/computed-holder"
     child_iri = "https://example.org/stage33/computed-child"

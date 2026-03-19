@@ -1950,7 +1950,8 @@ Inherits from: GraphBaseModel
 
             # Stage 3.3 boundary: pull-time object-property shaping now goes
             # through the same spec -> codec -> TypeAdapter path as apply-time
-            # reconciliation, leaving shape_object_property() as compatibility-only.
+            # reconciliation, removing the last main-path dependency on the
+            # legacy public shape helpers.
             codec = ogm_codecs.select_field_codec(spec)
             decoded_values = codec.decode_pulled_values(
                 spec,
