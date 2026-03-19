@@ -77,3 +77,37 @@ def test_stage43b2_graph_views_extract_rdfs_values_uses_graph_objects(monkeypatc
         (subject, RDFS.label, False),
         (subject, RDFS.comment, False),
     ]
+
+
+def test_stage43b2_scope_graph_for_depth_uses_predicate_objects(monkeypatch):
+    subject_iri = "https://example.org/stage43b2_graph_views/node"
+    child_iri = "https://example.org/stage43b2_graph_views/child"
+    bnode_object = ogm_graph_views.BNode()
+    predicate = URIRef("https://example.org/stage43b2_graph_views/rel")
+    nested_predicate = URIRef("https://example.org/stage43b2_graph_views/nested")
+    g = ogm_graph_views.Graph()
+
+    subject = URIRef(subject_iri)
+    child = URIRef(child_iri)
+    g.add((subject, predicate, child))
+    g.add((subject, nested_predicate, bnode_object))
+    g.add((bnode_object, nested_predicate, Literal("leaf")))
+
+    calls: list[tuple[object, bool]] = []
+    original = g.predicate_objects
+
+    def wrapped(subject=None, unique=False):
+        calls.append((subject, unique))
+        yield from original(subject, unique)
+
+    monkeypatch.setattr(g, "predicate_objects", wrapped)
+
+    scoped = ogm_graph_views.scope_graph_for_depth(g, subject_iri, 0)
+
+    assert (subject, predicate, child) in scoped
+    assert (subject, nested_predicate, bnode_object) in scoped
+    assert (bnode_object, nested_predicate, Literal("leaf")) in scoped
+    assert calls == [
+        (subject, False),
+        (bnode_object, False),
+    ]
