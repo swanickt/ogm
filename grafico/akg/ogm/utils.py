@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import (
     Any,
-    Dict,
     List,
     Union,
     get_args,
@@ -17,7 +16,6 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
 import uuid
-import copy
 import logging
 from xml.dom.minidom import Document
 
@@ -417,50 +415,6 @@ def to_set(p: Any) -> Set[Any]:
     return {p}
 
 
-def build_fetched_mapping(
-    owner_cls: Any,
-    object_properties_dict: Dict[str, Any],
-    data_properties_dict: Dict[str, Any],
-    rdfs_properties_dict: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Assemble the unified 'fetched' mapping used by reconciliation.
-
-    Normalizes data properties to set semantics except for:
-    - tuple-annotated fields (kept as tuple)
-    - NDArray-annotated fields (kept as ndarray)
-
-    Object properties and rdfs properties are passed through as-is.
-
-    This mirrors the shaping performed in core.pull_from_kg to avoid code duplication
-    and keep both existing-instance and new-instance paths consistent.
-    """
-    dp_shaped: Dict[str, Any] = {}
-    for k, v in (data_properties_dict or {}).items():
-        copied = copy.deepcopy(v)
-        field_info = getattr(owner_cls, "model_fields", {}).get(k)  # type: ignore[attr-defined]
-        ann = field_info.annotation if field_info else None
-
-        if ann is not None:
-            analysis = analyze_annotation(ann)
-            # Keep tuple-annotated fields as-is (tuple semantics)
-            if analysis.is_container and analysis.container_origin is tuple:
-                dp_shaped[k] = copied
-                continue
-            # Preserve NDArray-annotated fields directly (no set wrapping)
-            if analysis.is_ndarray:
-                dp_shaped[k] = copied
-                continue
-
-        # Default: coerce to set semantics
-        dp_shaped[k] = to_set(copied)
-
-    fetched: Dict[str, Any] = {}
-    fetched.update(object_properties_dict or {})
-    fetched.update(dp_shaped)
-    fetched.update(rdfs_properties_dict or {})
-    return fetched
-
-
 def check_valid_url(url: str) -> str:
     """Ensure URL starts with http(s) and ends with '/' or '#'."""
     if url.startswith("http://") or url.startswith("https://"):
@@ -483,50 +437,6 @@ def construct_rdf_type(namespace_iri: str, class_name: str) -> str:
 
 def init_instance_iri(namespace_iri: str, class_name: str) -> str:
     return f"{construct_rdf_type(namespace_iri, class_name)}_{str(uuid.uuid4())}"
-
-
-def is_tuple_annotation(ann: Any) -> Tuple[bool, Optional[Tuple[Any, ...]]]:
-    """Detect whether a type annotation denotes a tuple (possibly wrapped in Optional/Union).
-
-    Returns (True, tuple_args) where tuple_args are the args of the tuple annotation when detected,
-    otherwise (False, None).
-    """
-    origin = get_origin(ann)
-    if origin is tuple:
-        return True, get_args(ann)
-    if introspection.is_union_origin(origin):
-        for arg in get_args(ann):
-            if get_origin(arg) is tuple:
-                return True, get_args(arg)
-    return False, None
-
-
-def tuple_element_type_from_args(tuple_args: Tuple[Any, ...]) -> Optional[Any]:
-    """Given typing.get_args() of a tuple annotation, infer a single element type for coercion.
-
-    For Tuple[T, ...] or Tuple[T, T, ...] we return the first element type; for empty, None.
-    """
-    if not tuple_args:
-        return None
-    # Variable-length tuple like Tuple[T, ...]
-    if len(tuple_args) == 2 and tuple_args[1] is Ellipsis:
-        return tuple_args[0]
-    # Fixed-length: assume homogeneous and use first
-    return tuple_args[0]
-
-
-def is_tuple_field(owner_cls: Any, field_name: str) -> bool:
-    """Return True if the given field on the owner class is annotated as a tuple container.
-
-    Unwraps Annotated[...] and leverages _is_tuple_annotation to detect tuple types.
-    """
-    model_fields = getattr(owner_cls, "model_fields", {}) or {}
-    field_info = model_fields.get(field_name)
-    if field_info is None:
-        return False
-    ann = field_info.annotation
-    analysis = analyze_annotation(ann)
-    return bool(analysis.is_container and analysis.container_origin is tuple)
 
 
 def create_owl_datatype_restriction(
