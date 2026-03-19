@@ -459,7 +459,7 @@ to have no readers.
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
-| Stage 4 | Completed | The 2026-03-19 post-audit follow-up landed: computed tuple / NDArray reconciliation, literal-union decode semantics, and tuple spec ownership now route through the canonical spec + codec + TypeAdapter contract |
+| Stage 4 | Completed | The 2026-03-19 follow-up slices landed: computed tuple / NDArray reconciliation, literal-union decode semantics, tuple spec ownership, and later same-day object-union target dispatch all now route through the canonical spec + codec + TypeAdapter contract |
 
 Implementation snapshot for collaborators:
 
@@ -848,6 +848,26 @@ Resolution update later on 2026-03-19:
   preserves constructor/default-factory object fields on first pull, and a
   generic regression now locks the rule in
   `tests/grafico/akg/ogm/test_stage3_apply_object_properties.py`.
+- A later same-day object-union tightening pass moved object-target branch
+  discovery into `analyze_annotation()`, so `_build_field_spec()` now derives
+  `ResolvedFieldSpec.object_target_classes` from one shared structural-analysis
+  source instead of keeping a second core-only annotation walker.
+- The same follow-up generalized `_resolve_target_class()` with optional
+  `allowed_roots`, which means top-level pulls and heterogeneous object-field
+  dispatch now share one subclass-selection algorithm instead of maintaining a
+  second deepest-match helper.
+- `pull_from_kg()` now batches union-target `get_outgoing_and_attributes()`
+  prefetch once per top-level call and hands those prefetched props down to
+  `_pull_object_properties()`, removing the previous per-holder repeated target
+  lookup in the object-union path.
+- Dedicated regressions now cover `analyze_annotation()` object-target
+  extraction, `_resolve_target_class(..., allowed_roots=...)`, and batched
+  object-union prefetch at
+  `tests/grafico/akg/ogm/test_stage0_characterization.py` and
+  `tests/grafico/akg/ogm/test_stage3_pull_object_properties.py`.
+- Updated validation snapshot after the object-union follow-up:
+  `uv run pytest tests/grafico/akg/ogm -q` →
+  `381 passed, 10 xfailed, 10 xpassed, 33 warnings`.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -923,6 +943,9 @@ compatibility layer rather than a second source of truth.
 - The new regression module
   `tests/grafico/akg/ogm/test_stage1_field_spec.py` passes and exercises the
   Stage 1 contract directly.
+- A later same-day follow-up extended `ResolvedFieldSpec` with `property_cls`
+  and `object_target_classes`, both sourced from the shared annotation-analysis
+  path rather than a second core-local annotation walker.
 
 ### Stage 2 — Codecs + `pull_from_kg()` Decomposition
 
@@ -941,6 +964,11 @@ Execution note as of 2026-03-19:
   into the codecs, preserve the remote-store rdf:List fallback, decompose
   `pull_from_kg()` into helper methods, and lock the behavior with
   `tests/grafico/akg/ogm/test_stage2_pull_codecs.py`.
+- **Later same day follow-up [Completed]**: generalize
+  `_resolve_target_class()` with optional `allowed_roots`, reuse that same
+  deepest-subclass algorithm for heterogeneous object-property unions, and
+  batch union-target `get_outgoing_and_attributes()` prefetch once per
+  top-level `pull_from_kg()` call instead of once per holder/field.
 
 Tasks:
 
@@ -979,9 +1007,12 @@ Execution note as of 2026-03-19:
   `tests/grafico/akg/ogm/test_stage3_apply_type_adapter.py`.
 - **Stage 3.2b [Completed]**: refactor the object-property branch of
   `_apply_subject_graph_to_local()` so it crosses the same spec/codec boundary
-  as pull/export, materializes shallow/cached target objects through
-  `spec.object_target_cls`, validates via `spec.type_adapter`, and locks the
-  behavior with `tests/grafico/akg/ogm/test_stage3_apply_object_properties.py`.
+  as pull/export, materializes shallow/cached target objects through the
+  resolved spec-owned target metadata (`spec.object_target_cls` for the
+  single-target case, `spec.object_target_classes` plus target-class
+  resolution for heterogeneous object unions), validates via
+  `spec.type_adapter`, and locks the behavior with
+  `tests/grafico/akg/ogm/test_stage3_apply_object_properties.py`.
 - **Stage 3.3 [Completed]**: refactor `_pull_object_properties()` so pulled
   object properties also cross `select_field_codec(spec)` and the shared
   object-property `TypeAdapter` shaping helper, removing the last main-path
