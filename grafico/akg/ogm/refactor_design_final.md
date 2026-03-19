@@ -373,7 +373,7 @@ to have no readers.
 | Stage 0 | Completed | Characterization coverage added and passing |
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
-| Stage 3 | In progress | Stage 3.1 graph export, Stage 3.2a data-property apply validation, and Stage 3.2b object-property apply unification landed; helper retirement next |
+| Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
 | Stage 4 | Not started | Cleanup and helper retirement pending |
 
 Implementation snapshot for collaborators:
@@ -463,6 +463,18 @@ Implementation snapshot for collaborators:
   `tests/grafico/akg/ogm/test_stage3_apply_object_properties.py`, covering
   codec routing for object properties and computed-object container-shape
   preservation.
+- Stage 3.3 production refactor is now also implemented in the working tree:
+  `_pull_object_properties()` no longer calls `utils.shape_object_property()`.
+  Pull-time object-property shaping now routes through
+  `select_field_codec(spec)` and the shared `_shape_object_property_value()`
+  helper that also backs apply-time object-property assignment.
+- This leaves `shape_object_property()`, `shape_from_annotation()`, and
+  `coerce_scalar()` as compatibility-only leftovers rather than active
+  main-path behavior.
+- A dedicated Stage 3.3 regression suite now exists at
+  `tests/grafico/akg/ogm/test_stage3_pull_object_properties.py`, covering
+  codec routing for pulled object properties and computed-object
+  container-shape preservation without the legacy shape helper.
 
 Validation snapshot as of 2026-03-19:
 
@@ -480,16 +492,17 @@ Validation snapshot as of 2026-03-19:
   → `3 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage3_apply_object_properties.py -q`
   → `2 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage3_pull_object_properties.py -q`
+  → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `355 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `357 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
-This means the project has completed Stage 2, Stage 3.1, Stage 3.2a, and
-Stage 3.2b, with the full OGM regression baseline still intact, and is ready
-to continue into the remaining Stage 3 helper-retirement work before Stage 4
-cleanup.
+This means the project has completed Stage 2 and all of Stage 3, with the full
+OGM regression baseline still intact, and is ready to continue into Stage 4
+cleanup/helper deletion.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -625,10 +638,13 @@ Execution note as of 2026-03-19:
   as pull/export, materializes shallow/cached target objects through
   `spec.object_target_cls`, validates via `spec.type_adapter`, and locks the
   behavior with `tests/grafico/akg/ogm/test_stage3_apply_object_properties.py`.
-- **Stage 3.3 [Next]**: retire the remaining inline
-  `coerce_scalar()`/`shape_from_annotation()` behavior that still survives in
-  compatibility-only helper edges now that the main export/pull/apply paths
-  have converged on specs + codecs + `TypeAdapter`.
+- **Stage 3.3 [Completed]**: refactor `_pull_object_properties()` so pulled
+  object properties also cross `select_field_codec(spec)` and the shared
+  object-property `TypeAdapter` shaping helper, removing the last main-path
+  dependency on `shape_object_property()` / `shape_from_annotation()`.
+- **Stage 4 [Next]**: delete or internalize the remaining compatibility
+  helpers now that the live export/pull/apply/reconcile paths have converged on
+  specs + codecs + `TypeAdapter`.
 
 Tasks:
 
