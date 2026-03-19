@@ -374,7 +374,7 @@ to have no readers.
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
-| Stage 4 | Not started | Cleanup and helper retirement pending |
+| Stage 4 | In progress | Stage 4.1 public helper retirement landed; remaining cleanup and helper deletion still pending |
 
 Implementation snapshot for collaborators:
 
@@ -475,6 +475,18 @@ Implementation snapshot for collaborators:
   `tests/grafico/akg/ogm/test_stage3_pull_object_properties.py`, covering
   codec routing for pulled object properties and computed-object
   container-shape preservation without the legacy shape helper.
+- Stage 4.1 production cleanup is now also implemented in the working tree:
+  `shape_object_property()` has been removed from `grafico/akg/ogm/utils.py`,
+  and the two remaining legacy scalar/container helpers now live only as
+  private module functions: `_shape_from_annotation_legacy()` and
+  `_coerce_scalar_legacy()`.
+- Characterization coverage for those two legacy behaviors still exists, but
+  it now targets the private names directly so the public `utils` module
+  surface no longer advertises them as active API.
+- A dedicated Stage 4.1 regression suite now exists at
+  `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`, locking the
+  absence of the old public helper names and the continued presence of the
+  private legacy implementations.
 
 Validation snapshot as of 2026-03-19:
 
@@ -494,15 +506,18 @@ Validation snapshot as of 2026-03-19:
   → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage3_pull_object_properties.py -q`
   → `2 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage4_helper_retirement.py -q`
+  → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `357 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `359 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
-This means the project has completed Stage 2 and all of Stage 3, with the full
-OGM regression baseline still intact, and is ready to continue into Stage 4
-cleanup/helper deletion.
+This means the project has completed Stage 2, all of Stage 3, and the first
+Stage 4 cleanup slice, with the full OGM regression baseline still intact, and
+is ready to continue into the remaining Stage 4 helper deletion and general
+cleanup work.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -664,6 +679,18 @@ facade.
 ### Stage 4 — Cleanup
 
 **Goal:** Remove dead code and fragile patterns.
+
+Execution note as of 2026-03-19:
+
+- **Stage 4.1 [Completed]**: retire the old public helper names for
+  `shape_object_property()`, `shape_from_annotation()`, and `coerce_scalar()`.
+  `shape_object_property()` is now deleted, and the two remaining legacy
+  helpers exist only under private names for internal characterization
+  coverage, locked by `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`.
+- **Stage 4.2 [Next]**: continue helper retirement on the remaining
+  compatibility helpers such as `unpack_field_info()`,
+  `unpack_computed_field_info()`, and eventually `get_field_info_for_ogm()`,
+  while keeping Stage 0 characterization coverage green.
 
 Tasks:
 
