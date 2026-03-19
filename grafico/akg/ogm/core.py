@@ -3488,15 +3488,13 @@ Inherits from: GraphBaseModel
                     elif isinstance(v, str):
                         current_iris.add(ogm_utils.trim_iri(v))
                 # cached edges from subject graph
-                cached_iris: Set[str] = set()
                 subj = URIRef(self.instance_iri)
                 pred = URIRef(prop_iri)
-                for _, _, o in self._latest_cache_graph.triples((subj, pred, None)):
-                    if hasattr(o, "toPython"):
-                        # rdflib term: ensure URIRef
-                        pass
-                    if getattr(o, "__class__", None).__name__ == "URIRef":
-                        cached_iris.add(str(o))
+                cached_iris: Set[str] = {
+                    str(obj)
+                    for obj in self._latest_cache_graph.objects(subj, pred)
+                    if isinstance(obj, URIRef)
+                }
                 all_iris = current_iris | cached_iris
                 spec = None
                 try:
