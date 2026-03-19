@@ -13,6 +13,8 @@ class ResolvedFieldSpec:
     field_name: str
     property_iri: str
     property_kind: Literal["object", "data"]
+    property_cls: type[Any] | None
+    object_target_classes: tuple[type[Any], ...]
     ndarray_annotation: Any | None
     is_computed: bool
     is_optional: bool
@@ -32,8 +34,8 @@ class ResolvedFieldSpec:
 
     @property
     def object_target_cls(self) -> type[Any] | None:
-        if self.property_kind != "object" or not isinstance(
-            self.resolved_value_type, type
-        ):
+        if self.property_kind != "object":
             return None
-        return self.resolved_value_type
+        if len(self.object_target_classes) != 1:
+            return None
+        return self.object_target_classes[0]

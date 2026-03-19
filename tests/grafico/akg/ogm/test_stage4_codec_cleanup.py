@@ -19,6 +19,8 @@ def _tuple_field_spec_for_test():
         field_name="coords",
         property_iri="https://example.org/stage43b2_codec/coords",
         property_kind="data",
+        property_cls=None,
+        object_target_classes=(),
         ndarray_annotation=None,
         is_computed=False,
         is_optional=False,

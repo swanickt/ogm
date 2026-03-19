@@ -8,7 +8,14 @@ from rdflib.namespace import RDF
 
 import grafico.akg.ogm.codecs as ogm_codecs
 import grafico.akg.ogm.utils as ogm_utils
-from grafico.akg.ogm import BaseOntology, GraphBaseModel, KnowledgeGraph, ObjectProperty
+from grafico.akg.ogm import (
+    BaseOntology,
+    DatatypeProperty,
+    GraphBaseModel,
+    KnowledgeGraph,
+    ObjectProperty,
+    ObjectState,
+)
 from grafico.akg.query import RdflibClient
 
 
@@ -20,6 +27,10 @@ class Stage33Ontology(BaseOntology):
 Stage33ChildProp = ObjectProperty.create_from_base("Stage33ChildProp", Stage33Ontology)
 Stage33BestFriendProp = ObjectProperty.create_from_base(
     "Stage33BestFriendProp", Stage33Ontology
+)
+Stage33PetProp = ObjectProperty.create_from_base("Stage33PetProp", Stage33Ontology)
+Stage33BreedProp = DatatypeProperty.create_from_base(
+    "Stage33BreedProp", Stage33Ontology
 )
 
 
@@ -49,6 +60,21 @@ class Stage33ComputedHolder(GraphBaseModel):
     @children.setter
     def children(self, value: list[Stage33Node]):
         self._children = value or []
+
+
+@Stage33Ontology.irirefs()
+class Stage33Cat(GraphBaseModel):
+    pass
+
+
+@Stage33Ontology.irirefs(breed=Stage33BreedProp)
+class Stage33Dog(GraphBaseModel):
+    breed: str | None = None
+
+
+@Stage33Ontology.irirefs(pet=Stage33PetProp)
+class Stage33UnionHolder(GraphBaseModel):
+    pet: Stage33Cat | Stage33Dog | None = None
 
 
 def test_stage33_pull_object_properties_route_through_codec_not_shape_helper(
@@ -134,3 +160,47 @@ def test_stage33_pull_computed_object_property_preserves_container_shape():
     assert isinstance(pulled.children, list)
     assert len(pulled.children) == 1
     assert pulled.children[0].instance_iri == child_iri
+
+
+def test_stage33_pull_object_union_preserves_shallow_target_type():
+    KnowledgeGraph.clear_object_lookup()
+    holder_iri = "https://example.org/stage33/union-holder"
+    dog_iri = "https://example.org/stage33/dog"
+
+    g = Graph()
+    g.add((URIRef(holder_iri), RDF.type, URIRef(Stage33UnionHolder.rdf_type)))
+    g.add((URIRef(dog_iri), RDF.type, URIRef(Stage33Dog.rdf_type)))
+    g.add((URIRef(holder_iri), URIRef(Stage33PetProp.predicate_iri), URIRef(dog_iri)))
+
+    pulled = Stage33UnionHolder.pull_from_kg(
+        holder_iri,
+        RdflibClient(g),
+        recursive_depth=0,
+    )[0]
+
+    assert isinstance(pulled.pet, Stage33Dog)
+    assert pulled.pet.instance_iri == dog_iri
+    assert pulled.pet._state == ObjectState.SHALLOW
+
+
+def test_stage33_pull_object_union_recurses_through_concrete_target_type():
+    KnowledgeGraph.clear_object_lookup()
+    holder_iri = "https://example.org/stage33/union-holder-recursive"
+    dog_iri = "https://example.org/stage33/dog-recursive"
+
+    g = Graph()
+    g.add((URIRef(holder_iri), RDF.type, URIRef(Stage33UnionHolder.rdf_type)))
+    g.add((URIRef(dog_iri), RDF.type, URIRef(Stage33Dog.rdf_type)))
+    g.add((URIRef(holder_iri), URIRef(Stage33PetProp.predicate_iri), URIRef(dog_iri)))
+    g.add((URIRef(dog_iri), URIRef(Stage33BreedProp.predicate_iri), URIRef("akita")))
+
+    pulled = Stage33UnionHolder.pull_from_kg(
+        holder_iri,
+        RdflibClient(g),
+        recursive_depth=1,
+    )[0]
+
+    assert isinstance(pulled.pet, Stage33Dog)
+    assert pulled.pet.instance_iri == dog_iri
+    assert pulled.pet.breed == "akita"
+    assert pulled.pet._state == ObjectState.LOADED

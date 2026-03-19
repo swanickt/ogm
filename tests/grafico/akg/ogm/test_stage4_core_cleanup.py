@@ -91,6 +91,8 @@ def _object_field_spec_for_test(
         field_name="children",
         property_iri="https://example.org/stage43b2_core/children",
         property_kind="object",
+        property_cls=Stage43b2ChildProp,
+        object_target_classes=(Stage43b2CoreNode,),
         ndarray_annotation=None,
         is_computed=False,
         is_optional=False,

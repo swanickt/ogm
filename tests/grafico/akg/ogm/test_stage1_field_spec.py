@@ -35,6 +35,9 @@ Stage1InheritedForwardProp = ObjectProperty.create_from_base(
 Stage1LateInheritedForwardProp = ObjectProperty.create_from_base(
     "Stage1LateInheritedForwardProp", Stage1Ontology
 )
+Stage1UnionTargetProp = ObjectProperty.create_from_base(
+    "Stage1UnionTargetProp", Stage1Ontology
+)
 
 
 @Stage1Ontology.irirefs()
@@ -95,6 +98,21 @@ class Stage1LateInheritedForwardChild(Stage1LateInheritedForwardBase):
     pass
 
 
+@Stage1Ontology.irirefs()
+class Stage1UnionLeft(GraphBaseModel):
+    label: Optional[str] = None
+
+
+@Stage1Ontology.irirefs()
+class Stage1UnionRight(GraphBaseModel):
+    label: Optional[str] = None
+
+
+@Stage1Ontology.irirefs(target=Stage1UnionTargetProp)
+class Stage1UnionHolder(GraphBaseModel):
+    target: Stage1UnionLeft | Stage1UnionRight | None = None
+
+
 def test_stage1_get_field_spec_for_declared_fields():
     name_spec = Stage1Model.get_field_spec("name")
     children_spec = Stage1Model.get_field_spec("children")
@@ -120,7 +138,9 @@ def test_stage1_get_field_spec_for_declared_fields():
     assert children_spec.codec_kind == "object"
     assert children_spec.ndarray_annotation is None
     assert children_spec.container_origin is list
+    assert children_spec.property_cls is Stage1ChildrenProp
     assert children_spec.resolved_value_type is Stage1Child
+    assert children_spec.object_target_classes == (Stage1Child,)
     assert children_spec.object_target_cls is Stage1Child
     assert children_spec.cardinality_min == 0
     assert children_spec.cardinality_max == float("inf")
@@ -166,6 +186,19 @@ def test_stage1_get_field_specs_expose_canonical_values():
     assert spec.cardinality_max == float("inf")
     assert spec.is_container is True
     assert spec.union_member_annotations == (list[Stage1Child],)
+
+
+def test_stage1_object_union_field_spec_exposes_target_metadata():
+    spec = Stage1UnionHolder.get_field_spec("target")
+
+    assert spec.property_kind == "object"
+    assert spec.property_iri == Stage1UnionTargetProp.predicate_iri
+    assert spec.property_cls is Stage1UnionTargetProp
+    assert spec.is_optional is True
+    assert spec.is_container is False
+    assert spec.object_target_classes == (Stage1UnionLeft, Stage1UnionRight)
+    assert spec.object_target_cls is None
+    assert spec.union_member_annotations == (Stage1UnionLeft, Stage1UnionRight)
 
 
 def test_stage1_ensure_model_ready_rebuilds_once(monkeypatch):

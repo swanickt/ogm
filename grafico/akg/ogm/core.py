@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import (
     TYPE_CHECKING,
     Any,
+    Annotated,
     Callable,
     ClassVar,
     Dict,
@@ -15,6 +16,7 @@ from typing import (
     TypeVar,
     Union,
     cast,
+    get_args,
     get_origin,
 )
 from typing import Literal as TypingLiteral
@@ -88,6 +90,7 @@ from rdflib.collection import Collection
 from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
 from rdflib.compare import graph_diff
 from annotated_types import Ge, Gt, Le, Lt, MaxLen, MinLen
+from typing_inspection import introspection
 
 from grafico.akg.ogm.exceptions import (
     FieldProcessingError,
@@ -202,6 +205,72 @@ def _constructor_kwargs_from_pulled_fields(
         for field_name, value in fetched.items()
         if field_name in model_fields
     }
+
+
+def _collect_object_target_classes(
+    annotation: Any,
+) -> tuple[type["GraphBaseModel"], ...]:
+    """Keep object-property target metadata on the spec instead of re-unpacking it downstream."""
+
+    collected: list[type["GraphBaseModel"]] = []
+
+    def visit(current: Any) -> None:
+        origin = get_origin(current)
+        if origin is Annotated:
+            args = get_args(current) or ()
+            if args:
+                visit(args[0])
+            return
+
+        if introspection.is_union_origin(origin):
+            for arg in get_args(current):
+                if arg is type(None):
+                    continue
+                visit(arg)
+            return
+
+        if origin in (list, set, frozenset):
+            args = get_args(current) or ()
+            if args:
+                visit(args[0])
+            return
+
+        if origin is tuple:
+            for arg in get_args(current):
+                if arg is Ellipsis:
+                    continue
+                visit(arg)
+            return
+
+        if isinstance(current, type) and issubclass(current, GraphBaseModel):
+            if current not in collected:
+                collected.append(current)
+
+    try:
+        visit(annotation)
+    except (AttributeError, TypeError, ValueError):
+        return ()
+    return tuple(collected)
+
+
+def _select_deepest_model_classes(
+    classes: Iterable[type["GraphBaseModel"]],
+) -> tuple[type["GraphBaseModel"], ...]:
+    unique: list[type["GraphBaseModel"]] = []
+    for candidate in classes:
+        if candidate not in unique:
+            unique.append(candidate)
+
+    parent_classes: set[type["GraphBaseModel"]] = set()
+    for candidate in unique:
+        for other in unique:
+            if other is candidate:
+                continue
+            if issubclass(other, candidate):
+                parent_classes.add(candidate)
+                break
+
+    return tuple(candidate for candidate in unique if candidate not in parent_classes)
 
 
 def _field_values_equal(
@@ -1768,6 +1837,11 @@ Inherits from: GraphBaseModel
             else declared_annotation
         )
         analysis = ogm_utils.analyze_annotation(adapter_target)
+        object_target_classes = (
+            _collect_object_target_classes(adapter_target)
+            if property_kind == "object"
+            else ()
+        )
         # Use the same TypeAdapter-backed core schema that Pydantic itself
         # validates against instead of reimplementing typing unpack logic here.
         type_adapter = _build_field_spec_type_adapter(field_name, adapter_target)
@@ -1800,6 +1874,8 @@ Inherits from: GraphBaseModel
             field_name=field_name,
             property_iri=prop_iri,
             property_kind=property_kind,
+            property_cls=prop_cls,
+            object_target_classes=object_target_classes,
             ndarray_annotation=adapter_target if analysis.is_ndarray else None,
             is_computed=is_computed,
             is_optional=bool(analysis.is_optional),
@@ -2254,6 +2330,66 @@ Inherits from: GraphBaseModel
         return target_clz
 
     @classmethod
+    def _resolve_object_property_target_class(
+        cls,
+        spec: ResolvedFieldSpec,
+        iri: str,
+        *,
+        props: Optional[Dict[str, Set[Any]]] = None,
+        graph: Optional[Graph] = None,
+    ) -> Type[GraphBaseModel] | None:
+        allowed_roots = spec.object_target_classes
+        existing_obj = KnowledgeGraph.get_object_from_lookup(iri)
+        if isinstance(existing_obj, GraphBaseModel):
+            existing_cls = type(existing_obj)
+            if not allowed_roots or any(
+                issubclass(existing_cls, root) for root in allowed_roots
+            ):
+                return existing_cls
+
+        if props is None and graph is not None:
+            graph_types = {
+                str(obj)
+                for _, _, obj in graph.triples((URIRef(iri), RDF.type, None))
+                if isinstance(obj, URIRef)
+            }
+            if graph_types:
+                props = {RDF.type.toPython(): graph_types}
+
+        if not allowed_roots:
+            return spec.object_target_cls
+
+        if len(allowed_roots) == 1 and props is None:
+            return allowed_roots[0]
+
+        if props is None:
+            return None
+
+        matches: list[type[GraphBaseModel]] = []
+        for root in allowed_roots:
+            try:
+                matches.append(root._resolve_target_class(iri, props))
+            except ValueError:
+                continue
+
+        if not matches:
+            raise ValueError(
+                f"The instance {iri} does not match any allowed object-property target class "
+                f"for field '{spec.field_name}': {[root.__name__ for root in allowed_roots]}"
+            )
+
+        deepest_matches = _select_deepest_model_classes(matches)
+        if len(deepest_matches) != 1:
+            raise ValueError(
+                f"The instance {iri} matches multiple incompatible object-property target classes "
+                f"for field '{spec.field_name}': {[match.__name__ for match in deepest_matches]}"
+            )
+
+        target_clz = deepest_matches[0]
+        target_clz._ensure_model_ready()
+        return target_clz
+
+    @classmethod
     def _pull_object_properties(
         cls,
         target_clz: Type[GraphBaseModel],
@@ -2270,32 +2406,74 @@ Inherits from: GraphBaseModel
 
             field_name = op_dct["field"]
             spec = target_clz.get_field_spec(field_name)
-            c_tp = spec.object_target_cls
-            if c_tp is None:
+            target_iris = set(props[op_iri])
+            if not target_iris:
                 continue
 
             if flag_pull:
                 # Nested pull_from_kg calls still terminate through
                 # KnowledgeGraph.iri_loading_in_progress; extracting this helper
                 # must not change the old recursion guard behaviour.
-                pulled_values = c_tp.pull_from_kg(
-                    props[op_iri],
-                    query_client,
-                    recursive_depth,
-                    force_overwrite_local,
-                )
+                if len(spec.object_target_classes) <= 1:
+                    c_tp = spec.object_target_cls
+                    if c_tp is None:
+                        continue
+                    pulled_values = c_tp.pull_from_kg(
+                        target_iris,
+                        query_client,
+                        recursive_depth,
+                        force_overwrite_local,
+                    )
+                else:
+                    target_props = query_client.get_outgoing_and_attributes(target_iris)
+                    target_groups: Dict[Type[GraphBaseModel], Set[str]] = {}
+                    for obj_iri in target_iris:
+                        resolved_cls = target_clz._resolve_object_property_target_class(
+                            spec,
+                            obj_iri,
+                            props=target_props.get(obj_iri),
+                        )
+                        if resolved_cls is None:
+                            continue
+                        target_groups.setdefault(resolved_cls, set()).add(obj_iri)
+
+                    pulled_values = []
+                    for resolved_cls, grouped_iris in target_groups.items():
+                        pulled_values.extend(
+                            resolved_cls.pull_from_kg(
+                                grouped_iris,
+                                query_client,
+                                recursive_depth,
+                                force_overwrite_local,
+                            )
+                        )
             else:
                 # When recursion is disabled we preserve the old shaping semantics:
                 # reuse the cached object when available, otherwise keep a shallow
                 # placeholder so the relation is still materialized locally.
-                pulled_values = [
-                    (
-                        KnowledgeGraph.get_object_from_lookup(obj_iri)
-                        if bool(KnowledgeGraph.get_object_from_lookup(obj_iri))
-                        else c_tp.shallow_construct(instance_iri=obj_iri)
+                target_props = (
+                    query_client.get_outgoing_and_attributes(target_iris)
+                    if len(spec.object_target_classes) > 1
+                    else {}
+                )
+                pulled_values = []
+                for obj_iri in target_iris:
+                    existing_obj = KnowledgeGraph.get_object_from_lookup(obj_iri)
+                    if existing_obj is not None:
+                        pulled_values.append(existing_obj)
+                        continue
+
+                    resolved_cls = target_clz._resolve_object_property_target_class(
+                        spec,
+                        obj_iri,
+                        props=target_props.get(obj_iri),
                     )
-                    for obj_iri in props[op_iri]
-                ]
+                    if resolved_cls is not None:
+                        pulled_values.append(
+                            resolved_cls.shallow_construct(instance_iri=obj_iri)
+                        )
+                    else:
+                        pulled_values.append(obj_iri)
 
             # Stage 3.3 boundary: pull-time object-property shaping now goes
             # through the same spec -> codec -> TypeAdapter path as apply-time
@@ -2392,17 +2570,20 @@ Inherits from: GraphBaseModel
             for op_iri, op_dct in ops.items():
                 if not flag_pull:
                     continue
-                c_tp = target_clz.get_field_spec(op_dct["field"]).object_target_cls
-                if c_tp is None:
-                    continue
+                spec = target_clz.get_field_spec(op_dct["field"])
+                c_tp = spec.object_target_cls or GraphBaseModel
                 existing_values = getattr(inst, op_dct["field"])
                 existing_values = set(_iter_object_property_values(existing_values))
+                missing_iris = set([obj.instance_iri for obj in existing_values]) - set(
+                    props.get(op_iri, [])
+                )
+                if not missing_iris:
+                    continue
                 # Also pull objects that are only connected in local Python state
                 # but are absent from the remote edge set. That keeps related
                 # objects' caches accurate after the parent object is refreshed.
                 c_tp.pull_from_kg(
-                    set([obj.instance_iri for obj in existing_values])
-                    - set(props.get(op_iri, [])),
+                    missing_iris,
                     query_client,
                     recursive_depth,
                     force_overwrite_local,
@@ -2582,12 +2763,14 @@ Inherits from: GraphBaseModel
                 e.g. {'https://twa.com/myObjectProperty': {'field': 'myObjectProperty', 'type': MyObjectProperty}}
         """
         dct_op = {}
-        if cls.__irirefs__ is None:
-            return dct_op
-        for f, prop_iri in cls.__irirefs__.items():
-            prop_clz = KnowledgeGraph.property_lookup[prop_iri]
-            if issubclass(prop_clz, ObjectProperty):
-                dct_op[prop_iri] = {"field": f, "type": prop_clz}
+        for field_name, spec in cls.get_field_specs().items():
+            prop_clz = spec.property_cls
+            if (
+                spec.property_kind == "object"
+                and prop_clz is not None
+                and issubclass(prop_clz, ObjectProperty)
+            ):
+                dct_op[spec.property_iri] = {"field": field_name, "type": prop_clz}
         return dct_op
 
     @classmethod
@@ -2603,12 +2786,14 @@ Inherits from: GraphBaseModel
                 e.g. {'https://twa.com/myDatatypeProperty': {'field': 'myDatatypeProperty', 'type': MyDatatypeProperty}}
         """
         dct_dp = {}
-        if cls.__irirefs__ is None:
-            return dct_dp
-        for f, prop_iri in cls.__irirefs__.items():
-            prop_clz = KnowledgeGraph.property_lookup[prop_iri]
-            if issubclass(prop_clz, DatatypeProperty):
-                dct_dp[prop_clz.predicate_iri] = {"field": f, "type": prop_clz}
+        for field_name, spec in cls.get_field_specs().items():
+            prop_clz = spec.property_cls
+            if (
+                spec.property_kind == "data"
+                and prop_clz is not None
+                and issubclass(prop_clz, DatatypeProperty)
+            ):
+                dct_dp[spec.property_iri] = {"field": field_name, "type": prop_clz}
         return dct_dp
 
     @classmethod
@@ -3351,9 +3536,9 @@ Inherits from: GraphBaseModel
                     if getattr(o, "__class__", None).__name__ == "URIRef":
                         cached_iris.add(str(o))
                 all_iris = current_iris | cached_iris
-                # get declared target class for this field
+                spec = None
                 try:
-                    target_cls = self.__class__.get_field_spec(f).object_target_cls
+                    spec = self.__class__.get_field_spec(f)
                 except (
                     KeyError,
                     PydanticSchemaGenerationError,
@@ -3361,12 +3546,24 @@ Inherits from: GraphBaseModel
                     PydanticUserError,
                     ValueError,
                 ):
-                    target_cls = None
+                    spec = None
                 for iri in all_iris:
                     child = KnowledgeGraph.get_object_from_lookup(iri)
+                    if child is None and spec is not None:
+                        target_cls = (
+                            self.__class__._resolve_object_property_target_class(
+                                spec,
+                                iri,
+                                graph=self._latest_cache_graph,
+                            )
+                        )
+                    else:
+                        target_cls = None
                     if child is None and isinstance(target_cls, type):
                         # Create shallow child if possible
                         child = target_cls.shallow_construct(iri)
+                    if child is None:
+                        continue
                     # Recurse: invoke on child instance
                     g_to_remove, g_to_add = child._collect_diff_to_graph(
                         g_to_remove,
@@ -3482,15 +3679,17 @@ Inherits from: GraphBaseModel
         if not raw_iris:
             return ogm_codecs.MISSING
 
-        target_cls = spec.object_target_cls or GraphBaseModel
         objects: list[Any] = []
         for iri in raw_iris:
             obj = KnowledgeGraph.get_object_from_lookup(iri)
-            if (
-                obj is None
-                and isinstance(target_cls, type)
-                and issubclass(target_cls, GraphBaseModel)
-            ):
+            target_cls = None
+            if obj is None:
+                target_cls = self.__class__._resolve_object_property_target_class(
+                    spec,
+                    iri,
+                    graph=g,
+                )
+            if obj is None and isinstance(target_cls, type):
                 obj = target_cls.shallow_construct(iri)
             if obj is None:
                 obj = iri
