@@ -340,23 +340,17 @@ def test_stage43b2_resolve_object_target_class_reads_rdf_type_via_graph_objects(
     KnowledgeGraph.clear_object_lookup()
 
     calls = []
-    original_objects = ogm_core.Graph.objects
-
-    def _raise_on_triples(self, *args, **kwargs):
-        raise AssertionError(
-            "_resolve_object_property_target_class should not scan rdf:type via graph.triples"
-        )
-
-    def wrapped_objects(self, subject=None, predicate=None, unique=False):
-        calls.append((subject, predicate, unique))
-        yield from original_objects(self, subject, predicate, unique)
-
-    monkeypatch.setattr(ogm_core.Graph, "triples", _raise_on_triples)
-    monkeypatch.setattr(ogm_core.Graph, "objects", wrapped_objects)
-
     child_iri = "https://example.org/stage43b2_core/resolved-child"
     g = Graph()
     g.add((URIRef(child_iri), RDF.type, URIRef(Stage43b2CoreNode.rdf_type)))
+
+    original_objects = g.objects
+
+    def wrapped_objects(subject=None, predicate=None, unique=False):
+        calls.append((subject, predicate, unique))
+        yield from original_objects(subject, predicate, unique)
+
+    monkeypatch.setattr(g, "objects", wrapped_objects)
 
     resolved = Stage43b2CoreHolder._resolve_object_property_target_class(
         _object_field_spec_for_test(type_adapter=TypeAdapter(Stage43b2CoreNode)),

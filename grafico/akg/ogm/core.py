@@ -2327,7 +2327,7 @@ Inherits from: GraphBaseModel
         if props is None and graph is not None:
             graph_types = {
                 str(obj)
-                for _, _, obj in graph.triples((URIRef(iri), RDF.type, None))
+                for obj in graph.objects(URIRef(iri), RDF.type)
                 if isinstance(obj, URIRef)
             }
             if graph_types:
