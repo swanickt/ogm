@@ -374,7 +374,7 @@ to have no readers.
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
-| Stage 4 | In progress | Stage 4.1 helper retirement, Stage 4.2 field-info/facade retirement, Stage 4.3a core-schema field-spec translation, and Stage 4.3b1 public-utils cleanup landed; broader cleanup still pending |
+| Stage 4 | In progress | Stage 4.1 helper retirement, Stage 4.2 field-info/facade retirement, Stage 4.3a core-schema field-spec translation, Stage 4.3b1 public-utils cleanup, and Stage 4.3b2a property-metaclass removal landed; broader cleanup still pending |
 
 Implementation snapshot for collaborators:
 
@@ -529,9 +529,15 @@ Implementation snapshot for collaborators:
   `tests/grafico/akg/ogm/test_stage4_utils_cleanup.py`, and
   `tests/grafico/akg/ogm/test_py_ndarray.py` now also locks that
   `is_ndarray_annotation()` no longer uses `repr()` string matching.
-- `to_set()` simplification and `RelationshipMetaclass` removal are explicitly
-  still pending. `to_set()` was not reduced in this slice because there are
-  still reconciliation/diff call sites in `core.py` that would need to move off
+- Stage 4.3b2a production cleanup is now also implemented in the working tree:
+  `RelationshipMetaclass` is deleted, `GraphBaseProperty` now uses the normal
+  Pydantic metaclass, and `ObjectProperty` / `DatatypeProperty` preserve
+  predicate-IRI derivation and ontology registration through an explicit
+  `super().__init_subclass__()` chain instead of metaclass side effects. The
+  dead `_domain_range_map` scaffolding no longer exists on property classes.
+- `to_set()` simplification and broad exception narrowing are still pending.
+  `to_set()` was not reduced in this slice because there are still
+  reconciliation/diff call sites in `core.py` that would need to move off
   ndarray-like singleton handling first.
 
 Validation snapshot as of 2026-03-19:
@@ -556,8 +562,12 @@ Validation snapshot as of 2026-03-19:
   → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_field_info_retirement.py -q`
   → `5 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage4_helper_retirement.py tests/grafico/akg/ogm/test_stage4_field_info_retirement.py tests/grafico/akg/ogm/test_stage4_utils_cleanup.py -q`
+  → `9 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_ogm.py -k 'subclassing_object_property or subclassing_data_property or subclassing_transitive_property or cls_rdfs_comment_label' -q`
+  → `4 passed, 59 deselected`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_utils_cleanup.py -q`
-  → `1 passed`
+  → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_py_ndarray.py -k "is_ndarray_annotation" -q`
   → `4 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
@@ -756,9 +766,13 @@ Execution note as of 2026-03-19:
   copy with an explicit public datatype mapping, and simplify
   `is_ndarray_annotation()` so it no longer relies on broad exception handling
   or `repr()` string matching.
-- **Stage 4.3b2 [Next]**: continue with the remaining cleanup items such as
-  `to_set()` call-site reduction, `RelationshipMetaclass` removal, broad
-  exception narrowing, and remaining dead compatibility scaffolding.
+- **Stage 4.3b2a [Completed]**: remove `RelationshipMetaclass`. Property
+  classes now use the ordinary Pydantic metaclass, while
+  `ObjectProperty` / `DatatypeProperty` keep auto-registration and
+  predicate-IRI derivation in their normal `__init_subclass__` hooks.
+- **Stage 4.3b2b [Next]**: continue with the remaining cleanup items such as
+  `to_set()` call-site reduction, broad exception narrowing, and remaining
+  dead compatibility scaffolding.
 
 Tasks:
 

@@ -1183,36 +1183,7 @@ class Owl(BaseOntology):
     base_url: ClassVar[str] = OWL_BASE_URL
 
 
-class RelationshipMetaclass(type(BaseModel)):
-    """Metaclass for property definitions to handle class creation and registration."""
-
-    def __new__(mcs, name, bases, namespace, **kwargs):
-        cls = super().__new__(mcs, name, bases, namespace, **kwargs)
-
-        # skip registration for base classes
-        if name in ("GraphBaseProperty", "ObjectProperty", "DatatypeProperty"):
-            return cls
-
-        # ensure ontology is defined
-        if not hasattr(cls, "rdfs_isDefinedBy"):
-            raise ValueError(f"Property class {name} must define 'rdfs_isDefinedBy'")
-
-        # generate predicate IRI if not provided
-        if not hasattr(cls, "predicate_iri"):
-            cls.predicate_iri = ogm_utils.construct_rdf_type(
-                cls.rdfs_isDefinedBy.namespace_iri, name[:1].lower() + name[1:]
-            )
-
-        # initialise domain-range mappings
-        cls._domain_range_map = {}
-
-        # register with ontology
-        # cls._register_with_ontology()
-
-        return cls
-
-
-class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
+class GraphBaseProperty(BaseModel):
     """Base class that is inherited by ObjectProperty and DatatypeProperty."""
 
     rdfs_isDefinedBy: ClassVar[Type[BaseOntology]] = None
@@ -1220,6 +1191,12 @@ class GraphBaseProperty(BaseModel, metaclass=RelationshipMetaclass):
     rdfs_comment_clz: ClassVar[Set[str]] = None
     rdfs_label_clz: ClassVar[Set[str]] = None
     rdfs_domain_range_pairs: ClassVar[Dict[str, Set[str]]] = None
+
+    @classmethod
+    def __init_subclass__(cls, **kwargs):
+        # Property classes now rely on the ordinary Pydantic subclass hook.
+        # Concrete property types own predicate IRI derivation and registration.
+        super().__init_subclass__(**kwargs)
 
     @classmethod
     def add_to_rdfs_domain_range_pairs(cls, rdfs_domain: str, range_key: str):
@@ -3697,6 +3674,8 @@ class ObjectProperty(GraphBaseProperty):
         Raises:
             AttributeError: The `rdfs_isDefinedBy` is not set for the subclass
         """
+        super().__init_subclass__(**kwargs)
+
         # ensure that the cls already has field rdfs_isDefinedBy
         if cls.rdfs_isDefinedBy is None:
             raise AttributeError(
@@ -3854,6 +3833,8 @@ class DatatypeProperty(GraphBaseProperty):
         Raises:
             AttributeError: The `rdfs_isDefinedBy` is not set for the subclass
         """
+        super().__init_subclass__(**kwargs)
+
         # ensure that the cls already has field rdfs_isDefinedBy
         if cls.rdfs_isDefinedBy is None:
             raise AttributeError(
