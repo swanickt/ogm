@@ -769,12 +769,17 @@ Implementation snapshot for collaborators:
   `Graph.transitive_objects()`, `KnowledgeGraph.all_triples_of_nodes()` uses
   `triples_choices()`, local data-property decode / recursive diff / codec
   extracts / `rdfs:label` + `rdfs:comment` reads now use `value()` /
-  `objects()`, and the degraded `graph_diff()` path is narrowed to a
-  warning-emitting raw triple-set fallback only for graphs without blank nodes.
-- The remaining RDFLib cleanup scope is now narrower: property term conversion
-  in `_add_to_graph()` methods, any residual low-level blank-node closure
-  walkers that are still more manual than they should be, and namespace /
-  readable serialization policy.
+  `objects()`, `DatatypeProperty._add_to_graph()` now delegates runtime
+  literal coercion directly to `rdflib.Literal(...)`, and the degraded
+  `graph_diff()` path is narrowed to a warning-emitting raw triple-set fallback
+  only for graphs without blank nodes.
+- The remaining RDFLib cleanup scope is now narrower: the last code-level
+  `.triples()` helper-style read is the `rdf:type` lookup inside
+  `_resolve_object_property_target_class()`, object-property write-path
+  normalization should stay thin around `URIRef(...)`, and a few low-level
+  blank-node closure walkers remain more manual than ideal. Namespace /
+  readable serialization policy is intentionally deferred out of this refactor
+  wave.
 
 Validation snapshot as of 2026-03-19:
 
