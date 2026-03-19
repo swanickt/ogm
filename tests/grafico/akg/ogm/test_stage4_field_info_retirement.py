@@ -72,3 +72,19 @@ def test_stage42_get_field_spec_replaces_legacy_field_info_facade():
     assert get_args(computed_spec.python_type) == (float,)
     assert computed_spec.cardinality_min == 0
     assert math.isinf(computed_spec.cardinality_max)
+
+
+def test_stage42_canonical_field_spec_does_not_call_legacy_unpack_helpers(
+    monkeypatch,
+):
+    def fail(*args, **kwargs):
+        raise AssertionError("legacy unpack helper should not be used")
+
+    monkeypatch.setattr(ogm_utils, "_unpack_field_info_legacy", fail)
+    monkeypatch.setattr(ogm_utils, "_unpack_computed_field_info_legacy", fail)
+
+    spec = Stage42Holder._build_field_spec("children")
+    computed_spec = Stage42Computed._build_field_spec("values")
+
+    assert spec.python_type is Stage42Node
+    assert get_origin(computed_spec.python_type) is list
