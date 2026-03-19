@@ -454,46 +454,62 @@ stabilize (Stage 4). The metaclass duplicates logic already in
 `__init_subclass__` hooks and initializes `_domain_range_map` which appears
 to have no readers.
 
-### 4.8 Remaining RDFLib Alignment Follow-Up — Planned
+### 4.8 Remaining RDFLib Alignment Follow-Up — In Progress
 
 The `rdf:List` and datatype-rule cleanup landed, but `core.py` still has a few
 places where OGM is re-implementing RDFLib behavior instead of leaning on the
 library boundary directly. These are no longer broad architectural blockers,
 but they are still worth paying down before calling the RDF layer elegant.
 
-Targets:
+Completed in the current post-Stage-4 wave:
 
 1. **Transitive closure**
-   - Replace `TransitiveProperty.obtain_transitive_objects()` recursion with an
-     RDFLib-backed traversal using `Graph.transitive_objects()` or
-     `Graph.transitiveClosure()`.
-   - Preserve the current public return shape (`set` of mapped objects / raw
-     IRIs) while eliminating infinite-recursion risk on cyclic graphs.
+   - `TransitiveProperty.obtain_transitive_objects()` now delegates to
+     `Graph.transitive_objects()` instead of hand-written recursion.
+   - The public return shape stays the same (`set` of mapped objects / raw
+     IRIs), but cycle detection now lives on the RDFLib side.
 
-2. **Traversal helpers**
+2. **Traversal helpers on hot local read paths**
+   - `KnowledgeGraph.all_triples_of_nodes()` now uses batched
+     `Graph.triples_choices(...)` instead of looping `triples()` once per IRI.
+   - Local data-property decode now uses `Graph.value(any=False)` for
+     singleton/structured shapes and `Graph.objects(...)` for real multi-value
+     literal containers.
+   - Recursive diff now reads cached child IRIs through `Graph.objects(...)`
+     instead of raw subject/predicate `triples()` scans.
+   - Codec-level `extract_subject_value()` helpers for object references,
+     ordinary literals, NDArray literals, and local `rdfs:label` /
+     `rdfs:comment` reads now all use `Graph.objects(...)`.
+
+3. **Diff semantics**
+   - The `graph_diff()` path is now explicit about degradation:
+     canonical `rdflib.compare.graph_diff()` remains the only acceptable path
+     for blank-node-sensitive diffs.
+   - If canonical diff fails, OGM only permits a warning-emitting raw
+     triple-set fallback for graphs without blank nodes; graphs containing
+     `BNode` terms now fail explicitly rather than silently degrading
+     `rdf:List` / closure semantics.
+
+Remaining targets:
+
+1. **Traversal helpers**
    - Replace remaining hand-written `graph.triples((...))` scans where the code
      is really asking for one of RDFLib's higher-level traversal helpers:
      `value()`, `objects()`, `predicate_objects()`, `subject_objects()`, or
      `triples_choices()`.
-   - Prioritize `KnowledgeGraph.all_triples_of_nodes()`,
-     `_decode_subject_graph_data_property()`, and similar singleton/batched
-     lookup helpers.
+   - The remaining candidates are narrower now: low-level blank-node closure
+     walkers (for example in scoped graph traversal) and any residual
+     singleton/object reads that still look more like graph queries than graph
+     algorithms.
 
-3. **Diff semantics**
-   - Keep the canonical `rdflib.compare.graph_diff()` path as the source of
-     truth for blank-node-sensitive diffs.
-   - If a fallback remains necessary for store-specific failures, isolate it as
-     a thin, explicitly degraded compatibility path with a regression test that
-     documents the blank-node tradeoff.
-
-4. **Term conversion**
+2. **Term conversion**
    - Narrow `ObjectProperty._add_to_graph()` and `DatatypeProperty._add_to_graph()`
      so they delegate as much as possible to `URIRef(...)` / `Literal(...)`
      rather than re-implementing RDFLib's own term conversion rules.
    - Avoid carrying a second Python→XSD inference policy unless OGM has an
      ontology-specific reason that RDFLib cannot express directly.
 
-5. **Namespace / readable serialization**
+3. **Namespace / readable serialization**
    - Treat namespace binding policy as exporter ownership rather than an
      afterthought. Bare `Graph().serialize(...)` should not be the only
      user-facing serialization surface for a public library.
@@ -522,7 +538,7 @@ Success condition:
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
 | Stage 4 | Completed | The 2026-03-19 follow-up slices landed: computed tuple / NDArray reconciliation, literal-union decode semantics, tuple spec ownership, and later same-day object-union target dispatch all now route through the canonical spec + codec + TypeAdapter contract |
-| Post-Stage-4 RDFLib alignment | In progress | Retire the remaining RDFLib duplicate-wheel helpers in `core.py`: transitive closure recursion, selected raw `triples()` loops, degraded diff fallback, and term-conversion duplication |
+| Post-Stage-4 RDFLib alignment | In progress | Transitive closure, batched lookup, local decode, diff fallback, recursive diff reads, codec reads, and RDFS reads now delegate to RDFLib helpers; remaining work is term-conversion cleanup plus any justified low-level closure walkers / serialization policy |
 
 Implementation snapshot for collaborators:
 
@@ -744,13 +760,17 @@ Implementation snapshot for collaborators:
   `except Exception` footprint across `core.py`, `utils.py`, and `codecs.py`
   is down to one documented transport-retry boundary locked by
   `tests/grafico/akg/ogm/test_stage4_exception_cleanup.py`.
-- A small post-Stage-4 RDFLib alignment slice is now planned to remove the
-  remaining custom RDF helpers in `core.py` that are still duplicating
-  `rdflib` functionality after the main codec/spec refactor:
-  `TransitiveProperty.obtain_transitive_objects()` recursion,
-  selected raw `triples()` loops that should use higher-level graph traversal
-  helpers, the degraded `graph_diff()` fallback path, and overly manual term
-  conversion in property `_add_to_graph()` methods.
+- The post-Stage-4 RDFLib alignment pass is now partially landed:
+  `TransitiveProperty.obtain_transitive_objects()` delegates to
+  `Graph.transitive_objects()`, `KnowledgeGraph.all_triples_of_nodes()` uses
+  `triples_choices()`, local data-property decode / recursive diff / codec
+  extracts / `rdfs:label` + `rdfs:comment` reads now use `value()` /
+  `objects()`, and the degraded `graph_diff()` path is narrowed to a
+  warning-emitting raw triple-set fallback only for graphs without blank nodes.
+- The remaining RDFLib cleanup scope is now narrower: property term conversion
+  in `_add_to_graph()` methods, any residual low-level blank-node closure
+  walkers that are still more manual than they should be, and namespace /
+  readable serialization policy.
 
 Validation snapshot as of 2026-03-19:
 
@@ -1243,13 +1263,13 @@ Net reduction: ~5903 → ~4250 lines (including new files), or **~28%**.
    silent semantic drift even while the broader OGM suite remains green.
 
 8. **A few RDFLib semantics are still duplicated locally.**
-   - `TransitiveProperty.obtain_transitive_objects()` still has the shape of a
-     custom graph traversal API instead of a thin RDFLib-backed wrapper.
-   - The `graph_diff()` fallback path still risks dropping blank-node-aware
-     semantics exactly where OWL restrictions and `rdf:List` structures are
-     most sensitive.
-   - Some singleton/batched graph reads still use hand-written `triples()`
-     scans where RDFLib already provides a tighter helper.
+   - Property term conversion still carries more local logic than ideal,
+     especially around `_add_to_graph()` and datatype inference.
+   - Some remaining low-level `triples()` walkers still exist where the code is
+     traversing blank-node closures or similar graph-structure details and
+     should either be justified explicitly or collapsed further.
+   - Namespace / readable serialization policy is still under-owned for a
+     public-library surface.
 
 ---
 
@@ -1293,10 +1313,11 @@ performance, then line-count reduction.
 
 - **Hand-written rdf:List logic:** removed from all **5** current locations and
   replaced by `rdflib.collection.Collection` or tuple codec logic.
-- **Remaining RDFLib duplicate wheels:** the post-Stage-4 follow-on should
-  reduce custom implementations of transitive closure, singleton/batched graph
-  traversal, degraded diff fallback, and property term conversion to thin
-  wrappers or zero.
+- **Remaining RDFLib duplicate wheels:** the post-Stage-4 follow-on has already
+  retired transitive closure recursion, most singleton/batched local read
+  helpers, and the unsafe blank-node diff fallback. The remaining target is to
+  reduce property term conversion and any unavoidable low-level closure
+  traversal to thin, explicitly justified wrappers.
 - **Private implementation dependencies:** usage count of
   `_SpecialGenericAlias`, `_StdTupleType`, and copied rdflib private datatype
   rules reduces to **0**.
