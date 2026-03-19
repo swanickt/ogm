@@ -37,7 +37,3 @@ class ResolvedFieldSpec:
         ):
             return None
         return self.resolved_value_type
-
-    @property
-    def python_type(self) -> Any:
-        return self.resolved_value_type

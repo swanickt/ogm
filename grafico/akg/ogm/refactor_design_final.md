@@ -135,7 +135,7 @@ Planned field categories:
   discriminator that used to be split across `uses_rdf_list` and
   `uses_ndarray_codec`. `object_target_cls` is now derived from
   `resolved_value_type` for object properties instead of being stored
-  separately, and `python_type` remains only as a compatibility alias.
+  separately.
 - **Candidates to rename or narrow:** none in the canonical stored contract.
 
 Concrete slimming plan:
@@ -151,11 +151,10 @@ Concrete slimming plan:
    `ndarray_annotation`, which is only populated for NDArray-backed fields and
    only used by shape/dtype validation.
 5. The stored field is now named `resolved_value_type` to reflect its real
-   role. `python_type` remains as a compatibility alias while older call sites
-   finish migrating.
+   role. The transitional `python_type` compatibility alias has also been
+   removed.
 6. `object_target_cls` is now a derived property instead of a stored field.
-   The remaining cleanup is therefore limited to eventually retiring the
-   `python_type` compatibility alias.
+   The slimming plan is therefore complete for the current spec surface.
 
 Rollout rule:
 
