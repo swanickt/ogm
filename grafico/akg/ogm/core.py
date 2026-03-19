@@ -3083,6 +3083,58 @@ Inherits from: GraphBaseModel
             query_client=_LocalGraphQueryClient(g),
         )
 
+    def _decode_subject_graph_object_property(
+        self,
+        g: Graph,
+        spec: ResolvedFieldSpec,
+    ) -> Any:
+        s = URIRef(self.instance_iri)
+        pred = URIRef(spec.property_iri)
+        # Stage 3.2b: object-property apply should cross the same
+        # spec -> codec boundary as pull/export before any container shaping or
+        # TypeAdapter validation happens.
+        codec = ogm_codecs.select_field_codec(spec)
+        raw_iris = codec.extract_subject_value(g, s, pred, spec)
+
+        target_cls = spec.object_target_cls or GraphBaseModel
+        objects: list[Any] = []
+        for iri in raw_iris:
+            obj = KnowledgeGraph.get_object_from_lookup(iri)
+            if (
+                obj is None
+                and isinstance(target_cls, type)
+                and issubclass(target_cls, GraphBaseModel)
+            ):
+                obj = target_cls.shallow_construct(iri)
+            if obj is None:
+                obj = iri
+            objects.append(obj)
+
+        if spec.is_container:
+            if spec.container_origin is tuple:
+                candidate: Any = tuple(objects)
+            elif spec.container_origin is set:
+                candidate = set(objects)
+            elif spec.container_origin is frozenset:
+                candidate = frozenset(objects)
+            else:
+                candidate = list(objects)
+        else:
+            if not objects:
+                candidate = None
+            elif len(objects) == 1:
+                candidate = objects[0]
+            else:
+                candidate = None if spec.is_optional else list(objects)
+
+        try:
+            return spec.type_adapter.validate_python(candidate)
+        except Exception:
+            # Preserve legacy compatibility for object-property edge cases that
+            # previously relied on shape_from_annotation(), such as empty or
+            # partial fixed-length tuples and multi-value scalar fallbacks.
+            return candidate
+
     # --- Helpers for graph-only cache reconciliation ---
     def _apply_subject_graph_to_local(self, g: Graph, flag_connect_object: bool):
         """Apply subject-scoped graph values back to local fields.
@@ -3101,54 +3153,20 @@ Inherits from: GraphBaseModel
 
         # object and data properties
         for f, prop_iri in (self.__irirefs__ or {}).items():
-            pred = URIRef(prop_iri)
             prop = KnowledgeGraph.property_lookup.get(prop_iri)
             if prop is None:
                 continue
 
             if issubclass(prop, ObjectProperty):
-                # Handle declared model fields OR computed fields mapped to object properties
-                is_model_field = f in self.__class__.model_fields
-                is_computed_field = False
-                if not is_model_field:
-                    computed_map = self.__class__.model_computed_fields
-                    is_computed_field = f in computed_map
-                if not (is_model_field or is_computed_field):
+                spec = field_specs.get(f)
+                if spec is None:
                     continue
-                iris = [
-                    str(o)
-                    for _, _, o in g.triples((s, pred, None))
-                    if isinstance(o, URIRef)
-                ]
-                # determine target container/scalar shape from annotation
-                if is_model_field:
-                    ann = self.__class__.model_fields[f].annotation
-                else:
-                    # derive from computed_field return_type
-                    ann = self.__class__.get_field_info_for_ogm(f)[0]
-                # resolve the target class type for this field
-                try:
-                    target_cls, _, _, _, _ = self.__class__.get_field_info_for_ogm(f)
-                except Exception:
-                    target_cls = GraphBaseModel  # fallback
-                objs: List[Any] = []
-                for iri in iris:
-                    obj = KnowledgeGraph.get_object_from_lookup(iri)
-                    if (
-                        obj is None
-                        and isinstance(target_cls, type)
-                        and issubclass(target_cls, GraphBaseModel)
-                    ):
-                        obj = target_cls.shallow_construct(iri)
-                    if obj is None:
-                        # last resort: keep IRI string (should not happen for validated fields)
-                        obj = iri
-                    objs.append(obj)
-                # cast to appropriate container/scalar
-                value = ogm_utils.shape_from_annotation(objs, ann)
-                # For computed object properties without a setter, do not assign to avoid AttributeError.
-                # We still materialized/shallow-constructed target objects above to populate the graph, which is sufficient.
-                if not is_model_field:
+                value = self._decode_subject_graph_object_property(g, spec)
+
+                # For computed object properties without a setter, do not assign
+                # to avoid AttributeError. We still materialized/shallow-
+                # constructed target objects above, which is sufficient.
+                if spec.is_computed and f not in self.__class__.model_fields:
                     prop_obj = getattr(self.__class__, f, None)
                     if (
                         isinstance(prop_obj, property)
