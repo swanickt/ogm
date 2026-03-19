@@ -61,6 +61,22 @@ def _tuple_sequence(value: Any) -> list[Any]:
     return [value]
 
 
+def _iter_object_reference_values(value: Any) -> tuple[Any, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, (set, frozenset)):
+        return tuple(value)
+    if isinstance(value, (list, tuple)):
+        return tuple(value)
+    try:
+        if not value:
+            return ()
+    except (TypeError, ValueError):
+        # Ambiguous truthiness should still serialize as a singleton here.
+        pass
+    return (value,)
+
+
 class ObjectReferenceCodec:
     def decode_pulled_values(
         self,
@@ -93,7 +109,7 @@ class ObjectReferenceCodec:
     ) -> None:
         if value is None:
             return
-        for obj in ogm_utils.to_set(value):
+        for obj in _iter_object_reference_values(value):
             iri = getattr(obj, "instance_iri", None) or str(obj)
             g.add((subject, predicate, URIRef(ogm_utils.trim_iri(iri))))
 
