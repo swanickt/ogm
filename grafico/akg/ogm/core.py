@@ -1948,8 +1948,21 @@ Inherits from: GraphBaseModel
                     for obj_iri in props[op_iri]
                 ]
 
-            object_properties_dict[field_name] = ogm_utils.shape_object_property(
-                list(pulled_values), target_clz, field_name
+            # Stage 3.3 boundary: pull-time object-property shaping now goes
+            # through the same spec -> codec -> TypeAdapter path as apply-time
+            # reconciliation, leaving shape_object_property() as compatibility-only.
+            codec = ogm_codecs.select_field_codec(spec)
+            decoded_values = codec.decode_pulled_values(
+                spec,
+                pulled_values,
+                owner_cls=target_clz,
+                field_name=field_name,
+            )
+            object_properties_dict[field_name] = (
+                target_clz._shape_object_property_value(
+                    spec,
+                    decoded_values,
+                )
             )
 
         return object_properties_dict
@@ -3109,6 +3122,15 @@ Inherits from: GraphBaseModel
             if obj is None:
                 obj = iri
             objects.append(obj)
+
+        return self.__class__._shape_object_property_value(spec, objects)
+
+    @staticmethod
+    def _shape_object_property_value(
+        spec: ResolvedFieldSpec,
+        values: Iterable[Any],
+    ) -> Any:
+        objects = list(values)
 
         if spec.is_container:
             if spec.container_origin is tuple:
