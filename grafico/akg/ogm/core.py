@@ -221,6 +221,49 @@ def _field_values_equal(
     return left == right
 
 
+def _graph_contains_blank_nodes(graph: Graph) -> bool:
+    return any(isinstance(term, BNode) for triple in graph for term in triple)
+
+
+def _raw_triple_set_graph_diff(g1: Graph, g2: Graph) -> Tuple[Graph, Graph, Graph]:
+    in_both = Graph()
+    in_first = Graph()
+    in_second = Graph()
+
+    g1_set = set(g1)
+    g2_set = set(g2)
+
+    for triple in g1_set & g2_set:
+        in_both.add(triple)
+    for triple in g1_set - g2_set:
+        in_first.add(triple)
+    for triple in g2_set - g1_set:
+        in_second.add(triple)
+
+    return in_both, in_first, in_second
+
+
+def _graph_diff_with_explicit_fallback(
+    g1: Graph, g2: Graph
+) -> Tuple[Graph, Graph, Graph]:
+    try:
+        return graph_diff(g1, g2)
+    except (TypeError, ValueError) as exc:
+        if _graph_contains_blank_nodes(g1) or _graph_contains_blank_nodes(g2):
+            raise RuntimeError(
+                "Canonical graph_diff failed for a blank-node-sensitive diff; "
+                "refusing degraded raw triple-set diff fallback."
+            ) from exc
+
+        warnings.warn(
+            "rdflib.compare.graph_diff failed; falling back to raw triple-set "
+            "diff for graphs without blank nodes.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return _raw_triple_set_graph_diff(g1, g2)
+
+
 def _merge_constraint_metadata(*groups: list[Any]) -> list[Any]:
     merged: list[Any] = []
     for group in groups:
@@ -3414,26 +3457,13 @@ Inherits from: GraphBaseModel
         traversed_iris.add(self.instance_iri)
 
         # 1) Depth-0 diff at this subject (include BNode closures)
-        try:
-            cache_level = ogm_graph_views.scope_graph_for_depth(
-                self._latest_cache_graph, self.instance_iri, 0
-            )
-            now_level = self._materialize_graph(0)
-            _both, only_in_cache, only_in_now = graph_diff(cache_level, now_level)
-        except (TypeError, ValueError):
-            # Fallback: simple set subtraction
-            cache_set = set(
-                ogm_graph_views.scope_graph_for_depth(
-                    self._latest_cache_graph, self.instance_iri, 0
-                )
-            )
-            now_set = set(self._materialize_graph(0))
-            only_in_cache = Graph()
-            only_in_now = Graph()
-            for t in cache_set - now_set:
-                only_in_cache.add(t)
-            for t in now_set - cache_set:
-                only_in_now.add(t)
+        cache_level = ogm_graph_views.scope_graph_for_depth(
+            self._latest_cache_graph, self.instance_iri, 0
+        )
+        now_level = self._materialize_graph(0)
+        _both, only_in_cache, only_in_now = _graph_diff_with_explicit_fallback(
+            cache_level, now_level
+        )
 
         for t in only_in_cache:
             g_to_remove.add(t)
