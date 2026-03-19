@@ -510,6 +510,10 @@ Remaining targets:
      ontology-specific reason that RDFLib cannot express directly.
 
 3. **Namespace / readable serialization**
+   - Deferred out of the current refactor wave. The remaining in-scope RDFLib
+     cleanup here is traversal-helper retirement plus property term-conversion
+     slimming; namespace binding and user-facing readable serialization will be
+     revisited separately once the core read/write surface is stable again.
    - Treat namespace binding policy as exporter ownership rather than an
      afterthought. Bare `Graph().serialize(...)` should not be the only
      user-facing serialization surface for a public library.
