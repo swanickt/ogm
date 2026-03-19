@@ -2884,19 +2884,14 @@ Inherits from: GraphBaseModel
         """
         Graph-based reconciliation of fetched vs cached vs local at subject level.
         """
+        field_specs = self.__class__.get_field_specs()
+
         # Build graphs
         fetched_graph = ogm_graph_views.build_subject_graph_from_mapping(
             fetched,
             self.instance_iri,
-            self.__irirefs__,
-            KnowledgeGraph.property_lookup,
+            field_specs,
             self.rdf_type,
-            is_tuple_field=lambda fname: (
-                self.__class__.get_field_info_for_ogm(fname)[4].container_origin
-                is tuple
-                if fname in self.__class__.model_fields
-                else ogm_utils.is_tuple_field(self.__class__, fname)
-            ),
         )
         cached_graph = self._latest_cache_graph  # already depth-0
         local_graph = self._materialize_graph(0)
@@ -2905,23 +2900,17 @@ Inherits from: GraphBaseModel
         fv_fetched = ogm_graph_views.extract_field_values_from_subject_graph(
             fetched_graph,
             self.instance_iri,
-            self.__irirefs__,
-            KnowledgeGraph.property_lookup,
-            lambda fname: ogm_utils.is_tuple_field(self.__class__, fname),
+            field_specs,
         )
         fv_cached = ogm_graph_views.extract_field_values_from_subject_graph(
             cached_graph,
             self.instance_iri,
-            self.__irirefs__,
-            KnowledgeGraph.property_lookup,
-            lambda fname: ogm_utils.is_tuple_field(self.__class__, fname),
+            field_specs,
         )
         fv_local = ogm_graph_views.extract_field_values_from_subject_graph(
             local_graph,
             self.instance_iri,
-            self.__irirefs__,
-            KnowledgeGraph.property_lookup,
-            lambda fname: ogm_utils.is_tuple_field(self.__class__, fname),
+            field_specs,
         )
 
         resolved: Dict[str, Set[Any]] = {}
@@ -3075,15 +3064,8 @@ Inherits from: GraphBaseModel
             ogm_graph_views.build_subject_graph_from_mapping(
                 resolved,
                 self.instance_iri,
-                self.__irirefs__,
-                KnowledgeGraph.property_lookup,
+                field_specs,
                 self.rdf_type,
-                is_tuple_field=lambda fname: (
-                    self.__class__.get_field_info_for_ogm(fname)[4].container_origin
-                    is tuple
-                    if fname in self.__class__.model_fields
-                    else ogm_utils.is_tuple_field(self.__class__, fname)
-                ),
             ),
             flag_connect_object,
         )
