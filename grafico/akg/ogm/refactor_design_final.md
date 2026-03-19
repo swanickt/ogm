@@ -374,7 +374,7 @@ to have no readers.
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
-| Stage 4 | In progress | Stage 4.1 public helper retirement and Stage 4.2 field-info/facade retirement landed; broader cleanup still pending |
+| Stage 4 | In progress | Stage 4.1 helper retirement, Stage 4.2 field-info/facade retirement, and Stage 4.3a core-schema field-spec translation landed; broader cleanup still pending |
 
 Implementation snapshot for collaborators:
 
@@ -491,14 +491,29 @@ Implementation snapshot for collaborators:
   private legacy implementations.
 - Stage 4.2 production cleanup is now also implemented in the working tree:
   `unpack_field_info()` and `unpack_computed_field_info()` no longer exist as
-  public `utils` helpers; only the private legacy names remain for
-  characterization coverage. `GraphBaseModel.get_field_info_for_ogm()`,
+  public `utils` helpers, and the old private `_legacy` names have now been
+  deleted as well. `GraphBaseModel.get_field_info_for_ogm()`,
   `__field_info_cache__`, and the stale `_process_field_info_cache()` name have
   all been removed in favor of `get_field_spec()` and
   `_hydrate_field_spec_cache()`.
-- Canonical `ResolvedFieldSpec` construction no longer calls the legacy unpack
-  wrappers either: production now uses dedicated private helpers, leaving the
-  `_unpack_*_legacy()` names as thin characterization-only shims.
+- Canonical `ResolvedFieldSpec` construction now owns all remaining
+  unpack/cardinality logic inside the field-spec build boundary in `core.py`.
+  Tests that previously asserted helper-level unpack tuples now route through
+  `GraphBaseModel._build_field_spec()` via test-only adapters instead of
+  preserving a helper API surface in `utils.py`.
+- Stage 4.3a production cleanup is now also implemented in the working tree:
+  `_build_field_spec()` no longer carries copied unpack logic. Declared fields
+  now flow through `FieldInfo.rebuild_annotation() -> TypeAdapter.core_schema`,
+  computed fields flow through `return_type -> TypeAdapter.core_schema`, and a
+  thin `_translate_core_schema_to_field_spec_components(...)` adapter projects
+  the Pydantic schema into OGM field-spec semantics.
+- The Stage 4.3a translator is also where remaining compatibility rules now
+  live: invalid `min_length/max_length` combinations still fail as
+  `FieldProcessingError("Invalid cardinality")`, unparameterised containers
+  still fail as `FieldProcessingError("Unparameterised container type")`,
+  unsupported bare runtime types still fail as `FieldProcessingError`, and
+  equivalent union branches such as the `XYZ.positions` float32/float64 NDArray
+  union are deduplicated back down to the single NDArray datatype contract.
 - A dedicated Stage 4.2 regression suite now exists at
   `tests/grafico/akg/ogm/test_stage4_field_info_retirement.py`, locking the
   absence of the old unpack helpers and legacy field-info facade while checking
@@ -526,17 +541,18 @@ Validation snapshot as of 2026-03-19:
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_helper_retirement.py -q`
   → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_field_info_retirement.py -q`
-  → `3 passed`
+  → `5 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `362 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `364 passed, 10 xfailed, 10 xpassed, 33 warnings`
+- `uv run pytest tests/grafico/matter/test_conceptual_atoms.py -k "pbc_pull_from_kg_rdflib or pull_from_kg_pbc_ndarray_roundtrip" -q`
+  → `2 passed`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
 This means the project has completed Stage 2, all of Stage 3, and the first
-two Stage 4 cleanup slices, with the full OGM regression baseline still
-intact, and is ready to continue into the remaining Stage 4 helper deletion and
-general cleanup work.
+three Stage 4 cleanup slices, with the full OGM regression baseline still
+intact, and is ready to continue into the remaining broader cleanup work.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -707,27 +723,32 @@ Execution note as of 2026-03-19:
   helpers exist only under private names for internal characterization
   coverage, locked by `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`.
 - **Stage 4.2 [Completed]**: retire the remaining public field-info helper
-  surface. `unpack_field_info()` and `unpack_computed_field_info()` now exist
-  only as private legacy helpers for characterization tests, while
+  surface. `unpack_field_info()` / `unpack_computed_field_info()` and their
+  private legacy variants are now deleted entirely, while
   `get_field_info_for_ogm()`, the dead `__field_info_cache__`, and the stale
   `_process_field_info_cache()` naming have been removed in favor of
-  `get_field_spec()` and `_hydrate_field_spec_cache()`.
-- **Stage 4.3 [Next]**: continue with broader cleanup items such as private
-  typing imports, `_PY_TO_XSD_RULES`, broad exception narrowing, and remaining
-  dead compatibility scaffolding.
+  `get_field_spec()` and `_hydrate_field_spec_cache()`. Helper-oriented tests
+  now go through `_build_field_spec()` directly.
+- **Stage 4.3a [Completed]**: replace the copied unpack implementation in
+  `_build_field_spec()` with a `TypeAdapter.core_schema` translator. The
+  canonical field-spec source is now Pydantic's own schema compilation rather
+  than duplicated local typing-walk logic, and the translator owns the
+  remaining compatibility projections needed by OGM.
+- **Stage 4.3b [Next]**: continue with broader cleanup items such as
+  `_PY_TO_XSD_RULES`, broad exception narrowing, and remaining dead
+  compatibility scaffolding.
 
 Tasks:
 
 1. Delete or internalize legacy helpers: `shape_from_annotation()`,
    `coerce_scalar()`, `unwrap_container_element_type()` (as public API),
    `unpack_field_info()`, `unpack_computed_field_info()`.
-2. Remove `_SpecialGenericAlias` / `_StdTupleType` private typing imports.
-3. Replace `_PY_TO_XSD_RULES` with explicit dict.
-4. Simplify `is_ndarray_annotation()` to 3 checks.
-5. Simplify `to_set()` after NDArray handling is in codec.
-6. Narrow ~50 `except Exception` catches to specific types.
-7. Remove `RelationshipMetaclass` (move remaining logic to `__init_subclass__`).
-8. Remove `get_field_info_for_ogm()` compatibility facade if all callers have
+2. Replace `_PY_TO_XSD_RULES` with explicit dict.
+3. Simplify `is_ndarray_annotation()` to 3 checks.
+4. Simplify `to_set()` after NDArray handling is in codec.
+5. Narrow ~50 `except Exception` catches to specific types.
+6. Remove `RelationshipMetaclass` (move remaining logic to `__init_subclass__`).
+7. Remove `get_field_info_for_ogm()` compatibility facade if all callers have
    migrated to `get_field_spec()`. Completed in Stage 4.2.
 
 **Success condition:** All Stage 0 tests still pass. `utils.py` is reduced
