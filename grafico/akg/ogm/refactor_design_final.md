@@ -569,10 +569,18 @@ Implementation snapshot for collaborators:
   limited to `pydantic_core.ValidationError`, which preserves the intended
   legacy object-shaping edge cases while letting unrelated runtime errors
   surface instead of being silently treated as validation mismatches.
-- `to_set()` simplification and broad exception narrowing are still pending.
-  `to_set()` was not reduced in this slice because there are still
-  reconciliation/diff call sites in `core.py` that would need to move off
-  ndarray-like singleton handling first.
+- Stage 4.3b2d cleanup is now also implemented in the working tree:
+  `utils.create_owl_datatype_restriction()`, `utils.create_owl_data_one_of()`,
+  and the datatype-union export branch in `core.py` now use
+  `rdflib.collection.Collection` for non-empty RDF list construction instead
+  of manually wiring `rdf:first` / `rdf:rest` chains. The explicit empty-list
+  compatibility branch is still retained where the current graph shape expects
+  an `RDF.nil` tail.
+- Full `to_set()` simplification is still pending. This slice removed the
+  object-property-only call sites and narrowed the object-validation fallback,
+  but the remaining generic data-property reconciliation/diff paths still need
+  a more careful migration because they retain ndarray-like singleton
+  behavior.
 
 Validation snapshot as of 2026-03-19:
 
@@ -603,7 +611,7 @@ Validation snapshot as of 2026-03-19:
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_codec_cleanup.py -q`
   → `1 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_core_cleanup.py -q`
-  → `4 passed`
+  → `5 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_ogm.py -k 'subclassing_object_property or subclassing_data_property or subclassing_transitive_property or cls_rdfs_comment_label' -q`
   → `4 passed, 59 deselected`
 - `uv run pytest tests/grafico/akg/ogm/test_diff_recursion.py tests/grafico/akg/ogm/test_ogm.py -k '_materialize_graph or collect_diff_to_graph' -q`
@@ -611,11 +619,13 @@ Validation snapshot as of 2026-03-19:
 - `uv run pytest tests/grafico/akg/ogm/test_stage3_apply_object_properties.py tests/grafico/akg/ogm/test_diff_recursion.py tests/grafico/akg/ogm/test_ogm.py -k 'collect_diff_to_graph or force_overwrite_local' -q`
   → `2 passed, 65 deselected`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_utils_cleanup.py -q`
-  → `2 passed`
+  → `4 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_py_ndarray.py -k "is_ndarray_annotation" -q`
   → `4 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_utils.py::test_literal_bool_owl_export_and_instance_normalization tests/grafico/akg/ogm/test_utils.py::test_literal_owl_export_and_instance_normalization tests/grafico/akg/ogm/test_utils.py::test_constraint_metadata_extraction_and_owl_export tests/grafico/akg/ogm/test_union_export.py::test_union_export_content_exact_union_structure -q`
+  → `4 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `367 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `377 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/matter/test_conceptual_atoms.py -k "pbc_pull_from_kg_rdflib or pull_from_kg_pbc_ndarray_roundtrip" -q`
   → `2 passed`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`

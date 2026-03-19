@@ -84,6 +84,7 @@ from pydantic.errors import (
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticUndefined, ValidationError
 from rdflib import BNode, Graph, Literal, URIRef
+from rdflib.collection import Collection
 from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
 from rdflib.compare import graph_diff
 from annotated_types import Ge, Gt, Le, Lt, MaxLen, MinLen
@@ -2666,15 +2667,7 @@ Inherits from: GraphBaseModel
                             # data range union
                             g.add((bn, RDF.type, RDFS.Datatype))
                             g.add((bn, OWL.unionOf, bn_union))
-                            lst_nodes = [bn_union]
-                            for i, d in enumerate(dtype_uris):
-                                g.add((lst_nodes[-1], RDF.first, d))
-                                if i < len(dtype_uris) - 1:
-                                    nxt = BNode()
-                                    g.add((lst_nodes[-1], RDF.rest, nxt))
-                                    lst_nodes.append(nxt)
-                                else:
-                                    g.add((lst_nodes[-1], RDF.rest, RDF.nil))
+                            Collection(g, bn_union, dtype_uris)
                             dtype_node = bn
                     else:
                         d = ogm_utils.cast_python_to_xsd(tp)

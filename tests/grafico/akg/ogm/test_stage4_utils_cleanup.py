@@ -6,6 +6,7 @@ from fractions import Fraction
 from xml.dom.minidom import Document
 
 from pydantic import BaseModel
+from rdflib import Graph
 from rdflib.namespace import OWL, RDF, XSD
 
 import grafico.akg.ogm.utils as ogm_utils
@@ -93,3 +94,54 @@ def test_stage43b2_property_classes_do_not_need_custom_metaclass():
         Stage43b2Ontology.data_property_lookup[dynamic_data_prop.predicate_iri]
         is dynamic_data_prop
     )
+
+
+def test_stage43b2_datatype_restriction_uses_rdflib_collection(monkeypatch):
+    calls = {"count": 0}
+    original = ogm_utils.Collection
+
+    def wrapped(graph, uri, seq):
+        calls["count"] += 1
+        return original(graph, uri, seq)
+
+    monkeypatch.setattr(ogm_utils, "Collection", wrapped)
+
+    class _GtConstraint:
+        gt = 0
+
+    class _LtConstraint:
+        lt = 10
+
+    g = Graph()
+    restriction = ogm_utils.create_owl_datatype_restriction(
+        g,
+        XSD.integer,
+        [_GtConstraint(), _LtConstraint()],
+    )
+
+    assert calls["count"] == 1
+    restrictions = g.value(restriction, OWL.withRestrictions)
+    assert restrictions is not None
+    assert g.value(g.value(restrictions, RDF.rest), RDF.rest) == RDF.nil
+
+
+def test_stage43b2_data_one_of_uses_rdflib_collection(monkeypatch):
+    calls = {"count": 0}
+    original = ogm_utils.Collection
+
+    def wrapped(graph, uri, seq):
+        calls["count"] += 1
+        return original(graph, uri, seq)
+
+    monkeypatch.setattr(ogm_utils, "Collection", wrapped)
+
+    g = Graph()
+    data_range = ogm_utils.create_owl_data_one_of(g, [True, False, True])
+
+    assert calls["count"] == 1
+    one_of = g.value(data_range, OWL.oneOf)
+    assert one_of is not None
+    assert set(g.items(one_of)) == {
+        ogm_utils.make_literal(True),
+        ogm_utils.make_literal(False),
+    }

@@ -4,11 +4,18 @@ from typing import ClassVar
 
 import pytest
 from pydantic import TypeAdapter
+from rdflib.collection import Collection as RdflibCollection
 from rdflib import URIRef
-from rdflib.namespace import RDF
+from rdflib.namespace import OWL, RDF, RDFS
 
 import grafico.akg.ogm.utils as ogm_utils
-from grafico.akg.ogm import BaseOntology, GraphBaseModel, ObjectProperty
+import grafico.akg.ogm.core as ogm_core
+from grafico.akg.ogm import (
+    BaseOntology,
+    DatatypeProperty,
+    GraphBaseModel,
+    ObjectProperty,
+)
 from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 
 
@@ -31,6 +38,17 @@ class Stage43b2CoreNode(GraphBaseModel):
 @Stage43b2CoreOntology.irirefs(children=Stage43b2ChildProp)
 class Stage43b2CoreHolder(GraphBaseModel):
     children: list[Stage43b2CoreNode] = []
+
+
+Stage43b2UnionProp = DatatypeProperty.create_from_base(
+    "Stage43b2UnionProp",
+    Stage43b2CoreOntology,
+)
+
+
+@Stage43b2CoreOntology.irirefs(value=Stage43b2UnionProp)
+class Stage43b2UnionModel(GraphBaseModel):
+    value: str | int | bool
 
 
 def _object_field_spec_for_test(
@@ -130,3 +148,21 @@ def test_stage43b2_shape_object_property_value_propagates_non_validation_errors(
 
     with pytest.raises(RuntimeError, match="boom"):
         GraphBaseModel._shape_object_property_value(spec, [Stage43b2CoreNode()])
+
+
+def test_stage43b2_union_export_uses_rdflib_collection(monkeypatch):
+    calls = {"count": 0}
+    original = getattr(ogm_core, "Collection", RdflibCollection)
+
+    def wrapped(graph, uri, seq):
+        calls["count"] += 1
+        return original(graph, uri, seq)
+
+    monkeypatch.setattr(ogm_core, "Collection", wrapped, raising=False)
+
+    g = Stage43b2CoreOntology.export_to_graph()
+    range_node = g.value(URIRef(Stage43b2UnionProp.predicate_iri), RDFS.range)
+    union_list = g.value(range_node, OWL.unionOf)
+
+    assert calls["count"] == 1
+    assert union_list is not None

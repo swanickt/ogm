@@ -746,17 +746,9 @@ def create_owl_datatype_restriction(
             # regular expression pattern
             g.add((constraint_node, XSD.pattern, Literal(constraint.pattern)))
 
-    # create rdf list for restrictions
+    # rdflib already owns RDF list cell construction for non-empty sequences.
     if restriction_nodes:
-        current_list_node = restrictions_list
-        for i, node in enumerate(restriction_nodes):
-            g.add((current_list_node, RDF.first, node))
-            if i < len(restriction_nodes) - 1:
-                next_list_node = BNode()
-                g.add((current_list_node, RDF.rest, next_list_node))
-                current_list_node = next_list_node
-            else:
-                g.add((current_list_node, RDF.rest, RDF.nil))
+        Collection(g, restrictions_list, restriction_nodes)
     else:
         g.add((restrictions_list, RDF.rest, RDF.nil))
 
@@ -790,17 +782,9 @@ def create_owl_data_one_of(g: Graph, values: List[Any]):
         # get explicit XSD types via cast_python_to_xsd
         literal_nodes.append(Literal(v, datatype=dtype))
 
-    # build the RDF list
+    # rdflib already owns RDF list cell construction for non-empty sequences.
     if literal_nodes:
-        current = one_of_list
-        for i, lit in enumerate(literal_nodes):
-            g.add((current, RDF.first, lit))
-            if i < len(literal_nodes) - 1:
-                nxt = BNode()
-                g.add((current, RDF.rest, nxt))
-                current = nxt
-            else:
-                g.add((current, RDF.rest, RDF.nil))
+        Collection(g, one_of_list, literal_nodes)
     else:
         g.add((one_of_list, RDF.rest, RDF.nil))
 
