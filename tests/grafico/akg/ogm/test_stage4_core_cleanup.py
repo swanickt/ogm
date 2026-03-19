@@ -6,7 +6,7 @@ from typing import ClassVar
 import pytest
 from pydantic import PrivateAttr, TypeAdapter, computed_field
 from rdflib.collection import Collection as RdflibCollection
-from rdflib import URIRef
+from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import OWL, RDF, RDFS
 
 import grafico.akg.ogm.utils as ogm_utils
@@ -15,6 +15,7 @@ from grafico.akg.ogm import (
     BaseOntology,
     DatatypeProperty,
     GraphBaseModel,
+    KnowledgeGraph,
     ObjectProperty,
     TransitiveProperty,
 )
@@ -207,6 +208,42 @@ def test_stage43b2_shape_object_property_value_propagates_non_validation_errors(
         GraphBaseModel._shape_object_property_value(spec, [Stage43b2CoreNode()])
 
 
+def test_stage43b2_all_triples_of_nodes_uses_triples_choices(monkeypatch):
+    calls = []
+    original = ogm_core.Graph.triples_choices
+
+    def wrapped(self, triple, context=None):
+        calls.append(triple)
+        yield from original(self, triple, context)
+
+    monkeypatch.setattr(ogm_core.Graph, "triples_choices", wrapped)
+
+    child = Stage43b2CoreNode()
+    parent = Stage43b2CoreNode(child=child)
+    holder = Stage43b2CoreHolder(children=[child])
+
+    g = KnowledgeGraph.all_triples_of_nodes([parent.instance_iri, child.instance_iri])
+
+    expected_iris = {URIRef(parent.instance_iri), URIRef(child.instance_iri)}
+
+    assert (
+        URIRef(parent.instance_iri),
+        URIRef(Stage43b2ChildProp.predicate_iri),
+        URIRef(child.instance_iri),
+    ) in g
+    assert (
+        URIRef(holder.instance_iri),
+        URIRef(Stage43b2ChildProp.predicate_iri),
+        URIRef(child.instance_iri),
+    ) in g
+    assert len(calls) == 2
+    assert set(calls[0][0]) == expected_iris
+    assert calls[0][1:] == (None, None)
+    assert calls[1][0] is None
+    assert calls[1][1] is None
+    assert set(calls[1][2]) == expected_iris
+
+
 def test_stage43b2_transitive_property_uses_rdflib_traversal(monkeypatch):
     calls = {"count": 0}
     original = ogm_core.Graph.transitive_objects
@@ -230,6 +267,66 @@ def test_stage43b2_transitive_property_uses_rdflib_traversal(monkeypatch):
         node_c,
     }
     assert calls["count"] >= 1
+
+
+def test_stage43b2_decode_subject_graph_scalar_uses_graph_value(monkeypatch):
+    calls = {"value": 0}
+    original = ogm_core.Graph.value
+
+    def wrapped(
+        self,
+        subject=None,
+        predicate=RDF.value,
+        object=None,
+        default=None,
+        any=True,
+    ):
+        calls["value"] += 1
+        return original(self, subject, predicate, object, default, any)
+
+    monkeypatch.setattr(ogm_core.Graph, "value", wrapped)
+
+    inst = Stage43b2UnionModel(value="local")
+    g = Graph()
+    g.add(
+        (
+            URIRef(inst.instance_iri),
+            URIRef(Stage43b2UnionProp.predicate_iri),
+            Literal("remote"),
+        )
+    )
+
+    decoded = inst._decode_subject_graph_data_property(
+        g, Stage43b2UnionModel.get_field_spec("value")
+    )
+
+    assert decoded == "remote"
+    assert calls["value"] >= 1
+
+
+def test_stage43b2_decode_subject_graph_container_uses_graph_objects(monkeypatch):
+    calls = {"objects": 0}
+    original = ogm_core.Graph.objects
+
+    def wrapped(self, subject=None, predicate=None, unique=False):
+        calls["objects"] += 1
+        yield from original(self, subject, predicate, unique)
+
+    monkeypatch.setattr(ogm_core.Graph, "objects", wrapped)
+
+    inst = Stage43b2DataHolder()
+    g = Graph()
+    subject = URIRef(inst.instance_iri)
+    predicate = URIRef(Stage43b2TagsProp.predicate_iri)
+    g.add((subject, predicate, Literal("remote-a")))
+    g.add((subject, predicate, Literal("remote-b")))
+
+    decoded = inst._decode_subject_graph_data_property(
+        g, Stage43b2DataHolder.get_field_spec("tags")
+    )
+
+    assert set(decoded) == {"remote-a", "remote-b"}
+    assert calls["objects"] >= 1
 
 
 def test_stage43b2_union_export_uses_rdflib_collection(monkeypatch):
