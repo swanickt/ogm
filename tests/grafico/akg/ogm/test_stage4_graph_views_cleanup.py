@@ -41,3 +41,39 @@ def test_stage43b2_graph_views_rdfs_values_do_not_use_to_set():
         Literal("comment-a"),
         Literal("comment-b"),
     }
+
+
+def test_stage43b2_graph_views_extract_rdfs_values_uses_graph_objects(monkeypatch):
+    subject_iri = "https://example.org/stage43b2_graph_views/node"
+    g = ogm_graph_views.build_subject_graph_from_mapping(
+        {
+            "rdfs_label": {"label-a", "label-b"},
+            "rdfs_comment": {"comment-a"},
+        },
+        subject_iri,
+        {},
+        f"{Stage43b2GraphViewsOntology.namespace_iri}/Node",
+    )
+
+    subject = URIRef(subject_iri)
+    calls: list[tuple[object, object, bool]] = []
+    original = g.objects
+
+    def wrapped(subject=None, predicate=None, unique=False):
+        calls.append((subject, predicate, unique))
+        yield from original(subject, predicate, unique)
+
+    monkeypatch.setattr(g, "objects", wrapped)
+
+    extracted = ogm_graph_views.extract_field_values_from_subject_graph(
+        g,
+        subject_iri,
+        {},
+    )
+
+    assert extracted["rdfs_label"] == {"label-a", "label-b"}
+    assert extracted["rdfs_comment"] == {"comment-a"}
+    assert calls == [
+        (subject, RDFS.label, False),
+        (subject, RDFS.comment, False),
+    ]

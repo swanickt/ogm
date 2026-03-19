@@ -100,6 +100,11 @@ class Stage43b2TupleHolder(GraphBaseModel):
     coords: tuple[int, int] = (1, 2)
 
 
+@Stage43b2CoreOntology.irirefs()
+class Stage43b2RdfsOnlyModel(GraphBaseModel):
+    pass
+
+
 def _object_field_spec_for_test(
     *, type_adapter, is_container=False, container_origin=None
 ):
@@ -412,6 +417,38 @@ def test_stage43b2_decode_subject_graph_container_uses_graph_objects(monkeypatch
 
     assert set(decoded) == {"remote-a", "remote-b"}
     assert calls["objects"] >= 1
+
+
+def test_stage43b2_apply_subject_graph_rdfs_values_use_graph_objects(monkeypatch):
+    inst = Stage43b2RdfsOnlyModel()
+    g = ogm_core.ogm_graph_views.build_subject_graph_from_mapping(
+        {
+            "rdfs_label": {"label-a", "label-b"},
+            "rdfs_comment": {"comment-a"},
+        },
+        inst.instance_iri,
+        {},
+        inst.rdf_type,
+    )
+
+    subject = URIRef(inst.instance_iri)
+    calls: list[tuple[object, object, bool]] = []
+    original = g.objects
+
+    def wrapped(subject=None, predicate=None, unique=False):
+        calls.append((subject, predicate, unique))
+        yield from original(subject, predicate, unique)
+
+    monkeypatch.setattr(g, "objects", wrapped)
+
+    inst._apply_subject_graph_to_local(g, flag_connect_object=False)
+
+    assert inst.rdfs_label == {"label-a", "label-b"}
+    assert inst.rdfs_comment == {"comment-a"}
+    assert calls == [
+        (subject, RDFS.label, False),
+        (subject, RDFS.comment, False),
+    ]
 
 
 def test_stage43b2_union_export_uses_rdflib_collection(monkeypatch):
