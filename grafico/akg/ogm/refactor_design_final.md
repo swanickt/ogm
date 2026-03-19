@@ -493,14 +493,12 @@ Completed in the current post-Stage-4 wave:
 Remaining targets:
 
 1. **Traversal helpers**
-   - Replace remaining hand-written `graph.triples((...))` scans where the code
-     is really asking for one of RDFLib's higher-level traversal helpers:
-     `value()`, `objects()`, `predicate_objects()`, `subject_objects()`, or
-     `triples_choices()`.
-   - The remaining candidates are narrower now: low-level blank-node closure
-     walkers (for example in scoped graph traversal) and any residual
-     singleton/object reads that still look more like graph queries than graph
-     algorithms.
+   - Code-level helper-style `graph.triples((...))` reads are now retired in
+     `grafico.akg.ogm`; the remaining call sites are documentation/test
+     references rather than production traversal logic.
+   - Any further traversal cleanup is now algorithmic rather than mechanical:
+     low-level blank-node closure walkers may still deserve review, but their
+     subject-fixed reads already delegate to RDFLib traversal helpers.
 
 2. **Term conversion**
    - Narrow `ObjectProperty._add_to_graph()` and `DatatypeProperty._add_to_graph()`
@@ -769,15 +767,16 @@ Implementation snapshot for collaborators:
   `Graph.transitive_objects()`, `KnowledgeGraph.all_triples_of_nodes()` uses
   `triples_choices()`, local data-property decode / recursive diff / codec
   extracts / `rdfs:label` + `rdfs:comment` reads now use `value()` /
-  `objects()`, `DatatypeProperty._add_to_graph()` now delegates runtime
-  literal coercion directly to `rdflib.Literal(...)`, and the degraded
+  `objects()`, `_resolve_object_property_target_class()` now reads `rdf:type`
+  through `Graph.objects(subject, RDF.type)`, `DatatypeProperty._add_to_graph()`
+  now delegates runtime literal coercion directly to `rdflib.Literal(...)`, and
+  the degraded
   `graph_diff()` path is narrowed to a warning-emitting raw triple-set fallback
   only for graphs without blank nodes.
-- The remaining RDFLib cleanup scope is now narrower: the last code-level
-  `.triples()` helper-style read is the `rdf:type` lookup inside
-  `_resolve_object_property_target_class()`, object-property write-path
-  normalization should stay thin around `URIRef(...)`, and a few low-level
-  blank-node closure walkers remain more manual than ideal. Namespace /
+- The remaining RDFLib cleanup scope is now narrower: object-property
+  write-path normalization should stay thin around `URIRef(...)`, and a few
+  low-level blank-node closure walkers remain more manual than ideal even
+  though their primitive traversal reads now use RDFLib helpers. Namespace /
   readable serialization policy is intentionally deferred out of this refactor
   wave.
 
