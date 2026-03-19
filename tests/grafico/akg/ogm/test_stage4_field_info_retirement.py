@@ -71,15 +71,16 @@ def test_stage42_get_field_spec_replaces_legacy_field_info_facade():
     assert "__field_info_cache__" not in Stage42Holder.__dict__
 
     spec = Stage42Holder.get_field_spec("children")
-    assert spec.python_type is Stage42Node
+    assert "python_type" not in type(spec).__dataclass_fields__
+    assert spec.resolved_value_type is Stage42Node
     assert spec.cardinality_min == 0
     assert math.isinf(spec.cardinality_max)
     assert spec.is_container is True
     assert spec.container_origin is list
 
     computed_spec = Stage42Computed.get_field_spec("values")
-    assert get_origin(computed_spec.python_type) is list
-    assert get_args(computed_spec.python_type) == (float,)
+    assert get_origin(computed_spec.resolved_value_type) is list
+    assert get_args(computed_spec.resolved_value_type) == (float,)
     assert computed_spec.cardinality_min == 0
     assert math.isinf(computed_spec.cardinality_max)
 
@@ -95,12 +96,14 @@ def test_stage42_field_spec_exposes_stable_shape_without_annotation_analysis():
     assert "uses_rdf_list" not in type(spec).__dataclass_fields__
     assert "uses_ndarray_codec" not in type(spec).__dataclass_fields__
     assert "object_target_cls" not in type(spec).__dataclass_fields__
+    assert "python_type" not in type(spec).__dataclass_fields__
     assert spec.is_container is True
     assert spec.codec_kind == "object"
     assert spec.ndarray_annotation is None
     assert spec.container_origin is list
     assert spec.element_annotation is Stage42Node
     assert spec.object_target_cls is Stage42Node
+    assert spec.resolved_value_type is Stage42Node
     assert spec.union_member_annotations == ()
 
     assert not hasattr(union_spec, "annotation_analysis")
@@ -116,8 +119,8 @@ def test_stage42_canonical_field_spec_still_resolves_after_unpack_helper_removal
     spec = Stage42Holder._build_field_spec("children")
     computed_spec = Stage42Computed._build_field_spec("values")
 
-    assert spec.python_type is Stage42Node
-    assert get_origin(computed_spec.python_type) is list
+    assert spec.resolved_value_type is Stage42Node
+    assert get_origin(computed_spec.resolved_value_type) is list
 
 
 def test_stage42_core_schema_translator_handles_nested_annotated_container():

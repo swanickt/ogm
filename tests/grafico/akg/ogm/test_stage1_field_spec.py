@@ -105,7 +105,8 @@ def test_stage1_get_field_spec_for_declared_fields():
     assert name_spec.field_name == "name"
     assert name_spec.property_iri == Stage1NameProp.predicate_iri
     assert name_spec.property_kind == "data"
-    assert name_spec.python_type is str
+    assert "python_type" not in type(name_spec).__dataclass_fields__
+    assert name_spec.resolved_value_type is str
     assert name_spec.cardinality_min == 1
     assert name_spec.cardinality_max == 1
     assert name_spec.is_computed is False
@@ -119,7 +120,7 @@ def test_stage1_get_field_spec_for_declared_fields():
     assert children_spec.codec_kind == "object"
     assert children_spec.ndarray_annotation is None
     assert children_spec.container_origin is list
-    assert children_spec.python_type is Stage1Child
+    assert children_spec.resolved_value_type is Stage1Child
     assert children_spec.object_target_cls is Stage1Child
     assert children_spec.cardinality_min == 0
     assert children_spec.cardinality_max == float("inf")
@@ -146,8 +147,8 @@ def test_stage1_get_field_spec_for_computed_field():
     assert spec.property_kind == "data"
     assert spec.is_container is True
     assert spec.container_origin is list
-    assert get_origin(spec.python_type) is list
-    assert get_args(spec.python_type) == (float,)
+    assert get_origin(spec.resolved_value_type) is list
+    assert get_args(spec.resolved_value_type) == (float,)
     assert spec.cardinality_min == 0
     assert spec.cardinality_max == float("inf")
     assert spec.type_adapter.validate_python([1, 2.5]) == [1.0, 2.5]
