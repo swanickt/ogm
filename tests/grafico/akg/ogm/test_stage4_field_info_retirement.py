@@ -27,6 +27,9 @@ Stage42ChildrenProp = ObjectProperty.create_from_base(
 Stage42ComputedProp = DatatypeProperty.create_from_base(
     "Stage42ComputedProp", Stage42Ontology
 )
+Stage42UnionProp = DatatypeProperty.create_from_base(
+    "Stage42UnionProp", Stage42Ontology
+)
 
 
 @Stage42Ontology.irirefs()
@@ -47,6 +50,11 @@ class Stage42Computed(GraphBaseModel):
     @property
     def values(self) -> list[float]:
         return self._values
+
+
+@Stage42Ontology.irirefs(status=Stage42UnionProp)
+class Stage42UnionHolder(GraphBaseModel):
+    status: str | int | bool
 
 
 def test_stage42_public_unpack_helpers_removed_from_utils():
@@ -74,6 +82,21 @@ def test_stage42_get_field_spec_replaces_legacy_field_info_facade():
     assert get_args(computed_spec.python_type) == (float,)
     assert computed_spec.cardinality_min == 0
     assert math.isinf(computed_spec.cardinality_max)
+
+
+def test_stage42_field_spec_exposes_stable_shape_without_annotation_analysis():
+    spec = Stage42Holder.get_field_spec("children")
+    union_spec = Stage42UnionHolder.get_field_spec("status")
+
+    assert not hasattr(spec, "annotation_analysis")
+    assert spec.is_container is True
+    assert spec.container_origin is list
+    assert spec.element_annotation is Stage42Node
+    assert spec.union_member_annotations == ()
+
+    assert not hasattr(union_spec, "annotation_analysis")
+    assert union_spec.is_container is False
+    assert union_spec.union_member_annotations == (str, int, bool)
 
 
 def test_stage42_canonical_field_spec_still_resolves_after_unpack_helper_removal():
