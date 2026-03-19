@@ -1242,7 +1242,7 @@ field name -> ResolvedFieldSpec -> codec -> TypeAdapter validation -> assign/exp
 - **Memory growth:** per-field `TypeAdapter` and `ResolvedFieldSpec` caching
   should not produce pathological class-load memory growth for large ontologies.
 
-#### Current baseline snapshot (2026-03-18, pre-split harness)
+#### Historical baseline snapshot (2026-03-18, pre-split harness)
 
 The following formal baseline was generated on a local development machine
 with:
@@ -1264,6 +1264,43 @@ comparisons against newer runs should prefer the new split-cold report format.
 | `recursive_pull_round_trip` | 22.016 | 21.537 | 25.341 | 20.946 | 36.397 |
 | `recursive_diff` | 37.113 | 23.219 | 41.801 | 21.931 | 42.388 |
 | `ontology_export` | 4.438 | 4.011 | 4.331 | 3.865 | 4.377 |
+
+#### Current baseline snapshot (2026-03-19, split-cold harness)
+
+The current formal baseline was generated on the same development machine
+with:
+
+```bash
+./.venv/bin/python -m evals.ogm.timing_baseline --warmup 5 --iterations 25 --fresh-process-runs 3
+```
+
+These numbers are the median aggregate from three fresh-process benchmark runs
+after splitting cold-path reporting into backend/parser startup cost
+(`backend-cold`) and OGM/model-spec first-call cost (`ogm-cold`). This is the
+active baseline for same-machine regression checks.
+
+| case | backend-cold ms | ogm-cold ms | warm p50 ms | warm p95 ms | warm min ms | warm max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `scalar_round_trip` | 43.871 | 5.138 | 3.513 | 4.102 | 3.183 | 17.140 |
+| `tuple_round_trip` | 47.196 | 8.299 | 6.752 | 7.699 | 6.416 | 7.909 |
+| `ndarray_round_trip` | 41.362 | 4.365 | 2.768 | 3.229 | 2.621 | 3.348 |
+| `recursive_pull_round_trip` | 57.329 | 21.423 | 18.163 | 20.727 | 17.469 | 33.695 |
+| `recursive_diff` | 60.903 | 35.624 | 19.698 | 29.364 | 19.011 | 35.712 |
+| `ontology_export` | `n/a` | 4.430 | 0.305 | 0.464 | 0.275 | 0.865 |
+
+Interpretation for this snapshot:
+
+- `backend-cold` is now clearly separated from OGM costs. The `41-61 ms`
+  range across rdflib-backed cases is backend/parser startup churn, not a
+  signal that the OGM refactor made steady-state mapped-field work slower.
+- `ogm-cold` is the refactor-sensitive cold number. The current snapshot keeps
+  simple round trips low (`5.138 ms` scalar, `4.365 ms` ndarray) and reserves
+  higher cold costs for the recursive cases that rebuild more object graph
+  state.
+- Warm-path numbers remain healthy. Compared with the historical pre-split
+  snapshot above, `recursive_pull_round_trip`, `recursive_diff`, and
+  `ontology_export` are materially faster on the warm path, while
+  `scalar_round_trip` and `ndarray_round_trip` stay in the same range.
 
 ### 8.6 Suggested implementation checkpoints
 
