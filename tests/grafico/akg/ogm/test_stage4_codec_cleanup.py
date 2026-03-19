@@ -1,11 +1,16 @@
 from __future__ import annotations
 
-from rdflib import Graph, URIRef
+from rdflib import Graph, Literal, URIRef
 from rdflib.collection import Collection
 from rdflib.namespace import RDF
 
 import grafico.akg.ogm.utils as ogm_utils
-from grafico.akg.ogm.codecs import ObjectReferenceCodec, TupleRdfListCodec
+from grafico.akg.ogm.codecs import (
+    LiteralValueCodec,
+    NDArrayCodec,
+    ObjectReferenceCodec,
+    TupleRdfListCodec,
+)
 from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 
 
@@ -36,6 +41,72 @@ def _tuple_field_spec_for_test():
     )
 
 
+def _object_field_spec_for_test():
+    return ResolvedFieldSpec(
+        field_name="children",
+        property_iri="https://example.org/stage43b2_codec/children",
+        property_kind="object",
+        property_cls=None,
+        object_target_classes=(),
+        ndarray_annotation=None,
+        is_computed=False,
+        is_optional=False,
+        container_origin=list,
+        element_annotation=str,
+        resolved_value_type=str,
+        cardinality_min=0,
+        cardinality_max=float("inf"),
+        constraint_metadata=(),
+        union_member_annotations=(),
+        codec_kind="object",
+        type_adapter=None,
+    )
+
+
+def _literal_field_spec_for_test():
+    return ResolvedFieldSpec(
+        field_name="tags",
+        property_iri="https://example.org/stage43b2_codec/tags",
+        property_kind="data",
+        property_cls=None,
+        object_target_classes=(),
+        ndarray_annotation=None,
+        is_computed=False,
+        is_optional=False,
+        container_origin=set,
+        element_annotation=str,
+        resolved_value_type=str,
+        cardinality_min=0,
+        cardinality_max=float("inf"),
+        constraint_metadata=(),
+        union_member_annotations=(),
+        codec_kind="literal",
+        type_adapter=None,
+    )
+
+
+def _ndarray_field_spec_for_test():
+    return ResolvedFieldSpec(
+        field_name="array",
+        property_iri="https://example.org/stage43b2_codec/array",
+        property_kind="data",
+        property_cls=None,
+        object_target_classes=(),
+        ndarray_annotation=object(),
+        is_computed=False,
+        is_optional=False,
+        container_origin=None,
+        element_annotation=None,
+        resolved_value_type=object,
+        cardinality_min=0,
+        cardinality_max=1,
+        constraint_metadata=(),
+        union_member_annotations=(),
+        codec_kind="ndarray",
+        type_adapter=None,
+    )
+
+
 def test_stage43b2_object_reference_codec_does_not_use_to_set(monkeypatch):
     def _raise_on_to_set(_value):
         raise AssertionError("ObjectReferenceCodec should normalize values locally")
@@ -62,6 +133,93 @@ def test_stage43b2_object_reference_codec_does_not_use_to_set(monkeypatch):
         URIRef("https://example.org/stage43b2_codec/child-a"),
         URIRef("https://example.org/stage43b2_codec/child-b"),
     }
+
+
+def test_stage43b2_object_reference_codec_extract_uses_graph_objects(monkeypatch):
+    g = Graph()
+    subject = URIRef("https://example.org/stage43b2_codec/subject")
+    predicate = URIRef("https://example.org/stage43b2_codec/predicate")
+    g.add((subject, predicate, URIRef("https://example.org/stage43b2_codec/child-a")))
+    g.add((subject, predicate, URIRef("https://example.org/stage43b2_codec/child-b")))
+
+    calls: list[tuple[object, object, bool]] = []
+    original = g.objects
+
+    def wrapped(subject=None, predicate=None, unique=False):
+        calls.append((subject, predicate, unique))
+        yield from original(subject, predicate, unique)
+
+    monkeypatch.setattr(g, "objects", wrapped)
+
+    extracted = ObjectReferenceCodec().extract_subject_value(
+        g,
+        subject,
+        predicate,
+        _object_field_spec_for_test(),
+    )
+
+    assert extracted == {
+        "https://example.org/stage43b2_codec/child-a",
+        "https://example.org/stage43b2_codec/child-b",
+    }
+    assert calls == [(subject, predicate, False)]
+
+
+def test_stage43b2_literal_codec_extract_uses_graph_objects(monkeypatch):
+    g = Graph()
+    subject = URIRef("https://example.org/stage43b2_codec/subject")
+    predicate = URIRef("https://example.org/stage43b2_codec/predicate")
+    g.add((subject, predicate, Literal("alpha")))
+    g.add((subject, predicate, Literal("beta")))
+
+    calls: list[tuple[object, object, bool]] = []
+    original = g.objects
+
+    def wrapped(subject=None, predicate=None, unique=False):
+        calls.append((subject, predicate, unique))
+        yield from original(subject, predicate, unique)
+
+    monkeypatch.setattr(g, "objects", wrapped)
+
+    extracted = LiteralValueCodec().extract_subject_value(
+        g,
+        subject,
+        predicate,
+        _literal_field_spec_for_test(),
+    )
+
+    assert extracted == {"alpha", "beta"}
+    assert calls == [(subject, predicate, False)]
+
+
+def test_stage43b2_ndarray_codec_extract_uses_graph_objects(monkeypatch):
+    g = Graph()
+    subject = URIRef("https://example.org/stage43b2_codec/subject")
+    predicate = URIRef("https://example.org/stage43b2_codec/predicate")
+    ndarray_literal = Literal(
+        "[1, 2, 3]",
+        datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI,
+    )
+    g.add((subject, predicate, ndarray_literal))
+
+    calls: list[tuple[object, object, bool]] = []
+    original = g.objects
+
+    def wrapped(subject=None, predicate=None, unique=False):
+        calls.append((subject, predicate, unique))
+        yield from original(subject, predicate, unique)
+
+    monkeypatch.setattr(g, "objects", wrapped)
+
+    extracted = NDArrayCodec().extract_subject_value(
+        g,
+        subject,
+        predicate,
+        _ndarray_field_spec_for_test(),
+    )
+
+    assert extracted == {ndarray_literal}
+    assert calls == [(subject, predicate, False)]
 
 
 def test_stage43b2_tuple_codec_local_pull_uses_graph_value_and_items(monkeypatch):
