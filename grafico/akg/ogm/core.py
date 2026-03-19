@@ -121,6 +121,22 @@ T = TypeVar("T")
 """ A type variable to represent any type in Python. This is used as placeholder for any concept in the ontologies. """
 
 
+def _iter_object_property_values(value: Any) -> tuple[Any, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, (set, frozenset)):
+        return tuple(value)
+    if isinstance(value, (list, tuple)):
+        return tuple(value)
+    try:
+        if not value:
+            return ()
+    except (TypeError, ValueError):
+        # Ambiguous truthiness should still be treated as a singleton here.
+        pass
+    return (value,)
+
+
 def _merge_constraint_metadata(*groups: list[Any]) -> list[Any]:
     merged: list[Any] = []
     for group in groups:
@@ -2300,11 +2316,7 @@ Inherits from: GraphBaseModel
                 if c_tp is None:
                     continue
                 existing_values = getattr(inst, op_dct["field"])
-                existing_values = (
-                    ogm_utils.to_set(existing_values)
-                    if existing_values is not None
-                    else set()
-                )
+                existing_values = set(_iter_object_property_values(existing_values))
                 # Also pull objects that are only connected in local Python state
                 # but are absent from the remote edge set. That keeps related
                 # objects' caches accurate after the parent object is refreshed.
@@ -2850,9 +2862,7 @@ Inherits from: GraphBaseModel
             prop = KnowledgeGraph.property_lookup[prop_iri]
             if issubclass(prop, ObjectProperty):
                 field_value = getattr(self, f)
-                objs = (
-                    ogm_utils.to_set(field_value) if field_value is not None else set()
-                )
+                objs = _iter_object_property_values(field_value)
                 for o in objs:
                     if (
                         isinstance(o, GraphBaseModel)
@@ -3221,9 +3231,7 @@ Inherits from: GraphBaseModel
                     continue
                 # union of current and cached child IRIs
                 field_value = getattr(self, f)
-                current_vals = (
-                    ogm_utils.to_set(field_value) if field_value is not None else set()
-                )
+                current_vals = _iter_object_property_values(field_value)
                 current_iris: Set[str] = set()
                 for v in current_vals:
                     # Handle either object instances with instance_iri or raw IRI strings
@@ -3300,7 +3308,7 @@ Inherits from: GraphBaseModel
             if not prop or not issubclass(prop, ObjectProperty):
                 continue
             field_value = getattr(self, f)
-            objs = ogm_utils.to_set(field_value) if field_value is not None else set()
+            objs = _iter_object_property_values(field_value)
             for o in objs:
                 if isinstance(o, GraphBaseModel):
                     # only traverse into non-shallow children

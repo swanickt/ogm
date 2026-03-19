@@ -549,6 +549,13 @@ Implementation snapshot for collaborators:
   references locally in the codec, removing another low-risk `to_set()` call
   site from the shared encode boundary while leaving the remaining
   ndarray-sensitive `core.py` reconciliation/diff paths untouched.
+- A third Stage 4.3b2b slice is now also implemented in the working tree:
+  object-property-only loops in `core.py` such as `_materialize_graph()`,
+  `_create_cache()`, `_collect_diff_to_graph()`, and the existing-instance
+  pull reconciliation path now iterate through a local object-property helper
+  instead of `utils.to_set()`. This trims another batch of low-risk
+  `to_set()` call sites from object recursion while leaving the generic
+  set-based reconciliation logic unchanged.
 - `to_set()` simplification and broad exception narrowing are still pending.
   `to_set()` was not reduced in this slice because there are still
   reconciliation/diff call sites in `core.py` that would need to move off
@@ -582,8 +589,12 @@ Validation snapshot as of 2026-03-19:
   → `1 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_codec_cleanup.py -q`
   → `1 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage4_core_cleanup.py -q`
+  → `1 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_ogm.py -k 'subclassing_object_property or subclassing_data_property or subclassing_transitive_property or cls_rdfs_comment_label' -q`
   → `4 passed, 59 deselected`
+- `uv run pytest tests/grafico/akg/ogm/test_diff_recursion.py tests/grafico/akg/ogm/test_ogm.py -k '_materialize_graph or collect_diff_to_graph' -q`
+  → `1 passed, 64 deselected`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_utils_cleanup.py -q`
   → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_py_ndarray.py -k "is_ndarray_annotation" -q`
