@@ -255,6 +255,16 @@ class TupleRdfListCodec:
         elem_type = self._tuple_element_type(spec)
         return tuple(self._coerce_tuple_item(value, elem_type) for value in values)
 
+    def _is_rdf_list_head(self, g: Graph, node: Any) -> bool:
+        if node is None:
+            return False
+        if node == RDF.nil or isinstance(node, BNode):
+            return True
+        # Some stores may use a URIRef list head instead of a blank node.
+        return (
+            g.value(node, RDF.first) is not None or g.value(node, RDF.rest) is not None
+        )
+
     def decode_pulled_values(
         self,
         spec: ResolvedFieldSpec,
@@ -271,10 +281,9 @@ class TupleRdfListCodec:
         if graph is not None and subject_iri is not None and predicate_iri is not None:
             subject = URIRef(ogm_utils.trim_iri(subject_iri))
             predicate = URIRef(ogm_utils.trim_iri(predicate_iri))
-            heads = [obj for _, _, obj in graph.triples((subject, predicate, None))]
-            if heads:
-                head = heads[0]
-                if isinstance(head, BNode) or head == RDF.nil:
+            head = graph.value(subject, predicate)
+            if head is not None:
+                if self._is_rdf_list_head(graph, head):
                     return self._coerce_tuple_items(
                         self.decode_list_head(graph, head), spec
                     )
@@ -388,24 +397,9 @@ class TupleRdfListCodec:
     def decode_list_head(self, g: Graph, head: Any) -> tuple[Any, ...]:
         if head is None or head == RDF.nil:
             return tuple()
-        try:
-            return tuple(_iter_python_values(Collection(g, head)))
-        except Exception:
-            values: list[Any] = []
-            node = head
-            seen: set[Any] = set()
-            while node and node != RDF.nil and node not in seen:
-                seen.add(node)
-                first = g.value(node, RDF.first)
-                if first is not None:
-                    try:
-                        values.append(first.toPython())
-                    except Exception:
-                        values.append(first)
-                node = g.value(node, RDF.rest)
-                if node is None:
-                    break
-            return tuple(values)
+        # Graph.items() is rdflib's built-in RDF list reader. Keeping tuple
+        # decoding on that path avoids maintaining a parallel first/rest walker.
+        return tuple(_iter_python_values(g.items(head)))
 
     def encode_list(
         self,
@@ -429,11 +423,10 @@ class TupleRdfListCodec:
         predicate: URIRef,
         spec: ResolvedFieldSpec,
     ) -> Any:
-        heads = [obj for _, _, obj in g.triples((subject, predicate, None))]
-        if not heads:
+        head = g.value(subject, predicate)
+        if head is None:
             return MISSING
-        head = heads[0]
-        if isinstance(head, BNode) or head == RDF.nil:
+        if self._is_rdf_list_head(g, head):
             return self.decode_list_head(g, head)
         try:
             return (head.toPython(),)
