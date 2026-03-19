@@ -285,22 +285,8 @@ def _translate_literal_expected(
 ) -> tuple[type, Any]:
     if not expected:
         raise UnsupportedFieldTypeError(field_name, expected, "Empty Literal")
-    base_types = {type(value) for value in expected}
-    if base_types <= {bool}:
-        base_type = bool
-    elif base_types <= {str}:
-        base_type = str
-    elif base_types <= {int} or base_types <= {bool, int}:
-        base_type = int
-    elif base_types <= {float}:
-        base_type = float
-    else:
-        raise UnsupportedFieldTypeError(
-            field_name,
-            expected,
-            "Literal must be homogeneous of str/int/float/bool",
-        )
-    return base_type, ogm_utils.EnumConstraint(expected)
+    literal_annotation = TypingLiteral.__getitem__(tuple(expected))
+    return ogm_utils.process_literal_annotation(literal_annotation, field_name)
 
 
 def _select_structural_inner_schema(schema: dict[str, Any]) -> dict[str, Any] | None:

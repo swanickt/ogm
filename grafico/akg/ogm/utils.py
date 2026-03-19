@@ -146,15 +146,35 @@ AKG_NDARRAY_DATATYPE_IRI = rdflib.URIRef(
 
 def is_ndarray_annotation(ann: Any) -> bool:
     """Return True for genuine NDArray annotations, including Optional/Annotated wrappers."""
-    if get_origin(ann) is Annotated:
-        ann = get_args(ann)[0]
+    return bool(_collect_ndarray_annotation_candidates(ann))
 
-    if introspection.is_union_origin(get_origin(ann)):
-        return any(
-            is_ndarray_annotation(a) for a in get_args(ann) if a is not type(None)
-        )
 
-    return isinstance(ann, NDArrayMeta) or ann is NDArray or ann is np.ndarray
+def _collect_ndarray_annotation_candidates(ann: Any) -> Tuple[Any, ...]:
+    candidates: list[Any] = []
+
+    def visit(current: Any) -> None:
+        if get_origin(current) is Annotated:
+            args = get_args(current) or ()
+            if args:
+                visit(args[0])
+            return
+
+        if introspection.is_union_origin(get_origin(current)):
+            for arg in get_args(current):
+                if arg is type(None):
+                    continue
+                visit(arg)
+            return
+
+        if (
+            isinstance(current, NDArrayMeta)
+            or current is NDArray
+            or current is np.ndarray
+        ) and current not in candidates:
+            candidates.append(current)
+
+    visit(ann)
+    return tuple(candidates)
 
 
 def parse_ndarray_annotation(
@@ -165,20 +185,11 @@ def parse_ndarray_annotation(
     shape_spec: tuple of shape elements (may include symbolic strings) or None
     dtype_spec: numpy dtype object or Python type / None
     """
-    if not is_ndarray_annotation(ann):
+    candidates = _collect_ndarray_annotation_candidates(ann)
+    if not candidates:
         return None, None
     try:
-        # Unwrap Annotated -> first arg
-        if get_origin(ann) is Annotated:
-            ann = get_args(ann)[0]
-        # Unwrap Optional/Union by selecting first NDArray-like member
-        if get_origin(ann) is Union:
-            for a in get_args(ann):
-                if a is type(None):
-                    continue
-                if is_ndarray_annotation(a):
-                    ann = a
-                    break
+        ann = candidates[0]
 
         # Direct NDArrayMeta path: parameterised NDArray objects carry __args__ = (ShapeSpec, DTypeSpec)
         if isinstance(ann, NDArrayMeta):  # type: ignore[name-defined]
@@ -322,23 +333,11 @@ def validate_ndarray_shape_dtype(arr: np.ndarray, ann: Any) -> None:  # type: ig
     if not is_ndarray_annotation(ann):
         return
 
-    # Unwrap Annotated / Optional[NDArray]/Union[...] to find the NDArray spec object
-    target = ann
-    origin = get_origin(target)
-    if origin is Annotated:
-        target = get_args(target)[0]
-        origin = get_origin(target)
-
-    # Collect candidate NDArrayMeta validators (support Union of NDArray variants)
-    candidates: list[Any] = []
-    if get_origin(target) is Union:
-        for a in get_args(target):
-            if a is type(None):  # Optional component
-                continue
-            if isinstance(a, NDArrayMeta):
-                candidates.append(a)
-    elif isinstance(target, NDArrayMeta):  # single NDArray spec
-        candidates.append(target)
+    candidates = [
+        candidate
+        for candidate in _collect_ndarray_annotation_candidates(ann)
+        if isinstance(candidate, NDArrayMeta)
+    ]
 
     if not candidates:
         return  # no concrete NDArray meta to validate against
