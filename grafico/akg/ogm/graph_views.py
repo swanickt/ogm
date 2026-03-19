@@ -62,8 +62,8 @@ def scope_graph_for_depth(g: Graph, root_iri: str, recursive_depth: int) -> Grap
             if not isinstance(bn, BNode) or bn in visited_bnodes:
                 continue
             visited_bnodes.add(bn)
-            for s, p, o in g.triples((bn, None, None)):
-                scoped.add((s, p, o))
+            for p, o in g.predicate_objects(bn):
+                scoped.add((bn, p, o))
                 if isinstance(o, BNode):
                     stack.append(o)
 
@@ -74,8 +74,8 @@ def scope_graph_for_depth(g: Graph, root_iri: str, recursive_depth: int) -> Grap
     while current_level:
         next_level: Set[URIRef] = set()
         for s in current_level:
-            for _s, p, o in g.triples((s, None, None)):
-                scoped.add((_s, p, o))
+            for p, o in g.predicate_objects(s):
+                scoped.add((s, p, o))
                 if isinstance(o, BNode):
                     include_bnode_closure(o)
                 elif isinstance(o, URIRef):
