@@ -418,7 +418,10 @@ class NDArrayCodec:
         if len(values) == 1 and isinstance(values[0], str):
             try:
                 decoded = ogm_utils.decode_ndarray(values[0])
-                ogm_utils.validate_ndarray_shape_dtype(decoded, spec.runtime_annotation)
+                if spec.ndarray_annotation is not None:
+                    ogm_utils.validate_ndarray_shape_dtype(
+                        decoded, spec.ndarray_annotation
+                    )
                 return decoded
             except ValueError:
                 # Keep the raw JSON string when decode/validation fails so the

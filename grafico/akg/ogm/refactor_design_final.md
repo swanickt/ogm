@@ -89,7 +89,7 @@ class ResolvedFieldSpec:
     field_name: str
     property_iri: str
     property_kind: Literal["object", "data"]
-    runtime_annotation: Any
+    ndarray_annotation: Any | None      # only used by NDArray shape/dtype validation
     is_computed: bool
     is_optional: bool
     container_origin: type | None       # list, set, frozenset, tuple, or None
@@ -118,8 +118,8 @@ implementation artifacts.
 Two concrete examples show the current redundancy:
 
 - For a simple required object property such as `ConceptualAtoms.xyz`,
-  `runtime_annotation`, `element_annotation`, `python_type`, and
-  `object_target_cls` all collapse to the same target class.
+  `element_annotation`, `python_type`, and `object_target_cls` all collapse to
+  the same target class.
 - For an optional NDArray data property such as `ConceptualAtoms.pbc`,
   `container_origin=None`, `codec_kind="ndarray"`, and
   `union_member_annotations=(NDArray[...],)` coexist even though codec choice
@@ -136,7 +136,7 @@ Planned field categories:
   container_origin is not None`, and `codec_kind` now carries the single codec
   discriminator that used to be split across `uses_rdf_list` and
   `uses_ndarray_codec`.
-- **Candidates to rename or narrow:** `runtime_annotation` and `python_type`.
+- **Candidates to rename or narrow:** `python_type`.
 
 Concrete slimming plan:
 
@@ -147,9 +147,9 @@ Concrete slimming plan:
    stored separately.
 3. Codec selection now lives on one explicit discriminator:
    `codec_kind in {"object", "literal", "tuple_rdf_list", "ndarray"}`.
-4. Narrow `runtime_annotation` to the actual remaining validation need instead
-   of carrying a broad rebuilt annotation indefinitely. Today its only active
-   semantic use is NDArray shape/dtype validation.
+4. The old broad `runtime_annotation` slot has been replaced with
+   `ndarray_annotation`, which is only populated for NDArray-backed fields and
+   only used by shape/dtype validation.
 5. Rename `python_type` to reflect its real role. It is no longer always a
    Python runtime type; for some data properties it is closer to a resolved
    export/range type.
@@ -328,8 +328,8 @@ document.
 - `LiteralValueCodec.decode_pulled_values()` still hand-casts based on
   `spec.python_type` before `TypeAdapter` validation, so `Union` / `Literal`
   semantics are not yet fully owned by Pydantic.
-- `TupleRdfListCodec` still derives tuple element details from
-  `runtime_annotation`, so the codec contract is not yet fully closed over the
+- `TupleRdfListCodec` still derives tuple element details from annotation-level
+  shape metadata, so the codec contract is not yet fully closed over the
   resolved spec.
 
 ---
@@ -530,10 +530,11 @@ Implementation snapshot for collaborators:
   the data-property branch of `_apply_subject_graph_to_local()` now decodes via
   `_decode_subject_graph_data_property()` plus `select_field_codec(spec)`, then
   validates/coerces via `spec.type_adapter` before assignment.
-- `ResolvedFieldSpec.runtime_annotation` for declared model fields now comes
-  from `FieldInfo.rebuild_annotation()` when available, so
-  `TypeAdapter`-based apply-time validation keeps `Annotated[..., Field(...)]`
-  constraints such as `gt` and `min_length`.
+- `_build_field_spec()` still uses `FieldInfo.rebuild_annotation()` locally
+  when available, so `TypeAdapter`-based apply-time validation keeps
+  `Annotated[..., Field(...)]` constraints such as `gt` and `min_length`
+  without forcing every non-NDArray field spec to cache the full rebuilt
+  annotation.
 - A dedicated Stage 3.2a regression suite now exists at
   `tests/grafico/akg/ogm/test_stage3_apply_type_adapter.py`, covering
   apply-time validation for `Literal[...]` and `Annotated[..., Field(...)]`
@@ -767,8 +768,8 @@ Audit findings:
      owns generic `Union` / `Literal` semantics.
 
 3. The codec/spec contract is still partially open.
-   - `TupleRdfListCodec` still recovers tuple args and element types from
-     `runtime_annotation` rather than consuming a fully resolved spec contract.
+   - `TupleRdfListCodec` still recovers tuple args and element types from raw
+     annotation metadata rather than consuming a fully resolved spec contract.
    - `_decode_subject_graph_data_property()` still needs a local
      `_LocalGraphQueryClient` adapter to call the pull-time codec API, which is
      a sign that transport concerns are still mixed into the codec boundary.
@@ -789,7 +790,7 @@ Required follow-up tasks:
      `ResolvedFieldSpec.codec_kind == "tuple_rdf_list"`.
    - Move any remaining tuple metadata needed by codecs/export onto
      `ResolvedFieldSpec` so tuple codecs no longer inspect
-     `runtime_annotation`.
+     raw tuple annotation metadata.
 
 2. Tighten the literal decode contract.
    - `LiteralValueCodec.decode_pulled_values()` should decode RDF terms to raw

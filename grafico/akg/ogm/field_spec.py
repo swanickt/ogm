@@ -13,7 +13,7 @@ class ResolvedFieldSpec:
     field_name: str
     property_iri: str
     property_kind: Literal["object", "data"]
-    runtime_annotation: Any
+    ndarray_annotation: Any | None
     is_computed: bool
     is_optional: bool
     container_origin: type | None

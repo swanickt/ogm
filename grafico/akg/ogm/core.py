@@ -1808,7 +1808,7 @@ Inherits from: GraphBaseModel
             field_name=field_name,
             property_iri=prop_iri,
             property_kind=property_kind,
-            runtime_annotation=runtime_annotation,
+            ndarray_annotation=adapter_target if analysis.is_ndarray else None,
             is_computed=is_computed,
             is_optional=bool(analysis.is_optional),
             container_origin=analysis.container_origin,
