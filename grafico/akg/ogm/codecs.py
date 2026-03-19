@@ -94,11 +94,9 @@ class ObjectReferenceCodec:
         predicate: URIRef,
         spec: ResolvedFieldSpec,
     ) -> set[str]:
-        iris: set[str] = set()
-        for _, _, obj in g.triples((subject, predicate, None)):
-            if isinstance(obj, URIRef):
-                iris.add(str(obj))
-        return iris
+        return {
+            str(obj) for obj in g.objects(subject, predicate) if isinstance(obj, URIRef)
+        }
 
     def encode_subject_value(
         self,
@@ -139,7 +137,7 @@ class LiteralValueCodec:
         spec: ResolvedFieldSpec,
     ) -> set[Any]:
         values: set[Any] = set()
-        for _, _, obj in g.triples((subject, predicate, None)):
+        for obj in g.objects(subject, predicate):
             try:
                 values.add(obj.toPython())
             except AttributeError:
@@ -437,7 +435,7 @@ class NDArrayCodec:
         spec: ResolvedFieldSpec,
     ) -> set[Any]:
         values: set[Any] = set()
-        for _, _, obj in g.triples((subject, predicate, None)):
+        for obj in g.objects(subject, predicate):
             try:
                 if getattr(obj, "datatype", None) == ogm_utils.AKG_NDARRAY_DATATYPE_IRI:
                     values.add(obj)
