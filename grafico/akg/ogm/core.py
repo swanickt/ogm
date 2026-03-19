@@ -600,12 +600,12 @@ class KnowledgeGraph(BaseModel):
         source_g = cls.graph()
         result_g = Graph()
 
-        # add triples to result_graph
-        for iri in iris:
-            for triple in source_g.triples((iri, None, None)):
-                result_g.add(triple)
-            for triple in source_g.triples((None, None, iri)):
-                result_g.add(triple)
+        # Batched subject/object lookups keep the intent aligned with RDFLib's
+        # public graph API instead of manually looping over one node at a time.
+        for triple in source_g.triples_choices((iris, None, None)):
+            result_g.add(triple)
+        for triple in source_g.triples_choices((None, None, iris)):
+            result_g.add(triple)
         return result_g
 
     @classmethod
@@ -3583,7 +3583,13 @@ Inherits from: GraphBaseModel
 
         s = URIRef(self.instance_iri)
         pred = URIRef(spec.property_iri)
-        objects = [o for _, _, o in g.triples((s, pred, None))]
+
+        if spec.codec_kind in {"ndarray", "tuple_rdf_list"} or not spec.is_container:
+            first_object = g.value(s, pred, any=False)
+            objects = [] if first_object is None else [first_object]
+        else:
+            objects = list(g.objects(s, pred))
+
         if not objects:
             return ogm_codecs.MISSING
 
