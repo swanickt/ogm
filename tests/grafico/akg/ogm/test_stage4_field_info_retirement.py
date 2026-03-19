@@ -90,6 +90,7 @@ def test_stage42_field_spec_exposes_stable_shape_without_annotation_analysis():
 
     assert not hasattr(spec, "annotation_analysis")
     assert not hasattr(spec, "declared_annotation")
+    assert "is_container" not in type(spec).__dataclass_fields__
     assert spec.is_container is True
     assert spec.container_origin is list
     assert spec.element_annotation is Stage42Node
