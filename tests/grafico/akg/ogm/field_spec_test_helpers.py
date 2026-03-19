@@ -33,7 +33,7 @@ def unpack_field_info_via_field_spec(field_name: str, field_info: FieldInfo):
 
     spec = temp_cls._build_field_spec(field_name)
     return (
-        spec.python_type,
+        spec.resolved_value_type,
         spec.cardinality_min,
         spec.cardinality_max,
         list(spec.constraint_metadata),

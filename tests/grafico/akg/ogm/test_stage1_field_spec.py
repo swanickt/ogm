@@ -161,7 +161,7 @@ def test_stage1_get_field_specs_expose_canonical_values():
     assert specs["name"] is Stage1Model.get_field_spec("name")
 
     spec = specs["children"]
-    assert spec.python_type is Stage1Child
+    assert spec.resolved_value_type is Stage1Child
     assert spec.cardinality_min == 0
     assert spec.cardinality_max == float("inf")
     assert spec.is_container is True
@@ -187,7 +187,7 @@ def test_stage1_ensure_model_ready_rebuilds_once(monkeypatch):
 
     assert calls["count"] == 1
     assert calls["kwargs"] == [{"force": True}]
-    assert Stage1Model.get_field_spec("name").python_type is str
+    assert Stage1Model.get_field_spec("name").resolved_value_type is str
 
 
 def test_stage1_dynamic_create_model_get_field_spec():
@@ -204,7 +204,7 @@ def test_stage1_dynamic_create_model_get_field_spec():
     assert isinstance(spec, ResolvedFieldSpec)
     assert spec.field_name == "dyn_name"
     assert spec.property_iri == DynStage1Prop.predicate_iri
-    assert spec.python_type is str
+    assert spec.resolved_value_type is str
     assert spec.is_optional is True
     assert spec.cardinality_min == 0
     assert spec.cardinality_max == 1
@@ -221,8 +221,8 @@ def test_stage1_inherited_forward_ref_resolves_for_subclass_field_lookup():
     assert child_spec.property_kind == "object"
     assert parent_spec.object_target_cls is Stage1InheritedForwardTarget
     assert child_spec.object_target_cls is Stage1InheritedForwardTarget
-    assert parent_spec.python_type is Stage1InheritedForwardTarget
-    assert child_spec.python_type is Stage1InheritedForwardTarget
+    assert parent_spec.resolved_value_type is Stage1InheritedForwardTarget
+    assert child_spec.resolved_value_type is Stage1InheritedForwardTarget
     assert parent_spec.cardinality_min == 0
     assert child_spec.cardinality_min == 0
     assert parent_spec.cardinality_max == float("inf")
@@ -238,6 +238,6 @@ def test_stage1_inherited_forward_ref_resolves_when_subclass_defined_after_targe
     assert spec.property_kind == "object"
     assert spec.container_origin is list
     assert spec.object_target_cls is Stage1LateInheritedForwardTarget
-    assert spec.python_type is Stage1LateInheritedForwardTarget
+    assert spec.resolved_value_type is Stage1LateInheritedForwardTarget
     assert spec.cardinality_min == 0
     assert spec.cardinality_max == float("inf")

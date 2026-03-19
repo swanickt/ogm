@@ -419,7 +419,7 @@ def test_stage0_forward_reference_characterization():
     Stage0ForwardRefA.model_rebuild()
     spec = Stage0ForwardRefA.get_field_spec("children")
 
-    assert spec.python_type is Stage0ForwardRefB
+    assert spec.resolved_value_type is Stage0ForwardRefB
     assert_cardinality(spec.cardinality_min, spec.cardinality_max, 0, math.inf)
     assert spec.is_container is True
     assert spec.container_origin is list
@@ -429,8 +429,8 @@ def test_stage0_multi_inheritance_override_characterization():
     parent_spec = Stage0Parent.get_field_spec("has")
     child_spec = Stage0MultiInheritanceChild.get_field_spec("has")
 
-    assert parent_spec.python_type is Stage0TypeX
-    assert child_spec.python_type is Stage0TypeY
+    assert parent_spec.resolved_value_type is Stage0TypeX
+    assert child_spec.resolved_value_type is Stage0TypeY
     assert_cardinality(
         child_spec.cardinality_min, child_spec.cardinality_max, 0, math.inf
     )

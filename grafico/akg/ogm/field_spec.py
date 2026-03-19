@@ -18,7 +18,7 @@ class ResolvedFieldSpec:
     is_optional: bool
     container_origin: type | None
     element_annotation: Any
-    python_type: Any
+    resolved_value_type: Any
     cardinality_min: int
     cardinality_max: int | float
     constraint_metadata: tuple[Any, ...]
@@ -32,6 +32,12 @@ class ResolvedFieldSpec:
 
     @property
     def object_target_cls(self) -> type[Any] | None:
-        if self.property_kind != "object" or not isinstance(self.python_type, type):
+        if self.property_kind != "object" or not isinstance(
+            self.resolved_value_type, type
+        ):
             return None
-        return self.python_type
+        return self.resolved_value_type
+
+    @property
+    def python_type(self) -> Any:
+        return self.resolved_value_type

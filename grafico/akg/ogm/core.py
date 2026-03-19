@@ -797,7 +797,7 @@ class KnowledgeGraph(BaseModel):
                     onto_cls.rdf_type
                 )
                 spec = onto_cls.get_field_spec(info["field"])
-                tp = spec.python_type
+                tp = spec.resolved_value_type
                 min_card = spec.cardinality_min
                 max_card = spec.cardinality_max
                 constraint_metadata = list(spec.constraint_metadata)
@@ -1805,7 +1805,7 @@ Inherits from: GraphBaseModel
             is_optional=bool(analysis.is_optional),
             container_origin=analysis.container_origin,
             element_annotation=analysis.element_type,
-            python_type=python_type,
+            resolved_value_type=python_type,
             cardinality_min=min_card,
             cardinality_max=max_card,
             constraint_metadata=tuple(constraint_metadata),
@@ -2669,7 +2669,7 @@ Inherits from: GraphBaseModel
         for prop_iri, prop_dct in cls.get_object_and_data_properties().items():
             prop = prop_dct["type"]
             spec = cls.get_field_spec(prop_dct["field"])
-            tp = spec.python_type
+            tp = spec.resolved_value_type
             min_car = spec.cardinality_min
             max_car = spec.cardinality_max
             constraint_metadata = list(spec.constraint_metadata)
@@ -2786,7 +2786,7 @@ Inherits from: GraphBaseModel
 
             # get the current class's field type
             try:
-                current_type = cls.get_field_spec(field_name).python_type
+                current_type = cls.get_field_spec(field_name).resolved_value_type
             except (ValueError, KeyError):
                 # skip fields that can't be processed (might have forward refs or other issues)
                 continue
@@ -2810,7 +2810,9 @@ Inherits from: GraphBaseModel
                             f"Failed to rebuild model for class {parent_cls.__name__}: {e}.\n\nFor further information visit https://errors.pydantic.dev/2.11/u/undefined-annotation. This may cause issues with field introspection."
                         )
                     try:
-                        parent_type = parent_cls.get_field_spec(field_name).python_type
+                        parent_type = parent_cls.get_field_spec(
+                            field_name
+                        ).resolved_value_type
                         break  # use the first parent that defines this field
                     except (ValueError, KeyError):
                         continue

@@ -24,7 +24,7 @@ def _tuple_field_spec_for_test():
         is_optional=False,
         container_origin=tuple,
         element_annotation=int,
-        python_type=int,
+        resolved_value_type=int,
         cardinality_min=1,
         cardinality_max=float("inf"),
         constraint_metadata=(),

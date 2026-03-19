@@ -1485,8 +1485,8 @@ class ComputedModel(GraphBaseModel):
 def test_computed_field_cardinality_and_type(field_name, type_check, expected_card):
     """Ensure get_field_spec resolves computed-field types and cardinality."""
     spec = ComputedModel.get_field_spec(field_name)
-    assert type_check(spec.python_type), (
-        f"Type check failed for {field_name}: got {spec.python_type}"
+    assert type_check(spec.resolved_value_type), (
+        f"Type check failed for {field_name}: got {spec.resolved_value_type}"
     )
     assert spec.cardinality_min == expected_card[0]
     if math.isinf(expected_card[1]):

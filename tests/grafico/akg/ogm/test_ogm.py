@@ -3379,8 +3379,8 @@ def test_field_type_override_owl_export():
 
     # verify that the parent class still has the original type
     parent_spec = TestParentClass.get_field_spec("has")
-    assert parent_spec.python_type == TestTypeX, (
-        f"Parent class field type changed unexpectedly: expected TestTypeX, got {parent_spec.python_type}"
+    assert parent_spec.resolved_value_type == TestTypeX, (
+        f"Parent class field type changed unexpectedly: expected TestTypeX, got {parent_spec.resolved_value_type}"
     )
 
     # check that the parent class doesn't have the restriction
@@ -3509,14 +3509,14 @@ def test_field_type_override_owl_export():
     # test that field info cache correctly identifies the overridden type
     # the overridden field should point to TestTypeZ, not TestTypeX
     multi_child_spec = TestMultipleInheritanceChildClass.get_field_spec("has")
-    assert multi_child_spec.python_type == TestTypeZ, (
-        f"Expected field type to be TestTypeZ, but got {multi_child_spec.python_type}"
+    assert multi_child_spec.resolved_value_type == TestTypeZ, (
+        f"Expected field type to be TestTypeZ, but got {multi_child_spec.resolved_value_type}"
     )
 
     # also verify for regular single inheritance child class
     child_spec = TestChildClass.get_field_spec("has")
-    assert child_spec.python_type == TestTypeZ, (
-        f"Expected field type to be TestTypeZ for single inheritance, but got {child_spec.python_type}"
+    assert child_spec.resolved_value_type == TestTypeZ, (
+        f"Expected field type to be TestTypeZ for single inheritance, but got {child_spec.resolved_value_type}"
     )
 
 
