@@ -56,6 +56,9 @@ def test_stage42_public_unpack_helpers_removed_from_utils():
 
 def test_stage42_get_field_spec_replaces_legacy_field_info_facade():
     assert not hasattr(GraphBaseModel, "get_field_info_for_ogm")
+    assert not hasattr(GraphBaseModel, "_process_field_info_cache")
+    assert callable(getattr(GraphBaseModel, "_hydrate_field_spec_cache", None))
+    assert "__field_info_cache__" not in Stage42Holder.__dict__
 
     spec = Stage42Holder.get_field_spec("children")
     assert spec.python_type is Stage42Node
