@@ -535,6 +535,14 @@ Implementation snapshot for collaborators:
   predicate-IRI derivation and ontology registration through an explicit
   `super().__init_subclass__()` chain instead of metaclass side effects. The
   dead `_domain_range_map` scaffolding no longer exists on property classes.
+- Stage 4.3b2b cleanup has now started with a small `graph_views` slice:
+  `build_subject_graph_from_mapping()` normalizes `rdfs_label` and
+  `rdfs_comment` locally instead of routing them through `utils.to_set()`,
+  which removes two low-risk `to_set()` call sites without touching the
+  ndarray-sensitive reconciliation/diff paths that still remain in `core.py`.
+  `extract_field_values_from_subject_graph()` in the same module also narrows
+  its literal fallback from broad `except Exception` to
+  `AttributeError` / `TypeError` / `ValueError`.
 - `to_set()` simplification and broad exception narrowing are still pending.
   `to_set()` was not reduced in this slice because there are still
   reconciliation/diff call sites in `core.py` that would need to move off
@@ -564,6 +572,8 @@ Validation snapshot as of 2026-03-19:
   → `5 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_helper_retirement.py tests/grafico/akg/ogm/test_stage4_field_info_retirement.py tests/grafico/akg/ogm/test_stage4_utils_cleanup.py -q`
   → `9 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage4_graph_views_cleanup.py -q`
+  → `1 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_ogm.py -k 'subclassing_object_property or subclassing_data_property or subclassing_transitive_property or cls_rdfs_comment_label' -q`
   → `4 passed, 59 deselected`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_utils_cleanup.py -q`

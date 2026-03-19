@@ -4,8 +4,6 @@ from typing import Any, Dict, Iterable, Set, Tuple
 
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import RDF, RDFS
-
-import grafico.akg.ogm.utils as ogm_utils
 from grafico.akg.ogm.codecs import MISSING, TupleRdfListCodec, select_field_codec
 from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 
@@ -26,6 +24,30 @@ def build_rdf_list(
     g: Graph, subject: URIRef, predicate: URIRef, seq: Iterable[Any]
 ) -> None:
     _TUPLE_CODEC.encode_list(g, subject, predicate, seq)
+
+
+def _coerce_rdfs_term_value(term: Any) -> Any:
+    try:
+        return term.toPython()
+    except (AttributeError, TypeError, ValueError):
+        return str(term)
+
+
+def _iter_rdfs_values(values: Any) -> tuple[Any, ...]:
+    """Keep RDFS label/comment shaping local to graph_views."""
+    if values is None:
+        return ()
+    if isinstance(values, (set, frozenset)):
+        return tuple(values)
+    if isinstance(values, (list, tuple)):
+        return tuple(values)
+    try:
+        if not values:
+            return ()
+    except (TypeError, ValueError):
+        # Ambiguous truthiness should still serialize as a singleton here.
+        pass
+    return (values,)
 
 
 def scope_graph_for_depth(g: Graph, root_iri: str, recursive_depth: int) -> Graph:
@@ -86,19 +108,13 @@ def extract_field_values_from_subject_graph(
             result[f] = value
     labels: Set[str] = set()
     for _, _, o in g.triples((s, RDFS.label, None)):
-        try:
-            labels.add(o.toPython())
-        except Exception:
-            labels.add(str(o))
+        labels.add(_coerce_rdfs_term_value(o))
     if labels:
         result["rdfs_label"] = labels
 
     comments: Set[str] = set()
     for _, _, o in g.triples((s, RDFS.comment, None)):
-        try:
-            comments.add(o.toPython())
-        except Exception:
-            comments.add(str(o))
+        comments.add(_coerce_rdfs_term_value(o))
     if comments:
         result["rdfs_comment"] = comments
 
@@ -125,11 +141,11 @@ def build_subject_graph_from_mapping(
 
     labels = fetched.get("rdfs_label")
     if labels is not None:
-        for lab in ogm_utils.to_set(labels):
+        for lab in _iter_rdfs_values(labels):
             g.add((s, RDFS.label, Literal(lab)))
     comments = fetched.get("rdfs_comment")
     if comments is not None:
-        for com in ogm_utils.to_set(comments):
+        for com in _iter_rdfs_values(comments):
             g.add((s, RDFS.comment, Literal(com)))
 
     return g
