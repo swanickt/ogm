@@ -16,6 +16,7 @@ from grafico.akg.ogm import (
     DatatypeProperty,
     GraphBaseModel,
     ObjectProperty,
+    TransitiveProperty,
 )
 from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 
@@ -29,6 +30,10 @@ Stage43b2ChildProp = ObjectProperty.create_from_base(
     "Stage43b2ChildProp",
     Stage43b2CoreOntology,
 )
+Stage43b2TransitiveLinkProp = TransitiveProperty.create_from_base(
+    "Stage43b2TransitiveLinkProp",
+    Stage43b2CoreOntology,
+)
 
 
 @Stage43b2CoreOntology.irirefs(child=Stage43b2ChildProp)
@@ -39,6 +44,11 @@ class Stage43b2CoreNode(GraphBaseModel):
 @Stage43b2CoreOntology.irirefs(children=Stage43b2ChildProp)
 class Stage43b2CoreHolder(GraphBaseModel):
     children: list[Stage43b2CoreNode] = []
+
+
+@Stage43b2CoreOntology.irirefs(links=Stage43b2TransitiveLinkProp)
+class Stage43b2TransitiveNode(GraphBaseModel):
+    links: set["Stage43b2TransitiveNode"] = set()
 
 
 Stage43b2UnionProp = DatatypeProperty.create_from_base(
@@ -195,6 +205,31 @@ def test_stage43b2_shape_object_property_value_propagates_non_validation_errors(
 
     with pytest.raises(RuntimeError, match="boom"):
         GraphBaseModel._shape_object_property_value(spec, [Stage43b2CoreNode()])
+
+
+def test_stage43b2_transitive_property_uses_rdflib_traversal(monkeypatch):
+    calls = {"count": 0}
+    original = ogm_core.Graph.transitive_objects
+
+    def wrapped(self, subject, predicate, remember=None):
+        calls["count"] += 1
+        yield from original(self, subject, predicate, remember)
+
+    monkeypatch.setattr(ogm_core.Graph, "transitive_objects", wrapped)
+
+    node_a = Stage43b2TransitiveNode()
+    node_b = Stage43b2TransitiveNode()
+    node_c = Stage43b2TransitiveNode()
+
+    node_a.links = {node_b}
+    node_b.links = {node_c}
+    node_c.links = {node_a}
+
+    assert Stage43b2TransitiveLinkProp.obtain_transitive_objects(node_a) == {
+        node_b,
+        node_c,
+    }
+    assert calls["count"] >= 1
 
 
 def test_stage43b2_union_export_uses_rdflib_collection(monkeypatch):
