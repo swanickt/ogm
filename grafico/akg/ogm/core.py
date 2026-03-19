@@ -1336,7 +1336,7 @@ Inherits from: GraphBaseModel
             declared_annotation = computed_info.return_type
             runtime_annotation = computed_info.return_type
             python_type, min_card, max_card, constraint_metadata = (
-                ogm_utils._unpack_computed_field_info_legacy(
+                ogm_utils._resolve_computed_field_spec_components(
                     field_name,
                     runtime_annotation,
                 )
@@ -1364,7 +1364,9 @@ Inherits from: GraphBaseModel
             except Exception:
                 runtime_annotation = field_info.annotation
             python_type, min_card, max_card, constraint_metadata = (
-                ogm_utils._unpack_field_info_legacy(field_name, field_info)
+                ogm_utils._resolve_declared_field_spec_components(
+                    field_name, field_info
+                )
             )
             analysis = ogm_utils.analyze_annotation(runtime_annotation)
             adapter_target = runtime_annotation

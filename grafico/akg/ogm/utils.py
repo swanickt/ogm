@@ -888,7 +888,7 @@ def build_owl_union_node(
     return holder
 
 
-def _unpack_field_info_legacy(field_name: str, field_info: FieldInfo):
+def _resolve_declared_field_spec_components(field_name: str, field_info: FieldInfo):
     """Unpack a FieldInfo object to extract type, cardinality, and constraint metadata.
 
     Returns:
@@ -1318,7 +1318,7 @@ def _unpack_field_info_legacy(field_name: str, field_info: FieldInfo):
     return unpacked_type, min_card, max_card, element_metadata
 
 
-def _unpack_computed_field_info_legacy(
+def _resolve_computed_field_spec_components(
     field_name: str, return_type: Any
 ) -> Tuple[Any, int, int, List[Any]]:
     """Unpack a computed_field's return_type into (base_type, min_card, max_card, constraint_metadata).
@@ -1365,6 +1365,20 @@ def _unpack_computed_field_info_legacy(
     except Exception:
         # Fallback: treat as string, 0..1
         return str, 0, 1, []
+
+
+def _unpack_field_info_legacy(field_name: str, field_info: FieldInfo):
+    # Retained only for Stage 0 characterization coverage while production spec
+    # construction moves to the canonical non-legacy helper.
+    return _resolve_declared_field_spec_components(field_name, field_info)
+
+
+def _unpack_computed_field_info_legacy(
+    field_name: str, return_type: Any
+) -> Tuple[Any, int, int, List[Any]]:
+    # Retained only for Stage 0 characterization coverage while production spec
+    # construction moves to the canonical non-legacy helper.
+    return _resolve_computed_field_spec_components(field_name, return_type)
 
 
 # ----------------------------------------------------------------------------
