@@ -656,8 +656,8 @@ field name -> ResolvedFieldSpec -> codec -> TypeAdapter validation -> assign/exp
 ### 8.5 Cost and performance non-regression
 
 - **Executable harness:** use
-  `./.venv/bin/python -m grafico.akg.ogm.timing_baseline --warmup 5 --iterations 25 --fresh-process-runs 3`
-  to generate the formal timing baseline, or `python -m grafico.akg.ogm.timing_baseline`
+  `./.venv/bin/python -m evals.ogm.timing_baseline --warmup 5 --iterations 25 --fresh-process-runs 3`
+  to generate the formal timing baseline, or `python -m evals.ogm.timing_baseline`
   for ad hoc single-process checks.
 - **Fixed workload set:** the benchmark suite should always include the same
   six in-memory `RdflibClient` workloads:
@@ -688,7 +688,7 @@ The following formal baseline was generated on a local development machine
 with:
 
 ```bash
-./.venv/bin/python -m grafico.akg.ogm.timing_baseline --warmup 5 --iterations 25 --fresh-process-runs 3
+./.venv/bin/python -m evals.ogm.timing_baseline --warmup 5 --iterations 25 --fresh-process-runs 3
 ```
 
 These numbers are the median aggregate from three fresh-process benchmark runs.
