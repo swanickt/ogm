@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -145,3 +146,19 @@ def test_stage43b2_data_one_of_uses_rdflib_collection(monkeypatch):
         ogm_utils.make_literal(True),
         ogm_utils.make_literal(False),
     }
+
+
+def test_stage43b2_to_set_is_explicit_container_shaper():
+    source = inspect.getsource(ogm_utils.to_set)
+    assert "np.ndarray" not in source
+    assert "numpy" not in source
+
+    token = object()
+
+    assert ogm_utils.to_set(None) == set()
+    assert ogm_utils.to_set(0) == set()
+    assert ogm_utils.to_set(False) == set()
+    assert ogm_utils.to_set("") == set()
+    assert ogm_utils.to_set("alpha") == {"alpha"}
+    assert ogm_utils.to_set(("a", "b")) == {"a", "b"}
+    assert ogm_utils.to_set(token) == {token}

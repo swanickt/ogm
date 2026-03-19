@@ -138,6 +138,23 @@ def _iter_object_property_values(value: Any) -> tuple[Any, ...]:
     return (value,)
 
 
+def _iter_data_property_values(value: Any) -> tuple[Any, ...]:
+    """Normalize data-property reconciliation inputs without ndarray special-casing."""
+    if value is None:
+        return ()
+    if isinstance(value, (set, frozenset)):
+        return tuple(value)
+    if isinstance(value, (list, tuple)):
+        return tuple(value)
+    try:
+        if not value:
+            return ()
+    except (TypeError, ValueError):
+        # Ambiguous truthiness should still reconcile as a singleton here.
+        pass
+    return (value,)
+
+
 def _merge_constraint_metadata(*groups: list[Any]) -> list[Any]:
     merged: list[Any] = []
     for group in groups:
@@ -2996,17 +3013,17 @@ Inherits from: GraphBaseModel
                 )
             else:
                 fetched_set = (
-                    ogm_utils.to_set(fv_fetched.get(field))
+                    set(_iter_data_property_values(fv_fetched.get(field)))
                     if fv_fetched.get(field) is not None
                     else set()
                 )
                 cached_set = (
-                    ogm_utils.to_set(fv_cached.get(field))
+                    set(_iter_data_property_values(fv_cached.get(field)))
                     if fv_cached.get(field) is not None
                     else set()
                 )
                 local_set = (
-                    ogm_utils.to_set(fv_local.get(field))
+                    set(_iter_data_property_values(fv_local.get(field)))
                     if fv_local.get(field) is not None
                     else set()
                 )
@@ -3499,7 +3516,7 @@ Inherits from: GraphBaseModel
                         continue
                     try:
                         setattr(self, f, validated)
-                    except Exception:
+                    except AttributeError:
                         pass
                     continue
 

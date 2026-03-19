@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import inspect
 from typing import ClassVar
 
 import pytest
-from pydantic import TypeAdapter
+from pydantic import PrivateAttr, TypeAdapter, computed_field
 from rdflib.collection import Collection as RdflibCollection
 from rdflib import URIRef
 from rdflib.namespace import OWL, RDF, RDFS
@@ -45,10 +46,38 @@ Stage43b2UnionProp = DatatypeProperty.create_from_base(
     Stage43b2CoreOntology,
 )
 
+Stage43b2TagsProp = DatatypeProperty.create_from_base(
+    "Stage43b2TagsProp",
+    Stage43b2CoreOntology,
+)
+Stage43b2ComputedStatusProp = DatatypeProperty.create_from_base(
+    "Stage43b2ComputedStatusProp",
+    Stage43b2CoreOntology,
+)
+
 
 @Stage43b2CoreOntology.irirefs(value=Stage43b2UnionProp)
 class Stage43b2UnionModel(GraphBaseModel):
     value: str | int | bool
+
+
+@Stage43b2CoreOntology.irirefs(tags=Stage43b2TagsProp)
+class Stage43b2DataHolder(GraphBaseModel):
+    tags: set[str] = set()
+
+
+@Stage43b2CoreOntology.irirefs(status=Stage43b2ComputedStatusProp)
+class Stage43b2ComputedSetterBoom(GraphBaseModel):
+    _status: str = PrivateAttr(default="pending")
+
+    @computed_field(return_type=str)
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @status.setter
+    def status(self, _value: str) -> None:
+        raise RuntimeError("boom")
 
 
 def _object_field_spec_for_test(
@@ -127,6 +156,22 @@ def test_stage43b2_update_according_to_fetch_object_fields_do_not_use_to_set(
     assert [obj.instance_iri for obj in holder.children] == [child.instance_iri]
 
 
+def test_stage43b2_update_according_to_fetch_data_fields_do_not_use_to_set():
+    source = inspect.getsource(GraphBaseModel._update_according_to_fetch)
+    assert "ogm_utils.to_set(" not in source
+
+    holder = Stage43b2DataHolder(tags={"cached"})
+    holder._latest_cache_graph = holder._materialize_graph(0)
+
+    holder._update_according_to_fetch(
+        {"tags": {"remote"}},
+        flag_connect_object=False,
+        force_overwrite_local=False,
+    )
+
+    assert holder.tags == {"remote"}
+
+
 def test_stage43b2_shape_object_property_value_keeps_validation_fallback():
     spec = _object_field_spec_for_test(
         type_adapter=TypeAdapter(tuple[int, int]),
@@ -166,3 +211,16 @@ def test_stage43b2_union_export_uses_rdflib_collection(monkeypatch):
 
     assert calls["count"] == 1
     assert union_list is not None
+
+
+def test_stage43b2_apply_subject_graph_propagates_computed_setter_errors():
+    inst = Stage43b2ComputedSetterBoom()
+    g = ogm_core.ogm_graph_views.build_subject_graph_from_mapping(
+        {"status": "done"},
+        inst.instance_iri,
+        Stage43b2ComputedSetterBoom.get_field_specs(),
+        Stage43b2ComputedSetterBoom.rdf_type,
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        inst._apply_subject_graph_to_local(g, flag_connect_object=False)

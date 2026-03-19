@@ -404,39 +404,14 @@ def trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
 
 
 def to_set(p: Any) -> Set[Any]:
-    """Coerce a value into a set with the project's existing semantics.
-
-    - Falsy values (None, 0, False, "", empty containers) yield an empty set.
-    - set/frozenset returns a new set with the same elements.
-    - list/tuple returns a set of its items.
-    - Otherwise, wrap the value in a singleton set.
-    """
-    # Special-case numpy arrays: their truth value is ambiguous; treat empty size==0 as falsy
-    try:
-        if isinstance(p, np.ndarray) or (
-            getattr(p, "__class__", None)
-            and getattr(p.__class__, "__module__", "").startswith("numpy")
-            and hasattr(p, "shape")
-        ):
-            size = 0
-            try:
-                size = int(getattr(p, "size", 0))
-            except Exception as e:
-                # If no size available, assume non-empty singleton
-                logger.debug(f"Failed to get numpy array size, assuming singleton: {e}")
-                size = 1
-            return set() if size == 0 else {p}
-    except Exception as e:
-        # Fall through to standard truthiness semantics
-        logger.debug(f"Exception during numpy array special handling in to_set: {e}")
-    # Standard truthiness for scalars/containers
-    if p:  # rely on normal truthiness for everything else
-        if isinstance(p, (set, frozenset)):
-            return set(p)
-        if isinstance(p, (list, tuple)):
-            return set(p)
-        return {p}
-    return set()
+    """Coerce scalar/container inputs into a set after ndarray ownership moved to codecs."""
+    if not p:
+        return set()
+    if isinstance(p, (set, frozenset)):
+        return set(p)
+    if isinstance(p, (list, tuple)):
+        return set(p)
+    return {p}
 
 
 def build_fetched_mapping(
