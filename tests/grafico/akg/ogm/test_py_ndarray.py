@@ -419,6 +419,15 @@ def test_is_ndarray_annotation_does_not_use_repr_fallback():
     assert ogm_utils.is_ndarray_annotation(FakeNdArrayLike()) is False
 
 
+def test_parse_ndarray_annotation_supports_annotated_pep604_optional():
+    ann = Annotated[NDArray[Shape["3,2"], np.float64] | None, "meta"]  # type: ignore
+
+    shape_spec, dtype_spec = ogm_utils.parse_ndarray_annotation(ann)
+
+    assert shape_spec == ("3, 2",)
+    assert str(dtype_spec) == "float64"
+
+
 # ==========================================================================
 # Direct tests for validate_ndarray_shape_dtype
 # ==========================================================================
@@ -457,6 +466,14 @@ def test_validate_ndarray_shape_dtype_union_annotation():
     # Both should validate under different alternatives
     ogm_utils.validate_ndarray_shape_dtype(arr_ok, ann)
     ogm_utils.validate_ndarray_shape_dtype(arr_alt, ann)
+
+
+def test_validate_ndarray_shape_dtype_pep604_union_annotation():
+    ann = NDArray[Shape["3,2"], np.float64] | NDArray[Shape["4,3"], np.float32]  # type: ignore
+    bad_arr = np.arange(6, dtype=np.float32).reshape(2, 3)
+
+    with pytest.raises(ValueError):
+        ogm_utils.validate_ndarray_shape_dtype(bad_arr, ann)
 
 
 def test_validate_ndarray_shape_dtype_non_ndarray_skip():

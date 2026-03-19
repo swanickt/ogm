@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from typing import Annotated, ClassVar, Literal, Optional, get_args, get_origin
 
+import pytest
 from annotated_types import Gt, Le
 from pydantic import Field, PrivateAttr, TypeAdapter, computed_field
 
@@ -171,3 +172,33 @@ def test_stage42_core_schema_translator_handles_literal_enum_constraints():
     ]
     assert len(enum_constraints) == 1
     assert tuple(enum_constraints[0].values) == ("draft", "done")
+
+
+def test_stage42_core_schema_literal_translation_reuses_literal_parser(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    annotation = Literal["draft", "done"]
+    adapter = TypeAdapter(annotation)
+    sentinel = ogm_utils.EnumConstraint(["patched"])
+    calls: list[tuple[object, str]] = []
+
+    def fake_process_literal_annotation(ann: object, field_name: str):
+        calls.append((ann, field_name))
+        return str, sentinel
+
+    monkeypatch.setattr(
+        ogm_utils, "process_literal_annotation", fake_process_literal_annotation
+    )
+
+    python_type, _, _, constraint_metadata = (
+        _translate_core_schema_to_field_spec_components(
+            field_name="status",
+            runtime_annotation=annotation,
+            core_schema=adapter.core_schema,
+            is_computed=False,
+        )
+    )
+
+    assert calls == [(annotation, "status")]
+    assert python_type is str
+    assert constraint_metadata == [sentinel]
