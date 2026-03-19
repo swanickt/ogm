@@ -497,6 +497,14 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
         # objects stay alive while referenced elsewhere, and final cleanup follows Python refcounting/GC.
         del ctx, event
 
+    def _consume_llm_agent_final_output(
+        self,
+        *,
+        ctx: GraphRunContext[StateT, DepsT],
+        final_output: Any,
+    ) -> None:
+        del ctx, final_output
+
     async def run(
         self, ctx: GraphRunContext[StateT, DepsT]
     ) -> BaseNode[StateT, DepsT, Any] | End[NodeRunEndT]:
@@ -519,6 +527,7 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
             raise RuntimeError("stream finished without producing a result")
 
         self.final_output = final_output
+        self._consume_llm_agent_final_output(ctx=ctx, final_output=final_output)
         ctx.state.add_to_workflow_summary(
             f"[{self.__class__.__name__}]: {final_output}"
         )
