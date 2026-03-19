@@ -89,12 +89,14 @@ def test_stage42_field_spec_exposes_stable_shape_without_annotation_analysis():
     union_spec = Stage42UnionHolder.get_field_spec("status")
 
     assert not hasattr(spec, "annotation_analysis")
+    assert not hasattr(spec, "declared_annotation")
     assert spec.is_container is True
     assert spec.container_origin is list
     assert spec.element_annotation is Stage42Node
     assert spec.union_member_annotations == ()
 
     assert not hasattr(union_spec, "annotation_analysis")
+    assert not hasattr(union_spec, "declared_annotation")
     assert union_spec.is_container is False
     assert union_spec.union_member_annotations == (str, int, bool)
 
