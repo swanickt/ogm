@@ -4199,12 +4199,8 @@ class DatatypeProperty(GraphBaseProperty):
             Graph: The rdflib.Graph object with the added property
         """
         try:
-            # type non-strings explicitly
-            if isinstance(o, str):
-                lit = Literal(o)
-            else:
-                dtype = ogm_utils.cast_python_to_xsd(type(o))
-                lit = Literal(o, datatype=dtype) if dtype else Literal(o)
+            # RDFLib already owns runtime Python-value to literal coercion.
+            lit = Literal(o)
             g.add((URIRef(s), URIRef(cls.predicate_iri), lit))
         except (TypeError, ValueError) as e:
             raise TypeError(
