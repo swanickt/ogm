@@ -373,7 +373,7 @@ to have no readers.
 | Stage 0 | Completed | Characterization coverage added and passing |
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
-| Stage 3 | In progress | Stage 3.1 graph export and Stage 3.2a data-property apply validation landed; Stage 3.2b next |
+| Stage 3 | In progress | Stage 3.1 graph export, Stage 3.2a data-property apply validation, and Stage 3.2b object-property apply unification landed; helper retirement next |
 | Stage 4 | Not started | Cleanup and helper retirement pending |
 
 Implementation snapshot for collaborators:
@@ -450,6 +450,19 @@ Implementation snapshot for collaborators:
   `tests/grafico/akg/ogm/test_stage3_apply_type_adapter.py`, covering
   apply-time validation for `Literal[...]` and `Annotated[..., Field(...)]`
   data properties.
+- Stage 3.2b production refactor is now also implemented in the working tree:
+  the object-property branch of `_apply_subject_graph_to_local()` now decodes
+  through `_decode_subject_graph_object_property()` plus
+  `select_field_codec(spec)` / `ObjectReferenceCodec.extract_subject_value(...)`
+  before container shaping and `spec.type_adapter` validation.
+- Stage 3.2b materializes cached or shallow target objects through
+  `spec.object_target_cls`, and preserves the pre-validation candidate when
+  `TypeAdapter` rejects legacy-compatible object-property shapes such as empty
+  or partial fixed-length tuples and multi-value scalar fallbacks.
+- A dedicated Stage 3.2b regression suite now exists at
+  `tests/grafico/akg/ogm/test_stage3_apply_object_properties.py`, covering
+  codec routing for object properties and computed-object container-shape
+  preservation.
 
 Validation snapshot as of 2026-03-19:
 
@@ -465,15 +478,18 @@ Validation snapshot as of 2026-03-19:
   → `3 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage3_apply_type_adapter.py -q`
   → `3 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage3_apply_object_properties.py -q`
+  → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `353 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `355 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
-This means the project has completed Stage 2, Stage 3.1, and Stage 3.2a, with
-the full OGM regression baseline still intact, and is ready to continue into
-Stage 3.2b object/apply-path unification.
+This means the project has completed Stage 2, Stage 3.1, Stage 3.2a, and
+Stage 3.2b, with the full OGM regression baseline still intact, and is ready
+to continue into the remaining Stage 3 helper-retirement work before Stage 4
+cleanup.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -604,10 +620,15 @@ Execution note as of 2026-03-19:
   `spec.type_adapter`, using `FieldInfo.rebuild_annotation()` to preserve
   `Annotated[..., Field(...)]` constraints, and lock the behavior with
   `tests/grafico/akg/ogm/test_stage3_apply_type_adapter.py`.
-- **Stage 3.2b [Next]**: refactor the object-property branch of
-  `_apply_subject_graph_to_local()` and continue retiring inline
-  `coerce_scalar()`/`shape_from_annotation()` behavior from the remaining apply
-  path.
+- **Stage 3.2b [Completed]**: refactor the object-property branch of
+  `_apply_subject_graph_to_local()` so it crosses the same spec/codec boundary
+  as pull/export, materializes shallow/cached target objects through
+  `spec.object_target_cls`, validates via `spec.type_adapter`, and locks the
+  behavior with `tests/grafico/akg/ogm/test_stage3_apply_object_properties.py`.
+- **Stage 3.3 [Next]**: retire the remaining inline
+  `coerce_scalar()`/`shape_from_annotation()` behavior that still survives in
+  compatibility-only helper edges now that the main export/pull/apply paths
+  have converged on specs + codecs + `TypeAdapter`.
 
 Tasks:
 
