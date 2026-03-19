@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+import pytest
+from pydantic import TypeAdapter
 from rdflib import URIRef
 from rdflib.namespace import RDF
 
 import grafico.akg.ogm.utils as ogm_utils
 from grafico.akg.ogm import BaseOntology, GraphBaseModel, ObjectProperty
+from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 
 
 class Stage43b2CoreOntology(BaseOntology):
@@ -28,6 +31,32 @@ class Stage43b2CoreNode(GraphBaseModel):
 @Stage43b2CoreOntology.irirefs(children=Stage43b2ChildProp)
 class Stage43b2CoreHolder(GraphBaseModel):
     children: list[Stage43b2CoreNode] = []
+
+
+def _object_field_spec_for_test(
+    *, type_adapter, is_container=False, container_origin=None
+):
+    return ResolvedFieldSpec(
+        field_name="children",
+        property_iri="https://example.org/stage43b2_core/children",
+        property_kind="object",
+        declared_annotation=None,
+        runtime_annotation=None,
+        is_computed=False,
+        is_optional=False,
+        is_container=is_container,
+        container_origin=container_origin,
+        element_annotation=None,
+        python_type=Stage43b2CoreNode,
+        object_target_cls=Stage43b2CoreNode,
+        cardinality_min=0,
+        cardinality_max=float("inf"),
+        constraint_metadata=(),
+        uses_rdf_list=False,
+        uses_ndarray_codec=False,
+        type_adapter=type_adapter,
+        annotation_analysis=None,
+    )
 
 
 def test_stage43b2_materialize_graph_object_recursion_does_not_use_to_set(
@@ -78,3 +107,26 @@ def test_stage43b2_update_according_to_fetch_object_fields_do_not_use_to_set(
     )
 
     assert [obj.instance_iri for obj in holder.children] == [child.instance_iri]
+
+
+def test_stage43b2_shape_object_property_value_keeps_validation_fallback():
+    spec = _object_field_spec_for_test(
+        type_adapter=TypeAdapter(tuple[int, int]),
+        is_container=True,
+        container_origin=tuple,
+    )
+
+    shaped = GraphBaseModel._shape_object_property_value(spec, [1])
+
+    assert shaped == (1,)
+
+
+def test_stage43b2_shape_object_property_value_propagates_non_validation_errors():
+    class _BoomAdapter:
+        def validate_python(self, _candidate):
+            raise RuntimeError("boom")
+
+    spec = _object_field_spec_for_test(type_adapter=_BoomAdapter())
+
+    with pytest.raises(RuntimeError, match="boom"):
+        GraphBaseModel._shape_object_property_value(spec, [Stage43b2CoreNode()])

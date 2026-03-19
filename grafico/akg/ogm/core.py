@@ -82,7 +82,7 @@ from pydantic.errors import (
     PydanticUserError,
 )
 from pydantic.json_schema import SkipJsonSchema
-from pydantic_core import PydanticUndefined
+from pydantic_core import PydanticUndefined, ValidationError
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
 from rdflib.compare import graph_diff
@@ -3436,7 +3436,7 @@ Inherits from: GraphBaseModel
 
         try:
             return spec.type_adapter.validate_python(candidate)
-        except Exception:
+        except ValidationError:
             # Preserve legacy compatibility for object-property edge cases that
             # previously relied on shape_from_annotation(), such as empty or
             # partial fixed-length tuples and multi-value scalar fallbacks.
