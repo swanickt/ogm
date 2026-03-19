@@ -35,7 +35,7 @@ The refactor target is category 2, not category 1.
 
 | Current Custom Code | Lines | Standard Replacement |
 |---|---|---|
-| `analyze_annotation()` + `AnnotationAnalysis` | ~100 | `typing_inspection` for structural analysis (see §3.4) |
+| `analyze_annotation()` + `AnnotationAnalysis` | ~100 | `typing_inspection` plus a private field-spec shape helper, not a downstream public contract (see §3.4) |
 | `unwrap_container_element_type()` | ~40 | `get_origin()` + `get_args()` |
 | `shape_from_annotation()` | ~80 | `pydantic.TypeAdapter.validate_python()` |
 | `coerce_scalar()` | ~15 | `pydantic.TypeAdapter.validate_python()` |
@@ -101,6 +101,7 @@ class ResolvedFieldSpec:
     cardinality_min: int
     cardinality_max: int | float
     constraint_metadata: tuple[Any, ...]
+    union_member_annotations: tuple[Any, ...]   # stable export/reasoning view
     uses_rdf_list: bool                 # True for tuple-annotated fields
     uses_ndarray_codec: bool
     type_adapter: TypeAdapter[Any]      # cached, for validation/coercion
@@ -161,28 +162,38 @@ Invalidation rules (from Codex revision):
 All 7 current `model_rebuild(force=True)` call sites become
 `cls._ensure_model_ready()`.
 
-### 3.4 Role of `typing_inspection` — **[OPEN]**
+### 3.4 Role of `typing_inspection` — **[Decided]**
 
-**Codex revision position:** Keep a thin local introspection adapter. Do not
-assume `typing_inspection` alone replaces nested `Annotated`, container-level
-metadata, and OWL-facing cardinality extraction. The available API is
-`inspect_annotation(...)` rather than a one-call drop-in.
+**Agreed tightening rule:** keep only a thin structural-analysis helper around
+annotation shape, and keep it inside the field-spec build boundary. Do not let
+downstream code depend on a free-floating `AnnotationAnalysis` object once
+`ResolvedFieldSpec` exists.
 
-**Opus position:** The Codex revision is partially correct but understates the
-value of `typing_inspection`. The current `analyze_annotation()` reimplements
-exactly what `typing_inspection` already does for:
+Concretely:
 
-- `Annotated` unwrapping
-- `Union`/`Optional` detection
-- Container origin detection
-- Element type extraction
+- `typing_inspection` remains the preferred source for structural questions
+  such as `Annotated` unwrapping, `Union`/`Optional` detection, container
+  origin detection, and element extraction.
+- A local helper is still allowed because OGM also needs project-specific
+  signals such as NDArray codec selection and a stable export-facing view of
+  union member annotations.
+- The local helper should feed `_build_field_spec()` only. It should not become
+  a second public contract hanging off `ResolvedFieldSpec`.
 
-The thin local adapter should **call** `typing_inspection` for these structural
-tasks rather than reimplement them. What remains local is:
+The immediate tightening step is therefore:
 
-- Cardinality extraction from `FieldInfo.metadata` (`Len`, `MinLen`, `MaxLen`)
-- Object property vs data property classification
-- Codec selection (rdf:List, NDArray, literal, object-reference)
+- keep `analyze_annotation()` available as a compatibility/characterization
+  helper for now;
+- stop exposing `spec.annotation_analysis` to downstream callers;
+- copy the stable outputs needed later onto `ResolvedFieldSpec` directly
+  (`is_optional`, `is_container`, `container_origin`, `element_annotation`,
+  `union_member_annotations`, `uses_rdf_list`, `uses_ndarray_codec`);
+- leave cardinality / constraint / normalized Python type ownership with the
+  `TypeAdapter.core_schema` translator.
+
+This keeps one canonical public field contract (`ResolvedFieldSpec`) while
+still avoiding overfitting the core-schema translator to every structural
+annotation concern.
 - OWL export constraint metadata assembly
 
 **Resolution for implementer:** During Stage 1, implement the field-spec
