@@ -101,6 +101,34 @@ import grafico.akg.ogm.graph_views as ogm_graph_views
 from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 
 
+_MODEL_READINESS_ERRORS = (
+    PydanticSchemaGenerationError,
+    PydanticUndefinedAnnotation,
+    PydanticUserError,
+)
+
+# Field-spec hydration is intentionally tolerant of unresolved refs and
+# partially built classes during import-time registration.
+_FIELD_SPEC_RECOVERY_ERRORS = (
+    FieldProcessingError,
+    KeyError,
+    PydanticSchemaGenerationError,
+    PydanticUndefinedAnnotation,
+    PydanticUserError,
+    TypeError,
+    UnsupportedFieldTypeError,
+    ValueError,
+)
+
+_BEST_EFFORT_GRAPH_ERRORS = (
+    AttributeError,
+    KeyError,
+    TypeError,
+    ValidationError,
+    ValueError,
+)
+
+
 class ObjectState(enum.Enum):
     """Enum representing the state of a GraphBaseModel object."""
 
@@ -712,7 +740,7 @@ class KnowledgeGraph(BaseModel):
                 # Resolve inherited ForwardRefs and hydrate caches before reading
                 # mapped field info for OWL domain/range export.
                 onto_cls._ensure_model_ready()
-            except Exception as e:
+            except _MODEL_READINESS_ERRORS as e:
                 raise Exception(
                     f"Constructing property_domain_range_lookup failed, class {onto_cls} is not fully built: {onto_cls.model_fields}"
                 ) from e
@@ -800,14 +828,14 @@ class KnowledgeGraph(BaseModel):
                                             "rdfs_range"
                                         ].add(xsd_iri)
                                     continue
-                                except Exception:
+                                except UnsupportedFieldTypeError:
                                     pass
                             xsd_iri = ogm_utils.cast_python_to_xsd(base)
                             if xsd_iri is not None:
                                 property_domain_range_lookup[p_iri]["rdfs_range"].add(
                                     xsd_iri
                                 )
-                except Exception as e:
+                except _FIELD_SPEC_RECOVERY_ERRORS as e:
                     raise Exception(
                         f"Error constructing property domain/range for {p_iri} and field {tp}: {e}"
                     )
@@ -1171,7 +1199,7 @@ class BaseOntology(BaseModel):
             # view before mutating the final iri mapping set.
             try:
                 model_clz._ensure_model_ready()
-            except Exception as e:
+            except _MODEL_READINESS_ERRORS as e:
                 logger.warning(
                     f"Failed to rebuild model for class {model_clz.__name__}: {e}. "
                     f"This may cause issues with field introspection."
@@ -1642,7 +1670,7 @@ Inherits from: GraphBaseModel
         for field_name in fields_to_process:
             try:
                 spec = cls._build_field_spec(field_name)
-            except Exception as e:
+            except _FIELD_SPEC_RECOVERY_ERRORS as e:
                 # Keep class creation/export tolerant of temporarily unresolved
                 # forward refs or decorator ordering; a later readiness rebuild
                 # will regenerate the full cache from scratch.
@@ -1691,14 +1719,11 @@ Inherits from: GraphBaseModel
         else:
             field_info = model_fields[field_name]
             declared_annotation = field_info.annotation
-            try:
-                # FieldInfo.annotation drops Annotated/Field metadata such as
-                # gt/min_length constraints. rebuild_annotation() preserves the
-                # full annotation so spec.type_adapter can validate with those
-                # constraints on the apply/export paths.
-                runtime_annotation = field_info.rebuild_annotation()
-            except Exception:
-                runtime_annotation = field_info.annotation
+            # FieldInfo.annotation drops Annotated/Field metadata such as
+            # gt/min_length constraints. rebuild_annotation() preserves the
+            # full annotation so spec.type_adapter can validate with those
+            # constraints on the apply/export paths.
+            runtime_annotation = field_info.rebuild_annotation()
         adapter_target = (
             runtime_annotation
             if runtime_annotation is not None
@@ -1858,7 +1883,7 @@ Inherits from: GraphBaseModel
                 data["rdfs_label"] = {data["rdfs_label"]}
         try:
             super().__init__(**data)
-        except Exception as e:
+        except (TypeError, ValidationError) as e:
             print(
                 f"Error occurred while initialising {self.__class__} with data:",
                 data,
@@ -2375,7 +2400,7 @@ Inherits from: GraphBaseModel
                 flag_pull,
                 force_overwrite_local,
             )
-        except Exception:
+        except _BEST_EFFORT_GRAPH_ERRORS:
             # best-effort; proceed even if reconciliation fails
             pass
         inst._create_cache()
@@ -2479,10 +2504,7 @@ Inherits from: GraphBaseModel
                     flag_pull,
                 )
                 instance_lst.append(cast(GraphBaseModelT, inst))
-            except Exception:
-                KnowledgeGraph._remove_iri_from_loading(iri)
-                raise
-            else:
+            finally:
                 KnowledgeGraph._remove_iri_from_loading(iri)
         return instance_lst
 
@@ -2725,7 +2747,7 @@ Inherits from: GraphBaseModel
         # this class's field types against parent declarations.
         try:
             cls._ensure_model_ready()
-        except Exception as e:
+        except _MODEL_READINESS_ERRORS as e:
             logger.warning(
                 f"Failed to rebuild model for class {cls.__name__}: {e}.\n\nFor further information visit https://errors.pydantic.dev/2.11/u/undefined-annotation. This may cause issues with field introspection."
             )
@@ -2761,7 +2783,7 @@ Inherits from: GraphBaseModel
                     # boundary as the child view.
                     try:
                         parent_cls._ensure_model_ready()
-                    except Exception as e:
+                    except _MODEL_READINESS_ERRORS as e:
                         logger.warning(
                             f"Failed to rebuild model for class {parent_cls.__name__}: {e}.\n\nFor further information visit https://errors.pydantic.dev/2.11/u/undefined-annotation. This may cause issues with field introspection."
                         )
@@ -2808,7 +2830,7 @@ Inherits from: GraphBaseModel
                                         if issubclass(cb, ca):
                                             if ia in keep and ib in keep:
                                                 keep.discard(ia)
-                                    except Exception:
+                                    except TypeError:
                                         pass
                             return sorted(keep, key=str)
 
@@ -2819,7 +2841,7 @@ Inherits from: GraphBaseModel
                         ):
                             # Redundant with property-level range; do not emit
                             continue
-                    except Exception:
+                    except _FIELD_SPEC_RECOVERY_ERRORS:
                         # On any issue, fall back to emitting restriction
                         pass
                     # create owl:allValuesFrom restriction for object properties
@@ -2888,7 +2910,7 @@ Inherits from: GraphBaseModel
             # previous dict-based _latest_cache semantics: one-hop view without
             # recursively embedding children, avoiding duplicated cross-subgraphs.
             self._latest_cache_graph = self._materialize_graph(0)
-        except Exception as e:
+        except _BEST_EFFORT_GRAPH_ERRORS as e:
             # if graph materialization fails for any reason, fall back to empty graph
             logger.warning(
                 f"Failed to materialize graph cache for {self.instance_iri}: {e}. "
@@ -3193,13 +3215,16 @@ Inherits from: GraphBaseModel
                     if isinstance(obj, GraphBaseModel):
                         try:
                             obj._latest_cache_graph = obj._materialize_graph(0)
-                        except Exception as e:
+                        except _BEST_EFFORT_GRAPH_ERRORS as e:
                             logger.warning(
                                 f"Failed to refresh graph cache for object {iri} after push: {e}. "
                                 f"Cache may be stale."
                             )
                 return g_to_remove, g_to_add
             except Exception as e:
+                # Keep retries at the transport boundary broad: different query
+                # client backends surface store/network failures via unrelated
+                # exception classes, and the retry loop should treat them the same.
                 if attempt < maximum_retry:
                     time.sleep(retry_delay)
                 else:
@@ -3230,7 +3255,7 @@ Inherits from: GraphBaseModel
             )
             now_level = self._materialize_graph(0)
             _both, only_in_cache, only_in_now = graph_diff(cache_level, now_level)
-        except Exception:
+        except (TypeError, ValueError):
             # Fallback: simple set subtraction
             cache_set = set(
                 ogm_graph_views.scope_graph_for_depth(
@@ -3269,22 +3294,25 @@ Inherits from: GraphBaseModel
                         current_iris.add(ogm_utils.trim_iri(v))
                 # cached edges from subject graph
                 cached_iris: Set[str] = set()
-                try:
-                    subj = URIRef(self.instance_iri)
-                    pred = URIRef(prop_iri)
-                    for _, _, o in self._latest_cache_graph.triples((subj, pred, None)):
-                        if hasattr(o, "toPython"):
-                            # rdflib term: ensure URIRef
-                            pass
-                        if getattr(o, "__class__", None).__name__ == "URIRef":
-                            cached_iris.add(str(o))
-                except Exception:
-                    pass
+                subj = URIRef(self.instance_iri)
+                pred = URIRef(prop_iri)
+                for _, _, o in self._latest_cache_graph.triples((subj, pred, None)):
+                    if hasattr(o, "toPython"):
+                        # rdflib term: ensure URIRef
+                        pass
+                    if getattr(o, "__class__", None).__name__ == "URIRef":
+                        cached_iris.add(str(o))
                 all_iris = current_iris | cached_iris
                 # get declared target class for this field
                 try:
                     target_cls = self.__class__.get_field_spec(f).object_target_cls
-                except Exception:
+                except (
+                    KeyError,
+                    PydanticSchemaGenerationError,
+                    PydanticUndefinedAnnotation,
+                    PydanticUserError,
+                    ValueError,
+                ):
                     target_cls = None
                 for iri in all_iris:
                     child = KnowledgeGraph.get_object_from_lookup(iri)
@@ -3378,7 +3406,7 @@ Inherits from: GraphBaseModel
                 continue
             try:
                 raw_values.append(obj.toPython())
-            except Exception:
+            except AttributeError:
                 raw_values.append(obj)
 
         codec = ogm_codecs.select_field_codec(spec)
@@ -3530,7 +3558,7 @@ Inherits from: GraphBaseModel
             for f in ordered:
                 try:
                     object.__setattr__(self, f, pending_ndarrays[f])
-                except Exception:
+                except (AttributeError, TypeError):
                     # Read-only or computed property without setter. Stash into a private backing dict
                     try:
                         backing = getattr(self, "_kg_computed_backing", None)
@@ -3538,7 +3566,7 @@ Inherits from: GraphBaseModel
                             object.__setattr__(self, "_kg_computed_backing", {})
                             backing = getattr(self, "_kg_computed_backing")
                         backing[f] = pending_ndarrays[f]
-                    except Exception as e2:
+                    except (AttributeError, TypeError) as e2:
                         raise ValueError(
                             f"Failed bulk-setting NDArray field {f} and stashing to backing store: {e2}"
                         ) from e2
@@ -3551,10 +3579,10 @@ Inherits from: GraphBaseModel
                 for f in pending_ndarrays:
                     try:
                         object.__setattr__(self, f, getattr(refreshed, f))
-                    except Exception:
+                    except (AttributeError, TypeError):
                         # keep backing store value for read-only computed fields
                         pass
-            except Exception as e:
+            except (TypeError, ValidationError) as e:
                 raise ValueError(
                     f"Failed validating batched NDArray assignment: {e}"
                 ) from e
@@ -3564,7 +3592,7 @@ Inherits from: GraphBaseModel
         for _, _, o in g.triples((s, RDFS.label, None)):
             try:
                 labels.add(o.toPython())
-            except Exception:
+            except AttributeError:
                 labels.add(str(o))
         if labels:
             self.rdfs_label = labels
@@ -3575,7 +3603,7 @@ Inherits from: GraphBaseModel
         for _, _, o in g.triples((s, RDFS.comment, None)):
             try:
                 comments.add(o.toPython())
-            except Exception:
+            except AttributeError:
                 comments.add(str(o))
         if comments:
             self.rdfs_comment = comments
@@ -3936,7 +3964,7 @@ class DatatypeProperty(GraphBaseProperty):
                 dtype = ogm_utils.cast_python_to_xsd(type(o))
                 lit = Literal(o, datatype=dtype) if dtype else Literal(o)
             g.add((URIRef(s), URIRef(cls.predicate_iri), lit))
-        except Exception as e:
+        except (TypeError, ValueError) as e:
             raise TypeError(
                 f"Type of {o} {type(o)} is not supported by rdflib as a data property for {cls.predicate_iri}.",
                 e,
