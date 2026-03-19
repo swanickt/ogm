@@ -25,6 +25,11 @@ class Stage43b2CoreNode(GraphBaseModel):
     child: "Stage43b2CoreNode | None" = None
 
 
+@Stage43b2CoreOntology.irirefs(children=Stage43b2ChildProp)
+class Stage43b2CoreHolder(GraphBaseModel):
+    children: list[Stage43b2CoreNode] = []
+
+
 def test_stage43b2_materialize_graph_object_recursion_does_not_use_to_set(
     monkeypatch,
 ):
@@ -50,3 +55,26 @@ def test_stage43b2_materialize_graph_object_recursion_does_not_use_to_set(
         RDF.type,
         URIRef(Stage43b2CoreNode.rdf_type),
     ) in g
+
+
+def test_stage43b2_update_according_to_fetch_object_fields_do_not_use_to_set(
+    monkeypatch,
+):
+    child = Stage43b2CoreNode()
+    holder = Stage43b2CoreHolder(children=[child])
+    holder._latest_cache_graph = holder._materialize_graph(0)
+
+    def _raise_on_to_set(_value):
+        raise AssertionError(
+            "_update_according_to_fetch should normalize object fields locally"
+        )
+
+    monkeypatch.setattr(ogm_utils, "to_set", _raise_on_to_set)
+
+    holder._update_according_to_fetch(
+        {"children": [child]},
+        flag_connect_object=False,
+        force_overwrite_local=False,
+    )
+
+    assert [obj.instance_iri for obj in holder.children] == [child.instance_iri]

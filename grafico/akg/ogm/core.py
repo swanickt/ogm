@@ -2933,6 +2933,7 @@ Inherits from: GraphBaseModel
         resolved: Dict[str, Set[Any]] = {}
 
         def resolve_field(field: str):
+            spec = field_specs.get(field)
             # Preserve tuple-annotated data properties exactly (no set semantics)
             if ogm_utils.is_tuple_field(self.__class__, field):
                 fetched_val = fv_fetched.get(field)
@@ -2984,21 +2985,38 @@ Inherits from: GraphBaseModel
                 return
 
             # Default set-based reconciliation for non-tuple fields
-            fetched_set = (
-                ogm_utils.to_set(fv_fetched.get(field))
-                if fv_fetched.get(field) is not None
-                else set()
-            )
-            cached_set = (
-                ogm_utils.to_set(fv_cached.get(field))
-                if fv_cached.get(field) is not None
-                else set()
-            )
-            local_set = (
-                ogm_utils.to_set(fv_local.get(field))
-                if fv_local.get(field) is not None
-                else set()
-            )
+            if spec is not None and spec.property_kind == "object":
+                fetched_set = (
+                    set(_iter_object_property_values(fv_fetched.get(field)))
+                    if fv_fetched.get(field) is not None
+                    else set()
+                )
+                cached_set = (
+                    set(_iter_object_property_values(fv_cached.get(field)))
+                    if fv_cached.get(field) is not None
+                    else set()
+                )
+                local_set = (
+                    set(_iter_object_property_values(fv_local.get(field)))
+                    if fv_local.get(field) is not None
+                    else set()
+                )
+            else:
+                fetched_set = (
+                    ogm_utils.to_set(fv_fetched.get(field))
+                    if fv_fetched.get(field) is not None
+                    else set()
+                )
+                cached_set = (
+                    ogm_utils.to_set(fv_cached.get(field))
+                    if fv_cached.get(field) is not None
+                    else set()
+                )
+                local_set = (
+                    ogm_utils.to_set(fv_local.get(field))
+                    if fv_local.get(field) is not None
+                    else set()
+                )
 
             if fetched_set == cached_set:
                 resolved[field] = local_set
