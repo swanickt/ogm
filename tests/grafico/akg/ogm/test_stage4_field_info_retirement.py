@@ -50,8 +50,8 @@ class Stage42Computed(GraphBaseModel):
 def test_stage42_public_unpack_helpers_removed_from_utils():
     assert not hasattr(ogm_utils, "unpack_field_info")
     assert not hasattr(ogm_utils, "unpack_computed_field_info")
-    assert callable(getattr(ogm_utils, "_unpack_field_info_legacy", None))
-    assert callable(getattr(ogm_utils, "_unpack_computed_field_info_legacy", None))
+    assert not hasattr(ogm_utils, "_unpack_field_info_legacy")
+    assert not hasattr(ogm_utils, "_unpack_computed_field_info_legacy")
 
 
 def test_stage42_get_field_spec_replaces_legacy_field_info_facade():
@@ -74,15 +74,7 @@ def test_stage42_get_field_spec_replaces_legacy_field_info_facade():
     assert math.isinf(computed_spec.cardinality_max)
 
 
-def test_stage42_canonical_field_spec_does_not_call_legacy_unpack_helpers(
-    monkeypatch,
-):
-    def fail(*args, **kwargs):
-        raise AssertionError("legacy unpack helper should not be used")
-
-    monkeypatch.setattr(ogm_utils, "_unpack_field_info_legacy", fail)
-    monkeypatch.setattr(ogm_utils, "_unpack_computed_field_info_legacy", fail)
-
+def test_stage42_canonical_field_spec_still_resolves_after_unpack_helper_removal():
     spec = Stage42Holder._build_field_spec("children")
     computed_spec = Stage42Computed._build_field_spec("values")
 
