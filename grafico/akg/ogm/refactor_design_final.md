@@ -373,7 +373,7 @@ to have no readers.
 | Stage 0 | Completed | Characterization coverage added and passing |
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
-| Stage 3 | In progress | Stage 3.1 graph export unified; Stage 3.2 apply path next |
+| Stage 3 | In progress | Stage 3.1 graph export and Stage 3.2a data-property apply validation landed; Stage 3.2b next |
 | Stage 4 | Not started | Cleanup and helper retirement pending |
 
 Implementation snapshot for collaborators:
@@ -438,6 +438,18 @@ Implementation snapshot for collaborators:
   `tests/grafico/akg/ogm/test_stage3_graph_export.py`, covering graph-builder
   parity, the instance-level empty-tuple `RDF.nil` case, and appending into an
   existing graph object.
+- Stage 3.2a production refactor is now also implemented in the working tree:
+  the data-property branch of `_apply_subject_graph_to_local()` now decodes via
+  `_decode_subject_graph_data_property()` plus `select_field_codec(spec)`, then
+  validates/coerces via `spec.type_adapter` before assignment.
+- `ResolvedFieldSpec.runtime_annotation` for declared model fields now comes
+  from `FieldInfo.rebuild_annotation()` when available, so
+  `TypeAdapter`-based apply-time validation keeps `Annotated[..., Field(...)]`
+  constraints such as `gt` and `min_length`.
+- A dedicated Stage 3.2a regression suite now exists at
+  `tests/grafico/akg/ogm/test_stage3_apply_type_adapter.py`, covering
+  apply-time validation for `Literal[...]` and `Annotated[..., Field(...)]`
+  data properties.
 
 Validation snapshot as of 2026-03-19:
 
@@ -451,15 +463,17 @@ Validation snapshot as of 2026-03-19:
   → `3 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage3_graph_export.py -q`
   → `3 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage3_apply_type_adapter.py -q`
+  → `3 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `350 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `353 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
-This means the project has completed Stage 2 and the first Stage 3 slice, with
+This means the project has completed Stage 2, Stage 3.1, and Stage 3.2a, with
 the full OGM regression baseline still intact, and is ready to continue into
-Stage 3.2 apply-path unification.
+Stage 3.2b object/apply-path unification.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -585,9 +599,15 @@ Execution note as of 2026-03-19:
   computed-NDArray backing-store fallback and locking the instance-level empty
   tuple `RDF.nil` behavior with
   `tests/grafico/akg/ogm/test_stage3_graph_export.py`.
-- **Stage 3.2 [Next]**: refactor `_apply_subject_graph_to_local()` to use the
-  same spec/codec boundary and start retiring inline
-  `coerce_scalar()`/`shape_from_annotation()` behavior from the apply path.
+- **Stage 3.2a [Completed]**: refactor the data-property branch of
+  `_apply_subject_graph_to_local()` to decode through codecs and validate via
+  `spec.type_adapter`, using `FieldInfo.rebuild_annotation()` to preserve
+  `Annotated[..., Field(...)]` constraints, and lock the behavior with
+  `tests/grafico/akg/ogm/test_stage3_apply_type_adapter.py`.
+- **Stage 3.2b [Next]**: refactor the object-property branch of
+  `_apply_subject_graph_to_local()` and continue retiring inline
+  `coerce_scalar()`/`shape_from_annotation()` behavior from the remaining apply
+  path.
 
 Tasks:
 
