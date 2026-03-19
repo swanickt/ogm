@@ -87,6 +87,7 @@ from grafico.akg.ogm.exceptions import (
 )
 from grafico.akg.query import QueryClient
 import grafico.akg.ogm.utils as ogm_utils
+import grafico.akg.ogm.codecs as ogm_codecs
 import grafico.akg.ogm.graph_views as ogm_graph_views
 from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 
@@ -1841,6 +1842,223 @@ Inherits from: GraphBaseModel
                 cls.object_lookup.clear()
 
     @classmethod
+    def _resolve_target_class(
+        cls,
+        iri: str,
+        props: Dict[str, Set[Any]],
+    ) -> Type[GraphBaseModel]:
+        target_clz_rdf_types = set(props.get(RDF.type.toPython(), []))
+        if not target_clz_rdf_types:
+            raise ValueError(
+                f"The instance {iri} has no rdf:type, retrieved outgoing links and attributes: {props}."
+            )
+
+        cls_subclasses = set(cls.construct_subclass_dictionary().keys())
+        cls_subclasses.add(cls.rdf_type)
+        intersection = target_clz_rdf_types & cls_subclasses
+        if not intersection:
+            raise ValueError(
+                f"""The instance {iri} is of type {target_clz_rdf_types},
+                    it doesn't match the rdf:type of class {cls.__name__} <{cls.rdf_type}>,
+                    nor any of its subclasses ({cls.construct_subclass_dictionary()}),
+                    therefore it cannot be instantiated."""
+            )
+
+        if len(intersection) == 1:
+            target_clz_rdf_type = next(iter(intersection))
+        else:
+            parent_classes = set()
+            for candidate in intersection:
+                if candidate in parent_classes:
+                    continue
+                for other in intersection:
+                    if other != candidate and issubclass(
+                        cls.retrieve_subclass(candidate),
+                        cls.retrieve_subclass(other),
+                    ):
+                        parent_classes.add(other)
+            deepest_subclasses = intersection - parent_classes
+            if len(deepest_subclasses) > 1:
+                raise ValueError(
+                    f"""The instance {iri} is of type {target_clz_rdf_types}.
+                            Amongst the pulling class {cls.__name__} <{cls.rdf_type}>
+                            and its subclasses: {cls.construct_subclass_dictionary()},
+                            there exist classes that are not in the same branch of the inheritance tree,
+                            including {deepest_subclasses},
+                            therefore it cannot be instantiated by pulling with class {cls.__name__}.
+                            Please consider pulling the instance directly with one of the class in {deepest_subclasses}
+                            Alternatively, please check the inheritance tree is correctly defined in Python."""
+                )
+            target_clz_rdf_type = next(iter(deepest_subclasses))
+
+        target_clz = cls.retrieve_subclass(target_clz_rdf_type)
+        # Pull may switch to a subclass view; resolve its forward refs/spec
+        # cache before decoding mapped fields.
+        target_clz._ensure_model_ready()
+        return target_clz
+
+    @classmethod
+    def _pull_object_properties(
+        cls,
+        target_clz: Type[GraphBaseModel],
+        props: Dict[str, Set[Any]],
+        query_client: QueryClient,
+        recursive_depth: int,
+        force_overwrite_local: bool,
+        flag_pull: bool,
+    ) -> Dict[str, Any]:
+        object_properties_dict: Dict[str, Any] = {}
+        for op_iri, op_dct in target_clz.get_object_properties().items():
+            if op_iri not in props:
+                continue
+
+            field_name = op_dct["field"]
+            spec = target_clz.get_field_spec(field_name)
+            c_tp = spec.object_target_cls
+            if c_tp is None:
+                continue
+
+            if flag_pull:
+                pulled_values = c_tp.pull_from_kg(
+                    props[op_iri],
+                    query_client,
+                    recursive_depth,
+                    force_overwrite_local,
+                )
+            else:
+                pulled_values = [
+                    (
+                        KnowledgeGraph.get_object_from_lookup(obj_iri)
+                        if bool(KnowledgeGraph.get_object_from_lookup(obj_iri))
+                        else c_tp.shallow_construct(instance_iri=obj_iri)
+                    )
+                    for obj_iri in props[op_iri]
+                ]
+
+            object_properties_dict[field_name] = ogm_utils.shape_object_property(
+                list(pulled_values), target_clz, field_name
+            )
+
+        return object_properties_dict
+
+    @classmethod
+    def _pull_data_properties(
+        cls,
+        target_clz: Type[GraphBaseModel],
+        iri: str,
+        props: Dict[str, Set[Any]],
+        query_client: QueryClient,
+    ) -> Dict[str, Any]:
+        data_properties_dict: Dict[str, Any] = {}
+        for dp_iri, dp_dct in target_clz.get_data_properties().items():
+            if dp_iri not in props:
+                continue
+
+            field_name = dp_dct["field"]
+            spec = target_clz.get_field_spec(field_name)
+            codec = ogm_codecs.select_field_codec(spec)
+            data_properties_dict[field_name] = codec.decode_pulled_values(
+                spec,
+                props[dp_iri],
+                owner_cls=target_clz,
+                subject_iri=iri,
+                predicate_iri=dp_iri,
+                query_client=query_client,
+            )
+
+        return data_properties_dict
+
+    @classmethod
+    def _pull_rdfs_properties(
+        cls,
+        props: Dict[str, Set[Any]],
+    ) -> Dict[str, Any]:
+        rdfs_properties_dict: Dict[str, Any] = {}
+        if RDFS.label.toPython() in props:
+            rdfs_properties_dict["rdfs_label"] = set(list(props[RDFS.label.toPython()]))
+        if RDFS.comment.toPython() in props:
+            rdfs_properties_dict["rdfs_comment"] = set(
+                list(props[RDFS.comment.toPython()])
+            )
+        return rdfs_properties_dict
+
+    @classmethod
+    def _instantiate_or_update(
+        cls,
+        target_clz: Type[GraphBaseModelT],
+        iri: str,
+        existing_inst: Optional[GraphBaseModel],
+        props: Dict[str, Set[Any]],
+        object_properties_dict: Dict[str, Any],
+        data_properties_dict: Dict[str, Any],
+        rdfs_properties_dict: Dict[str, Any],
+        query_client: QueryClient,
+        recursive_depth: int,
+        force_overwrite_local: bool,
+        flag_pull: bool,
+    ) -> GraphBaseModelT:
+        ops = target_clz.get_object_properties()
+
+        if existing_inst is not None and type(existing_inst) is target_clz:
+            inst = existing_inst
+            for op_iri, op_dct in ops.items():
+                if not flag_pull:
+                    continue
+                c_tp = target_clz.get_field_spec(op_dct["field"]).object_target_cls
+                if c_tp is None:
+                    continue
+                existing_values = getattr(inst, op_dct["field"])
+                existing_values = (
+                    ogm_utils.to_set(existing_values)
+                    if existing_values is not None
+                    else set()
+                )
+                c_tp.pull_from_kg(
+                    set([obj.instance_iri for obj in existing_values])
+                    - set(props.get(op_iri, [])),
+                    query_client,
+                    recursive_depth,
+                    force_overwrite_local,
+                )
+
+            fetched = ogm_utils.build_fetched_mapping(
+                target_clz,
+                object_properties_dict,
+                data_properties_dict,
+                rdfs_properties_dict,
+            )
+            inst._update_according_to_fetch(fetched, flag_pull, force_overwrite_local)
+            inst._state = ObjectState.LOADED
+            inst._exist_in_kg = True
+            return cast(GraphBaseModelT, inst)
+
+        inst = target_clz(
+            instance_iri=iri,
+            **rdfs_properties_dict,
+            **object_properties_dict,
+            **data_properties_dict,
+        )
+        try:
+            fetched = ogm_utils.build_fetched_mapping(
+                target_clz,
+                object_properties_dict,
+                data_properties_dict,
+                rdfs_properties_dict,
+            )
+            inst._update_according_to_fetch(
+                fetched,
+                flag_pull,
+                force_overwrite_local,
+            )
+        except Exception:
+            # best-effort; proceed even if reconciliation fails
+            pass
+        inst._create_cache()
+        inst._state = ObjectState.LOADED
+        inst._exist_in_kg = True
+        return inst
+
+    @classmethod
     def pull_from_kg(
         cls: type[GraphBaseModelT],
         iris: Union[str, Iterable[str]],
@@ -1897,556 +2115,47 @@ Inherits from: GraphBaseModel
         # return format: {iri: {predicate: {object}}}
         node_dct = query_client.get_outgoing_and_attributes(iris)
         for iri, props in node_dct.items():
-            # TODO optimise the time complexity of the following code when the number of instances is large
-            # check if the rdf:type of the instance matches the calling class or any of its subclasses
-            target_clz_rdf_types = set(
-                props.get(RDF.type.toPython(), [])
-            )  # NOTE this supports instance instantiated with multiple rdf:type
-            if not target_clz_rdf_types:
-                raise ValueError(
-                    f"The instance {iri} has no rdf:type, retrieved outgoing links and attributes: {props}."
-                )
-            cls_subclasses = set(cls.construct_subclass_dictionary().keys())
-            cls_subclasses.add(cls.rdf_type)
-            intersection = target_clz_rdf_types & cls_subclasses
-            if intersection:
-                if len(intersection) == 1:
-                    target_clz_rdf_type = next(iter(intersection))
-                else:
-                    # NOTE instead of using the first element of the intersection
-                    # we find the deepest subclass as target_clz_rdf_type
-                    # so that the created object could inherite all the properties of its parent classes
-                    # which prevents the loss of information
-                    parent_classes = set()
-                    for c in intersection:
-                        if c in parent_classes:
-                            # skip if it's already a parent class
-                            continue
-                        for other in intersection:
-                            if other != c and issubclass(
-                                cls.retrieve_subclass(c),
-                                cls.retrieve_subclass(other),
-                            ):
-                                parent_classes.add(other)
-                    deepest_subclasses = intersection - parent_classes
-                    if len(deepest_subclasses) > 1:
-                        # TODO [future] add support for allowing users to specify the target class
-                        # KnowledgeGraph._remove_iri_from_loading(iri) # TODO remove this line
-                        raise ValueError(
-                            f"""The instance {iri} is of type {target_clz_rdf_types}.
-                            Amongst the pulling class {cls.__name__} <{cls.rdf_type}>
-                            and its subclasses: {cls.construct_subclass_dictionary()},
-                            there exist classes that are not in the same branch of the inheritance tree,
-                            including {deepest_subclasses},
-                            therefore it cannot be instantiated by pulling with class {cls.__name__}.
-                            Please consider pulling the instance directly with one of the class in {deepest_subclasses}
-                            Alternatively, please check the inheritance tree is correctly defined in Python."""
-                        )
-                    else:
-                        target_clz_rdf_type = next(iter(deepest_subclasses))
-            else:
-                # if there's any error, remove the iri from the loading status
-                # otherwise it will block any further pulling of the same object
-                # KnowledgeGraph._remove_iri_from_loading(iri) # TODO remove this line
-                raise ValueError(
-                    f"""The instance {iri} is of type {target_clz_rdf_types},
-                    it doesn't match the rdf:type of class {cls.__name__} <{cls.rdf_type}>,
-                    nor any of its subclasses ({cls.construct_subclass_dictionary()}),
-                    therefore it cannot be instantiated."""
-                )
-            inst = KnowledgeGraph.get_object_from_lookup(iri)
-            # obtain the target class in case it is a subclass
-            target_clz = cls.retrieve_subclass(target_clz_rdf_type)
-            # Pull may switch to a subclass view; resolve its forward refs/spec
-            # cache before decoding mapped fields.
-            target_clz._ensure_model_ready()
+            target_clz = cls._resolve_target_class(iri, props)
+            existing_inst = KnowledgeGraph.get_object_from_lookup(iri)
             KnowledgeGraph._add_iri_to_loading(
                 target_clz.shallow_construct(instance_iri=iri)
             )
 
-            # instead of calling cls.get_object_properties() and cls.get_data_properties()
-            # calling methods of target_clz ensures that all properties are correctly inherited
-            ops = target_clz.get_object_properties()
-            dps = target_clz.get_data_properties()
-            # handle object properties (where the recursion happens)
-            # the situation where two instances pointing to each other (or if there's circular nodes)
-            #   is enabled by stopping pulling at KnowledgeGraph.iri_loading_in_progress
-            # here object_properties_dict is a fetch of the remote KG
-            object_properties_dict = {}
-            for op_iri, op_dct in ops.items():
-                # TODO NOTE optimise below, it's very ugly now...
-                # fetch object property values from props if present
-                if op_iri in props:
-                    c_tp: GraphBaseModel = target_clz.get_field_info_for_ogm(
-                        op_dct["field"]
-                    )[0]
-                    if flag_pull:
-                        # recursively pull connected objects
-                        _op_field = c_tp.pull_from_kg(
-                            props[op_iri],
-                            query_client,
-                            recursive_depth,
-                            force_overwrite_local,
-                        )
-                    else:
-                        # create shallow objects or use cached ones
-                        _op_field = [
-                            (
-                                KnowledgeGraph.get_object_from_lookup(_o_i)
-                                if bool(KnowledgeGraph.get_object_from_lookup(_o_i))
-                                else c_tp.shallow_construct(instance_iri=_o_i)
-                            )
-                            for _o_i in props[op_iri]
-                        ]
-
-                    # Shape object property using shared helper (model annotation or computed return_type)
-                    _op_field = ogm_utils.shape_object_property(
-                        list(_op_field), target_clz, op_dct["field"]
-                    )
-                    object_properties_dict[op_dct["field"]] = _op_field
-            # here we handle data properties (data_properties_dict is a fetch of the remote KG)
-            # TODO NOTE optimise below, it's very ugly now...
-            data_properties_dict = {}
-            for dp_iri, dp_dct in dps.items():
-                if dp_iri in props:
-                    # If this field is a tuple-annotated data property, directly query rdf:List via a single
-                    # property-path SPARQL to retrieve ordered elements (works for local and remote clients).
-                    is_tuple_ann = False
-                    tuple_args = None
-                    # Prefer cached field analysis from __field_info_cache__
-                    analysis = target_clz.get_field_info_for_ogm(dp_dct["field"])[4]
-                    # Treat as tuple if the container origin is tuple
-                    is_tuple_ann = analysis.container_origin is tuple
-                    if is_tuple_ann:
-                        # Inspect annotation args for element type(s) from model field or computed field return type
-                        if dp_dct["field"] in target_clz.model_fields:
-                            ann_check = target_clz.model_fields[
-                                dp_dct["field"]
-                            ].annotation
-                        else:
-                            cfield = target_clz.model_computed_fields[dp_dct["field"]]
-                            ann_check = getattr(cfield, "return_type", None)
-                        if ann_check is not None:
-                            _, tuple_args = ogm_utils.is_tuple_annotation(ann_check)
-
-                    if is_tuple_ann:
-                        elem_type = ogm_utils.tuple_element_type_from_args(
-                            tuple_args or ()
-                        )
-
-                        # If a local rdflib Graph store is available, traverse directly (fast path)
-                        g = getattr(query_client, "store", None)
-                        if g is not None:
-                            subj = URIRef(ogm_utils.trim_iri(iri))
-                            pred = URIRef(ogm_utils.trim_iri(dp_iri))
-                            heads = [o for _, _, o in g.triples((subj, pred, None))]
-                            if heads:
-                                head = heads[0]
-                                values_local: List[Any] = []
-                                node = head
-                                seen_nodes = set()
-                                while (
-                                    node and node != RDF.nil and node not in seen_nodes
-                                ):
-                                    seen_nodes.add(node)
-                                    first = g.value(node, RDF.first)
-                                    if first is not None:
-                                        v = first.toPython()
-                                        # coerce
-                                        if isinstance(elem_type, type):
-                                            try:
-                                                if elem_type is bool:
-                                                    v = (
-                                                        v
-                                                        if isinstance(v, bool)
-                                                        else (
-                                                            str(v).strip().lower()
-                                                            in ("true", "1")
-                                                        )
-                                                    )
-                                                else:
-                                                    v = elem_type(v)
-                                            except Exception as e:
-                                                logger.warning(
-                                                    f"Failed to cast value {v} to type {elem_type} "
-                                                    f"for field '{dp_dct['field']}': {e}. Using original value."
-                                                )
-                                        values_local.append(v)
-                                    node = g.value(node, RDF.rest)
-                                    if node is None:
-                                        break
-                                data_properties_dict[dp_dct["field"]] = tuple(
-                                    values_local
-                                )
-                                continue
-
-                        # Prepare a placeholder to satisfy validation (especially for fixed-length tuples)
-                        def _default_for(t):
-                            try:
-                                if t is bool:
-                                    return False
-                                if t is int:
-                                    return 0
-                                if t is float:
-                                    return 0.0
-                                if t is str:
-                                    return ""
-                            except Exception:
-                                pass
-                            return None
-
-                        if (
-                            len(tuple_args or ()) == 2
-                            and (tuple_args or ())[1] is Ellipsis
-                        ):
-                            placeholder: Tuple[Any, ...] = tuple()
-                        elif tuple_args:
-                            base_t = elem_type if isinstance(elem_type, type) else Any
-                            dv = _default_for(base_t)
-                            if dv is None:
-                                dv = False
-                            placeholder = tuple(dv for _ in range(len(tuple_args)))
-                        else:
-                            placeholder = tuple()
-                        data_properties_dict[dp_dct["field"]] = placeholder
-
-                        def _coerce_elem(v: Any):
-                            try:
-                                if elem_type is bool:
-                                    if isinstance(v, bool):
-                                        return v
-                                    if v is None:
-                                        return False
-                                    s = str(v).strip().lower()
-                                    if s in ("true", "1", "yes", "y", "t"):
-                                        return True
-                                    if s in ("false", "0", "no", "n", "f"):
-                                        return False
-                                    return bool(v)
-                                if elem_type is int:
-                                    return int(v)
-                                if elem_type is float:
-                                    return float(v)
-                                if elem_type is str or elem_type is None:
-                                    return str(v)
-                            except Exception:
-                                return v
-                            return v
-
-                        s_iri = iri
-                        p_iri = dp_iri
-                        rdf_first = RDF.first.toPython()
-                        rdf_rest = RDF.rest.toPython()
-                        rdf_nil = RDF.nil.toPython()
-                        # Single property-path query anchored at subject/predicate to reach all list cells
-                        q_list = (
-                            "SELECT ?cell ?first ?rest WHERE { "
-                            f"VALUES (?s ?p) {{ (<{ogm_utils.trim_iri(s_iri)}> <{ogm_utils.trim_iri(p_iri)}>) }} "
-                            f"?s ?p ?x . FILTER(?x != <{rdf_nil}>) "
-                            f"?x (<{rdf_rest}>)* ?cell . "
-                            f"OPTIONAL {{ ?cell <{rdf_first}> ?first }} "
-                            f"OPTIONAL {{ ?cell <{rdf_rest}> ?rest }} "
-                            "}"
-                        )
-                        rows = query_client.query(q_list)
-                        if not rows:
-                            # Try a direct rdflib traversal fallback when available
-                            g = getattr(query_client, "store", None)
-                            if g is not None:
-                                subj = URIRef(ogm_utils.trim_iri(s_iri))
-                                pred = URIRef(ogm_utils.trim_iri(p_iri))
-                                heads = [o for _, _, o in g.triples((subj, pred, None))]
-                                if not heads:
-                                    continue
-                                head = heads[0]
-                                if head == RDF.nil:
-                                    # explicit empty list
-                                    data_properties_dict[dp_dct["field"]] = tuple()
-                                    continue
-                                values_fallback: List[Any] = []
-                                node = head
-                                seen_nodes = set()
-                                while (
-                                    node and node != RDF.nil and node not in seen_nodes
-                                ):
-                                    seen_nodes.add(node)
-                                    first = g.value(node, RDF.first)
-                                    if first is not None:
-                                        values_fallback.append(
-                                            _coerce_elem(first.toPython())
-                                        )
-                                    node = g.value(node, RDF.rest)
-                                    if node is None:
-                                        break
-                                data_properties_dict[dp_dct["field"]] = tuple(
-                                    values_fallback
-                                )
-                            # Otherwise, leave placeholder as-is (empty or fixed-length defaults)
-                            continue
-                        cell_first: Dict[Any, Any] = {}
-                        cell_rest: Dict[Any, Any] = {}
-                        for r in rows:
-                            if not isinstance(r, dict):
-                                continue
-                            c = r.get("cell")
-                            if c is None:
-                                continue
-                            if r.get("first") is not None:
-                                cell_first[c] = r["first"]
-                            if r.get("rest") is not None:
-                                cell_rest[c] = r["rest"]
-
-                        # Determine head cell: a cell that is not referenced by any other cell's rest
-                        cells = set(cell_first.keys()) | set(cell_rest.keys())
-                        rest_targets = set(cell_rest.values())
-                        head_cell = None
-                        for c in cells:
-                            if c not in rest_targets:
-                                head_cell = c
-                                break
-
-                        items: List[Any] = []
-                        current = head_cell
-                        # Safety guard against malformed cycles
-                        for _ in range(len(cell_first) + 2):
-                            if current is None:
-                                break
-                            if current in cell_first:
-                                items.append(_coerce_elem(cell_first[current]))
-                            nxt = cell_rest.get(current)
-                            if nxt is None or str(nxt) == rdf_nil:
-                                break
-                            current = nxt
-                        # Fallback: if we couldn't reconstruct via property-path rows, iteratively follow rest
-                        expected_len = None
-                        if tuple_args and not (
-                            len(tuple_args) == 2 and tuple_args[1] is Ellipsis
-                        ):
-                            expected_len = len(tuple_args)
-                        if (expected_len is None and len(items) == 0) or (
-                            expected_len is not None and len(items) < expected_len
-                        ):
-                            items = []
-                            node = head_cell
-                            seen = set()
-                            while node and node not in seen:
-                                seen.add(node)
-                                q_step = (
-                                    "SELECT ?first ?rest WHERE { "
-                                    f"VALUES ?n {{ <{ogm_utils.trim_iri(node)}> }} "
-                                    f"OPTIONAL {{ ?n <{rdf_first}> ?first }} "
-                                    f"OPTIONAL {{ ?n <{rdf_rest}> ?rest }} "
-                                    "} LIMIT 1"
-                                )
-                                step = query_client.query(q_step)
-                                if not step:
-                                    break
-                                r = step[0] if isinstance(step[0], dict) else {}
-                                f_val = r.get("first")
-                                r_val = r.get("rest")
-                                if f_val is None and r_val is None:
-                                    break
-                                if f_val is not None:
-                                    items.append(_coerce_elem(f_val))
-                                if r_val is None or str(r_val) == rdf_nil:
-                                    break
-                                node = r_val
-
-                        data_properties_dict[dp_dct["field"]] = tuple(items)
-                        continue
-                    # here we need to convert the data property to the correct type
-                    try:
-                        _dp_tp = target_clz.get_field_info_for_ogm(dp_dct["field"])[0]
-                    except Exception:
-                        # Field may not be a declared model field (e.g., pydantic computed_field)
-                        # Fallback to string casting and let model-level validators/computed ingestion handle it
-                        _dp_tp = str
-                    # Cast RDF literal values to appropriate Python types.
-                    # Some annotations (e.g., typing.Literal) are not directly callable; fallback to str in such cases.
-                    cast_type = _dp_tp
-                    try:
-                        # If cast_type is not a plain type (e.g., typing.Literal), prefer str casting
-                        if (
-                            not isinstance(cast_type, type)
-                            or cast_type is TypingLiteral
-                        ):
-                            cast_type = str
-                    except Exception:
-                        cast_type = str
-
-                    # If this data property maps to a computed field (not a declared model field),
-                    # force simple string casting; let the computed property recompute on access.
-                    if not (
-                        hasattr(target_clz, "model_fields")
-                        and dp_dct["field"] in target_clz.model_fields
-                    ):
-                        cast_type = str
-                    # TODO NOTE optimise below, it's very ugly now...
-                    _dp_field = [cast_type(_) for _ in props[dp_iri]]
-                    # Early decode for NDArray fields before container/scalar shaping
-                    try:
-                        nd_field = False
-                        if (
-                            hasattr(target_clz, "model_fields")
-                            and dp_dct["field"] in target_clz.model_fields
-                        ):
-                            try:
-                                analysis = target_clz.get_field_info_for_ogm(
-                                    dp_dct["field"]
-                                )[4]
-                                nd_field = bool(analysis.is_ndarray)
-                            except Exception:
-                                nd_field = False
-                        if nd_field:
-                            # Expect single JSON literal
-                            if len(_dp_field) == 1 and isinstance(_dp_field[0], str):
-                                try:
-                                    decoded = ogm_utils.decode_ndarray(_dp_field[0])
-                                    # Validate against annotation (shape & dtype)
-                                    try:
-                                        ogm_utils.validate_ndarray_shape_dtype(
-                                            decoded,
-                                            target_clz.model_fields[
-                                                dp_dct["field"]
-                                            ].annotation,
-                                        )
-                                    except Exception as ve:
-                                        # Re-raise to trigger outer except and leave raw string (so pydantic errors clearly)
-                                        raise ve
-                                    _dp_field = [decoded]
-                                except Exception:
-                                    # On any decode/validation issue, leave the raw JSON string so model validation surfaces it
-                                    pass
-                    except Exception:
-                        pass
-                    # Determine container vs scalar shaping using centralized analyzer (when annotation is available)
-                    field_info = None
-                    if hasattr(target_clz, "model_fields"):
-                        field_info = target_clz.model_fields.get(dp_dct["field"])
-                    if field_info is not None:
-                        analysis = target_clz.get_field_info_for_ogm(dp_dct["field"])[4]
-                        if (
-                            analysis.is_container
-                            and analysis.container_origin is not None
-                        ):
-                            # Cast list to declared container type (list/set/tuple/frozenset)
-                            try:
-                                _dp_field = analysis.container_origin(_dp_field)
-                            except Exception:
-                                # Fallback to list on unexpected container construction issues
-                                _dp_field = list(_dp_field)
-                        else:
-                            # Scalar or Literal-like: enforce single value
-                            if len(_dp_field) == 1:
-                                _dp_field = _dp_field[0]
-                            else:
-                                raise ValueError(
-                                    f"Error: the data property {dp_dct['field']} of class {target_clz.__name__} has multiple values, but it is expected to have only one value as FieldInfo: {target_clz.model_fields[dp_dct['field']]}."
-                                )
-                    else:
-                        # meaning that the field is simply the subclass of GraphBaseModel, e.g. MyClass
-                        # If annotation unknown (e.g., computed_field not in model_fields), treat as scalar when single value
-                        if len(_dp_field) == 1:
-                            _dp_field = _dp_field[0]
-                        else:
-                            # best-effort: keep list of values
-                            _dp_field = _dp_field
-                    data_properties_dict[dp_dct["field"]] = _dp_field
-            # handle rdfs:label and rdfs:comment (also fetch of the remote KG)
-            rdfs_properties_dict = {}
-            if RDFS.label.toPython() in props:
-                rdfs_properties_dict["rdfs_label"] = set(
-                    list(props[RDFS.label.toPython()])
+            try:
+                object_properties_dict = cls._pull_object_properties(
+                    target_clz,
+                    props,
+                    query_client,
+                    recursive_depth,
+                    force_overwrite_local,
+                    flag_pull,
                 )
-            if RDFS.comment.toPython() in props:
-                rdfs_properties_dict["rdfs_comment"] = set(
-                    list(props[RDFS.comment.toPython()])
+                data_properties_dict = cls._pull_data_properties(
+                    target_clz,
+                    iri,
+                    props,
+                    query_client,
                 )
-            # instantiate the object
-            if inst is not None and type(inst) is target_clz:
-                for op_iri, op_dct in ops.items():
-                    if flag_pull:
-                        # below lines pull those object properties that are NOT connected in the remote KG,
-                        # but are connected in the local python memory
-                        # e.g. object `a` has a field `to_b` that points to object `b`
-                        # but triple <a> <to_b> <b> does not exist in the KG
-                        # this code then ensures the cache of object `b` is accurate
-                        # TODO [future] below query can be combined with those connected in the KG to save amount of queries
-                        c_tp: GraphBaseModel = target_clz.get_field_info_for_ogm(
-                            op_dct["field"]
-                        )[0]
-                        _o = getattr(inst, op_dct["field"])
-                        _o = ogm_utils.to_set(_o) if _o is not None else set()
-                        c_tp.pull_from_kg(
-                            set([o.instance_iri for o in _o])
-                            - set(props.get(op_iri, [])),
-                            query_client,
-                            recursive_depth,
-                            force_overwrite_local,
-                        )
-                # now collect all fetched values
-                try:
-                    fetched = ogm_utils.build_fetched_mapping(
-                        target_clz,
-                        object_properties_dict,
-                        data_properties_dict,
-                        rdfs_properties_dict,
-                    )
-                except Exception as e:
-                    print("error")
-                    raise ValueError(
-                        f"Error while building fetched mapping for {inst.instance_iri}: {e} \n Object properties: {object_properties_dict} Data properties: {data_properties_dict}"
-                    )
-                # compare it with cached values and local values for all object/data/rdfs properties
-                # if the object is already in the lookup, then update the object for those fields that are not modified in the python
-                try:
-                    # TODO model update based on json?
-                    # TODO for diff between fetch and local etc. iterate over the triples' differences in graph, then assign setattr
-                    # TODO maybe can also add sync lock?
-                    # TODO after fetch, how to generate graph object? does rdflib sparqlstore able to do this?
-                    inst._update_according_to_fetch(
-                        fetched, flag_pull, force_overwrite_local
-                    )
-                    # state management
-                    inst._state = ObjectState.LOADED
-                except Exception as e:
-                    # if there's any error, remove the iri from the loading status
-                    # otherwise it will block any further pulling of the same object
-                    KnowledgeGraph._remove_iri_from_loading(inst.instance_iri)
-                    raise e
+                rdfs_properties_dict = cls._pull_rdfs_properties(props)
+                inst = cls._instantiate_or_update(
+                    target_clz,
+                    iri,
+                    existing_inst,
+                    props,
+                    object_properties_dict,
+                    data_properties_dict,
+                    rdfs_properties_dict,
+                    query_client,
+                    recursive_depth,
+                    force_overwrite_local,
+                    flag_pull,
+                )
+                instance_lst.append(cast(GraphBaseModelT, inst))
+            except Exception:
+                KnowledgeGraph._remove_iri_from_loading(iri)
+                raise
             else:
-                # if the object is not in the lookup, create a new object
-                inst = target_clz(
-                    instance_iri=iri,
-                    **rdfs_properties_dict,
-                    **object_properties_dict,
-                    **data_properties_dict,
-                )
-                # Reconcile according to fetched to populate computed fields and align caches
-                try:
-                    fetched = ogm_utils.build_fetched_mapping(
-                        target_clz,
-                        object_properties_dict,
-                        data_properties_dict,
-                        rdfs_properties_dict,
-                    )
-                    inst._update_according_to_fetch(
-                        fetched,
-                        flag_pull,
-                        force_overwrite_local,
-                    )
-                except Exception:
-                    # best-effort; proceed even if reconciliation fails
-                    pass
-                inst._create_cache()
-                # state management
-                inst._state = ObjectState.LOADED
-
-            inst._exist_in_kg = True
-            # update cache here
-            instance_lst.append(cast(GraphBaseModelT, inst))
-            # remote inst from the loading status
-            KnowledgeGraph._remove_iri_from_loading(inst.instance_iri)
+                KnowledgeGraph._remove_iri_from_loading(iri)
         return instance_lst
 
     @classmethod

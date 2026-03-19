@@ -372,8 +372,8 @@ to have no readers.
 |---|---|---|
 | Stage 0 | Completed | Characterization coverage added and passing |
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
-| Stage 2 | In progress | Stage 2.1 codec layer + spec-driven `graph_views` completed; Stage 2.2 `pull_from_kg()` decomposition next |
-| Stage 3 | Not started | Unified spec/codec/`TypeAdapter` path pending |
+| Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
+| Stage 3 | Next | Unified spec/codec/`TypeAdapter` path pending |
 | Stage 4 | Not started | Cleanup and helper retirement pending |
 
 Implementation snapshot for collaborators:
@@ -413,6 +413,20 @@ Implementation snapshot for collaborators:
 - A dedicated Stage 2.1 regression suite now exists at
   `tests/grafico/akg/ogm/test_stage2_codecs.py`, covering codec selection,
   spec-driven graph-view round-trips, and the empty-tuple `RDF.nil` behavior.
+- Stage 2.2 production refactor is now also implemented in the working tree:
+  `GraphBaseModel.pull_from_kg()` has been decomposed around
+  `_resolve_target_class()`, `_pull_object_properties()`,
+  `_pull_data_properties()`, `_pull_rdfs_properties()`, and
+  `_instantiate_or_update()`.
+- Pull-time mapped data-property decoding now routes through
+  `select_field_codec(spec)` plus `codec.decode_pulled_values(...)`, so tuple,
+  NDArray, and ordinary literal fields use the same spec-driven codec
+  selection boundary as `graph_views`.
+- `TupleRdfListCodec` now also owns the remote-store `rdf:List` fallback used
+  when a query client exposes SPARQL query access but no local rdflib `store`.
+- A dedicated Stage 2.2 regression suite now exists at
+  `tests/grafico/akg/ogm/test_stage2_pull_codecs.py`, covering helper-method
+  extraction, pull-time codec routing, and the remote tuple fallback path.
 
 Validation snapshot as of 2026-03-19:
 
@@ -422,14 +436,16 @@ Validation snapshot as of 2026-03-19:
   → `7 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage2_codecs.py -q`
   → `3 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_stage2_pull_codecs.py -q`
+  → `3 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `344 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `347 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
-This means the project has completed Stage 2.1 with the full OGM regression
-baseline still intact, and is ready to start Stage 2.2 pull-path work.
+This means the project has completed Stage 2 with the full OGM regression
+baseline still intact, and is ready to start Stage 3 path unification work.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -520,9 +536,10 @@ Execution note as of 2026-03-19:
   codec selection, replace graph-view tuple handling with
   `rdflib.collection.Collection`, and lock the behavior with
   `tests/grafico/akg/ogm/test_stage2_codecs.py`.
-- **Stage 2.2 [Next]**: extract tuple/NDArray/literal pull-time decode into the
-  codecs, preserve the remote-store rdf:List fallback, and decompose
-  `pull_from_kg()` into helper methods.
+- **Stage 2.2 [Completed]**: extract tuple/NDArray/literal pull-time decode
+  into the codecs, preserve the remote-store rdf:List fallback, decompose
+  `pull_from_kg()` into helper methods, and lock the behavior with
+  `tests/grafico/akg/ogm/test_stage2_pull_codecs.py`.
 
 Tasks:
 
