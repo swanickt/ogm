@@ -111,6 +111,63 @@ The exact field set may be adjusted during implementation, but the intent is
 fixed: downstream code never calls multiple helpers to rediscover field
 semantics.
 
+### 3.1a `ResolvedFieldSpec` Slimming — Planned
+
+`ResolvedFieldSpec` is now the canonical field contract, but its stored shape is
+still fatter than it needs to be. The next cleanup should keep only
+load-bearing semantic fields and stop caching obvious derivations or
+implementation artifacts.
+
+Two concrete examples show the current redundancy:
+
+- For a simple required object property such as `ConceptualAtoms.xyz`,
+  `declared_annotation`, `runtime_annotation`, `element_annotation`,
+  `python_type`, and `object_target_cls` all collapse to the same target class.
+- For an optional NDArray data property such as `ConceptualAtoms.pbc`,
+  `is_container=False`, `container_origin=None`, `uses_ndarray_codec=True`, and
+  `union_member_annotations=(NDArray[...],)` coexist even though codec choice
+  and optional-union structure are already largely determined elsewhere.
+
+Planned field categories:
+
+- **Must remain stored semantic fields:** `field_name`, `property_iri`,
+  `property_kind`, `is_optional`, `container_origin`, `element_annotation`,
+  `cardinality_min`, `cardinality_max`, `constraint_metadata`,
+  `union_member_annotations`, `type_adapter`.
+- **Candidates to remove or derive:** `declared_annotation`, `is_container`,
+  `uses_rdf_list`, `uses_ndarray_codec`, and possibly `object_target_cls`.
+- **Candidates to rename or narrow:** `runtime_annotation` and `python_type`.
+
+Concrete slimming plan:
+
+1. Remove debug-only or provenance-only storage once no production caller
+   depends on it. `declared_annotation` is the first candidate.
+2. Replace trivial derived booleans with computed properties:
+   `is_container := container_origin is not None`.
+3. Collapse codec booleans into one explicit discriminator such as
+   `codec_kind in {"object", "literal", "tuple_rdf_list", "ndarray"}` instead
+   of storing both `uses_rdf_list` and `uses_ndarray_codec`.
+4. Narrow `runtime_annotation` to the actual remaining validation need instead
+   of carrying a broad rebuilt annotation indefinitely. Today its only active
+   semantic use is NDArray shape/dtype validation.
+5. Rename `python_type` to reflect its real role. It is no longer always a
+   Python runtime type; for some data properties it is closer to a resolved
+   export/range type.
+6. Reassess `object_target_cls` after `element_annotation` normalization is
+   tightened. If object targets can be derived cheaply and reliably from the
+   normalized element annotation, stop storing a second field.
+
+Rollout rule:
+
+1. Add the slimmer names/properties first and migrate callers/tests.
+2. Switch codec selection, object-target lookup, and export code to the slimmer
+   contract.
+3. Delete the deprecated stored fields only after characterization and field-spec
+   regressions are updated.
+
+Success condition: `ResolvedFieldSpec` should read as a compact semantic summary
+of a mapped field, not as a cache of every intermediate parse result.
+
 ### 3.2 Field-Spec Ownership — Agreed
 
 **Agreed position (Opus + Codex revision):** Keep field-spec caching and lookup
@@ -125,14 +182,11 @@ class GraphBaseModel(BaseModel):
 
     @classmethod
     def get_field_specs(cls) -> dict[str, ResolvedFieldSpec]: ...
-
-    @classmethod
-    def get_field_info_for_ogm(cls, field_name: str) -> tuple:
-        """Compatibility facade. Returns 5-tuple from ResolvedFieldSpec."""
-        spec = cls.get_field_spec(field_name)
-        return (spec.python_type, spec.cardinality_min, spec.cardinality_max,
-                spec.constraint_metadata, ...)
 ```
+
+An earlier migration sketch kept a temporary `get_field_info_for_ogm()`
+compatibility facade. That facade has since been removed; the canonical API is
+now only `get_field_spec()` / `get_field_specs()`.
 
 ### 3.3 Model Readiness — Agreed
 
@@ -263,8 +317,10 @@ field name → ResolvedFieldSpec → codec selection → RDF decode/encode
   → TypeAdapter validation → assign/apply/export
 ```
 
-Post-implementation audit note (2026-03-19): the current codebase has not
-fully converged to this target flow yet. The most important remaining gaps are:
+Historical audit note (captured before the same-day follow-up slice landed):
+at that point the codebase had not yet fully converged to this target flow. The
+gaps below are kept for provenance; their resolution is recorded later in this
+document.
 
 - `build_fetched_mapping()` and `is_tuple_field()` still rediscover
   tuple/computed/NDArray semantics from class fields instead of consuming the
@@ -345,7 +401,7 @@ def is_ndarray_annotation(ann: Any) -> bool:
 - Preserve permissive behavior only where KG interoperability actually
   requires it (e.g., decoding unknown RDF literal datatypes).
 
-### 4.6 `to_set()` Simplification — **[OPEN]**
+### 4.6 `to_set()` Simplification — Completed
 
 **Codex revision position:** Do not simplify `to_set()` via generic iterable
 logic because that would break string semantics. Move NDArray handling to the
@@ -371,13 +427,19 @@ This preserves string semantics (`"hello"` → `{"hello"}`), removes numpy
 special-casing (moved to NDArray codec), and reduces 30 lines to 8.
 
 **Agreed common ground:** NDArray handling moves out of `to_set()` into the
-NDArray codec. The remaining simplification can happen after codec ownership
-is established.
+NDArray codec. The remaining simplification should happen only after codec
+ownership is established.
 
 **Resolution for implementer:** In Stage 2, move NDArray handling to
 `NDArrayCodec`. In Stage 4, simplify `to_set()` to the explicit-container
 version above. Verify that no call site passes a string expecting character
 iteration (none currently do — all string values are treated as scalars).
+
+**Resolution update (2026-03-19):** this simplification has landed.
+`to_set()` is now treated as an explicit container shaper rather than a generic
+numpy-aware catch-all, NDArray ownership lives in `NDArrayCodec`, and the
+remaining active object-property cleanup paths no longer route through
+`to_set()` at all.
 
 ### 4.7 `RelationshipMetaclass` Removal — Agreed
 
@@ -672,13 +734,13 @@ Validation snapshot as of 2026-03-19:
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
-These results show that the refactor landed without broad regression across
-the existing OGM suite. However, the suite is not yet sufficient to call the
-architectural cleanup finished: the post-implementation audit below reproduced
-remaining spec/codec abstraction leaks that are not covered by the current
-tests.
+These results showed that the refactor had landed without broad regression
+across the existing OGM suite. At that point, however, the suite was not yet
+sufficient to call the architectural cleanup finished: the historical
+post-implementation audit below reproduced remaining spec/codec abstraction
+leaks that were not yet covered by the current tests.
 
-### Post-Implementation Audit (2026-03-19)
+### Historical Post-Implementation Audit (captured before the same-day follow-up landed)
 
 Audit findings:
 
@@ -776,6 +838,15 @@ Resolution update later on 2026-03-19:
   `_decode_subject_graph_data_property()`, but it no longer changes field
   semantics and is therefore treated as a non-blocking future cleanup rather
   than a Stage 4 blocker.
+- A later same-day field-spec tightening pass removed
+  `spec.annotation_analysis`, and the dedicated field-spec regression lifted the
+  recorded OGM validation snapshot to:
+  `374 passed, 10 xfailed, 10 xpassed, 33 warnings`.
+- A later same-day object-apply fix established that an absent object-property
+  triple set must be treated as `MISSING`, not as explicit `None`. That
+  preserves constructor/default-factory object fields on first pull, and a
+  generic regression now locks the rule in
+  `tests/grafico/akg/ogm/test_stage3_apply_object_properties.py`.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -824,14 +895,14 @@ Tasks:
    analysis, local logic for cardinality/codec/OWL metadata).
 4. Cache `ResolvedFieldSpec` per field in `__field_spec_cache__`.
 5. Add `get_field_spec()` / `get_field_specs()` class methods.
-6. Reimplement `get_field_info_for_ogm()` as a compatibility facade over
-   `ResolvedFieldSpec`.
+6. Keep any temporary field-info compatibility facade thin and entirely derived
+   from `ResolvedFieldSpec` during the migration only.
 7. Replace all 7 `model_rebuild(force=True)` call sites with
    `_ensure_model_ready()`.
 
 **Success condition:** All Stage 0 tests still pass. One canonical spec object
-exists for each mapped field. `get_field_info_for_ogm()` returns identical
-results to before.
+exists for each mapped field, and any temporary field-info facade is purely a
+compatibility layer rather than a second source of truth.
 
 **Implementation status (2026-03-19):** Completed.
 
@@ -839,10 +910,11 @@ results to before.
   `grafico/akg/ogm/field_spec.py`.
 - `GraphBaseModel` now owns `_ensure_model_ready()`, `_invalidate_model_ready()`,
   `__field_spec_cache__`, `get_field_spec()`, and `get_field_specs()`.
-- `_process_field_info_cache()` now hydrates both the canonical spec cache and
-  the legacy field-info cache from the same builder path.
-- `get_field_info_for_ogm()` now delegates to `ResolvedFieldSpec` and remains a
-  compatibility facade.
+- During Stage 1, the temporary field-info facade was kept thin and derived from
+  the same builder path, so canonical spec hydration remained the only real
+  owner of field semantics.
+- Stage 4.2 later removed that temporary facade entirely, leaving only the
+  canonical `get_field_spec()` / `get_field_specs()` API.
 - The `@irirefs(...)` decorator invalidates readiness after mapping updates, so
   dynamic `create_model(...)` cases rebuild lazily against the final mappings.
 - Internal OGM `model_rebuild(force=True)` call sites now converge through
@@ -991,12 +1063,16 @@ Tasks:
 7. Remove `get_field_info_for_ogm()` compatibility facade if all callers have
    migrated to `get_field_spec()`. Completed in Stage 4.2.
 8. Make `ResolvedFieldSpec` the only field-shape authority in reconciliation,
-   computed data-property handling, and tuple codecs. Pending.
+   computed data-property handling, and tuple codecs. Completed in the Stage 4
+   follow-up slice.
 9. Remove manual `spec.python_type` casting from `LiteralValueCodec` and let
-   `TypeAdapter` own the final decode semantics for unions and literals. Pending.
+   `TypeAdapter` own the final decode semantics for unions and literals.
+   Completed in the Stage 4 follow-up slice.
 10. Add setter-backed computed tuple / computed NDArray / union-literal pull
     regressions, then reassess whether `_instantiate_or_update()` should still
-    swallow reconciliation failures for new instances. Pending.
+    swallow reconciliation failures for new instances. Completed; the
+    regressions landed, and `_instantiate_or_update()` now applies fetched graph
+    values directly for newly constructed instances.
 
 **Success condition:** All Stage 0 tests still pass. No private typing imports
 remain. No copied rdflib internals remain. Broad `except Exception` usage
@@ -1093,8 +1169,9 @@ performance, then line-count reduction.
   `ResolvedFieldSpec`.
 - **Model readiness convergence:** direct `model_rebuild(force=True)` call sites
   inside OGM reduce from **7 → 1** entry point (`_ensure_model_ready()`).
-- **Compatibility containment:** `get_field_info_for_ogm()` becomes
-  compatibility-only; no new internal code should depend on it.
+- **Canonical field API:** no active internal path depends on a field-info
+  compatibility facade; the canonical API is `get_field_spec()` /
+  `get_field_specs()`.
 - **Codec ownership:** tuple and NDArray handling are 100% owned by
   `TupleRdfListCodec` and `NDArrayCodec`, not by scattered inline branches.
 - **No helper re-analysis:** active reconcile/apply/export paths do not infer
@@ -1224,11 +1301,6 @@ And the practical definition of done is:
 
 4. Should the SPARQL rdf:List fallback (for remote triple stores) be preserved
    as-is or simplified to require a local graph copy?
-
-5. Once the missing computed data-property regressions are in place, should
-   `_instantiate_or_update()` continue to swallow reconciliation failures for
-   newly constructed instances, or should that path now surface spec/codec
-   mismatches by default?
 
 ---
 
