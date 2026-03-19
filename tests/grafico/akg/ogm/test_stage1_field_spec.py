@@ -111,11 +111,13 @@ def test_stage1_get_field_spec_for_declared_fields():
     assert name_spec.is_computed is False
     assert name_spec.is_container is False
     assert name_spec.codec_kind == "literal"
+    assert name_spec.ndarray_annotation is None
 
     assert children_spec.property_kind == "object"
     assert children_spec.is_optional is True
     assert children_spec.is_container is True
     assert children_spec.codec_kind == "object"
+    assert children_spec.ndarray_annotation is None
     assert children_spec.container_origin is list
     assert children_spec.python_type is Stage1Child
     assert children_spec.object_target_cls is Stage1Child
@@ -124,10 +126,12 @@ def test_stage1_get_field_spec_for_declared_fields():
 
     assert tuple_spec.container_origin is tuple
     assert tuple_spec.codec_kind == "tuple_rdf_list"
+    assert tuple_spec.ndarray_annotation is None
     assert tuple_spec.type_adapter.validate_python([1, 2, 3]) == (1, 2, 3)
 
     assert ndarray_spec.property_kind == "data"
     assert ndarray_spec.codec_kind == "ndarray"
+    assert ndarray_spec.ndarray_annotation is not None
     assert ndarray_spec.cardinality_min == 0
     assert ndarray_spec.cardinality_max == 1
 
