@@ -477,18 +477,22 @@ Implementation snapshot for collaborators:
   `tests/grafico/akg/ogm/test_stage3_pull_object_properties.py`, covering
   codec routing for pulled object properties and computed-object
   container-shape preservation without the legacy shape helper.
-- Stage 4.1 production cleanup is now also implemented in the working tree:
-  `shape_object_property()` has been removed from `grafico/akg/ogm/utils.py`,
-  and the two remaining legacy scalar/container helpers now live only as
-  private module functions: `_shape_from_annotation_legacy()` and
-  `_coerce_scalar_legacy()`.
-- Characterization coverage for those two legacy behaviors still exists, but
-  it now targets the private names directly so the public `utils` module
-  surface no longer advertises them as active API.
+- Stage 4.1 production cleanup is now fully implemented in the working tree:
+  `shape_object_property()`, `shape_from_annotation()`, and `coerce_scalar()`
+  are removed from the public `grafico/akg/ogm/utils.py` surface, the
+  temporary private `_shape_from_annotation_legacy()` /
+  `_coerce_scalar_legacy()` bridge is now deleted, and
+  `unwrap_container_element_type()` is internalized as
+  `_unwrap_container_element_type()`.
+- Stage 0 characterization coverage no longer imports the deleted helper
+  surface directly. The dedicated helper-retirement regression suite now locks
+  the absence of the old public names, the absence of the temporary private
+  compatibility bridge, and the continued presence of the private
+  `_unwrap_container_element_type()` helper used inside `core.py`.
 - A dedicated Stage 4.1 regression suite now exists at
   `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`, locking the
-  absence of the old public helper names and the continued presence of the
-  private legacy implementations.
+  absence of the old public helper names and the final helper-retirement
+  boundary.
 - Stage 4.2 production cleanup is now also implemented in the working tree:
   `unpack_field_info()` and `unpack_computed_field_info()` no longer exist as
   public `utils` helpers, and the old private `_legacy` names have now been
@@ -576,6 +580,13 @@ Implementation snapshot for collaborators:
   of manually wiring `rdf:first` / `rdf:rest` chains. The explicit empty-list
   compatibility branch is still retained where the current graph shape expects
   an `RDF.nil` tail.
+- Stage 4.3b2e cleanup is now also implemented in the working tree:
+  `TupleRdfListCodec.decode_pulled_values()` and
+  `TupleRdfListCodec.extract_subject_value()` now use `Graph.value()` to fetch
+  the local list head and `Graph.items()` to read local RDF list contents.
+  The local manual `graph.triples(...)` head scan and explicit
+  `rdf:first` / `rdf:rest` fallback walker are now gone; only the remote
+  SPARQL fallback remains for stores without a local rdflib graph.
 - Full `to_set()` simplification is still pending. This slice removed the
   object-property-only call sites and narrowed the object-validation fallback,
   but the remaining generic data-property reconciliation/diff paths still need
@@ -585,7 +596,7 @@ Implementation snapshot for collaborators:
 Validation snapshot as of 2026-03-19:
 
 - `uv run pytest tests/grafico/akg/ogm/test_stage0_characterization.py -q`
-  → `60 passed`
+  → `42 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage1_field_spec.py -q`
   → `7 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage2_codecs.py -q`
@@ -605,11 +616,11 @@ Validation snapshot as of 2026-03-19:
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_field_info_retirement.py -q`
   → `5 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_helper_retirement.py tests/grafico/akg/ogm/test_stage4_field_info_retirement.py tests/grafico/akg/ogm/test_stage4_utils_cleanup.py -q`
-  → `9 passed`
+  → `11 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_graph_views_cleanup.py -q`
   → `1 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_codec_cleanup.py -q`
-  → `1 passed`
+  → `3 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_core_cleanup.py -q`
   → `5 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_ogm.py -k 'subclassing_object_property or subclassing_data_property or subclassing_transitive_property or cls_rdfs_comment_label' -q`
@@ -625,16 +636,18 @@ Validation snapshot as of 2026-03-19:
 - `uv run pytest tests/grafico/akg/ogm/test_utils.py::test_literal_bool_owl_export_and_instance_normalization tests/grafico/akg/ogm/test_utils.py::test_literal_owl_export_and_instance_normalization tests/grafico/akg/ogm/test_utils.py::test_constraint_metadata_extraction_and_owl_export tests/grafico/akg/ogm/test_union_export.py::test_union_export_content_exact_union_structure -q`
   → `4 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `377 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `361 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/matter/test_conceptual_atoms.py -k "pbc_pull_from_kg_rdflib or pull_from_kg_pbc_ndarray_roundtrip" -q`
   → `2 passed`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
-This means the project has completed Stage 2, all of Stage 3, and the first
-four Stage 4 cleanup slices/sub-slices, with the full OGM regression baseline
-still intact, and is ready to continue into the remaining broader cleanup work.
+This means the project has completed Stage 2, all of Stage 3, and the current
+Stage 4 cleanup slices through helper retirement plus rdflib RDF-list
+construction/readback cleanup, with the full OGM regression baseline still
+intact. The remaining broader cleanup work is now concentrated in generic
+data-property `to_set()` reduction and broader exception narrowing.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -660,8 +673,6 @@ For each, test:
 
 - `unpack_field_info()` returns correct (type, min_card, max_card, constraints)
 - `analyze_annotation()` returns correct flags
-- `shape_from_annotation()` shapes values correctly
-- `coerce_scalar()` coerces correctly
 - Round-trip: Python value → RDF graph → Python value (for tuple, NDArray,
   scalar, container)
 
@@ -790,8 +801,7 @@ Tasks:
 
 **Success condition:** All Stage 0 tests still pass. Scalar/container/coercion
 logic is no longer repeated across paths. `coerce_scalar()` and
-`shape_from_annotation()` are no longer called from outside the compatibility
-facade.
+`shape_from_annotation()` are deleted from the active helper surface.
 
 ### Stage 4 — Cleanup
 
@@ -799,11 +809,13 @@ facade.
 
 Execution note as of 2026-03-19:
 
-- **Stage 4.1 [Completed]**: retire the old public helper names for
+- **Stage 4.1 [Completed]**: retire the old helper surface for
   `shape_object_property()`, `shape_from_annotation()`, and `coerce_scalar()`.
-  `shape_object_property()` is now deleted, and the two remaining legacy
-  helpers exist only under private names for internal characterization
-  coverage, locked by `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`.
+  The public names are gone, the temporary private bridge
+  (`_shape_from_annotation_legacy()` / `_coerce_scalar_legacy()`) is also
+  gone, and `unwrap_container_element_type()` is internalized as
+  `_unwrap_container_element_type()`, all locked by
+  `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`.
 - **Stage 4.2 [Completed]**: retire the remaining public field-info helper
   surface. `unpack_field_info()` / `unpack_computed_field_info()` and their
   private legacy variants are now deleted entirely, while
@@ -824,20 +836,20 @@ Execution note as of 2026-03-19:
   classes now use the ordinary Pydantic metaclass, while
   `ObjectProperty` / `DatatypeProperty` keep auto-registration and
   predicate-IRI derivation in their normal `__init_subclass__` hooks.
-- **Stage 4.3b2b [Next]**: continue with the remaining cleanup items such as
-  `to_set()` call-site reduction, broad exception narrowing, and remaining
-  dead compatibility scaffolding.
+- **Stage 4.3b2b [Next]**: continue with the remaining cleanup items:
+  finish the generic data-property `to_set()` call-site reduction and keep
+  narrowing the remaining broad exception boundaries.
 
 Tasks:
 
 1. Delete or internalize legacy helpers: `shape_from_annotation()`,
    `coerce_scalar()`, `unwrap_container_element_type()` (as public API),
-   `unpack_field_info()`, `unpack_computed_field_info()`.
-2. Replace `_PY_TO_XSD_RULES` with explicit dict.
-3. Simplify `is_ndarray_annotation()` to 3 checks.
-4. Simplify `to_set()` after NDArray handling is in codec.
-5. Narrow ~50 `except Exception` catches to specific types.
-6. Remove `RelationshipMetaclass` (move remaining logic to `__init_subclass__`).
+   `unpack_field_info()`, `unpack_computed_field_info()`. Completed.
+2. Replace `_PY_TO_XSD_RULES` with explicit dict. Completed.
+3. Simplify `is_ndarray_annotation()` to 3 checks. Completed.
+4. Simplify `to_set()` after NDArray handling is in codec. Remaining.
+5. Narrow ~50 `except Exception` catches to specific types. Remaining.
+6. Remove `RelationshipMetaclass` (move remaining logic to `__init_subclass__`). Completed.
 7. Remove `get_field_info_for_ogm()` compatibility facade if all callers have
    migrated to `get_field_spec()`. Completed in Stage 4.2.
 
@@ -937,8 +949,9 @@ performance, then line-count reduction.
 
 - **Generic coercion path:** scalar/container coercion is no longer reimplemented
   separately in pull/apply/export/reconcile flows.
-- **Helper retirement:** `shape_from_annotation()` and `coerce_scalar()` are no
-  longer used on the main execution paths after Stage 3.
+- **Helper retirement:** `shape_from_annotation()` and `coerce_scalar()` are
+  deleted from the active `utils` surface by Stage 4, and the remaining
+  execution paths no longer depend on those legacy helper shapes.
 - **Single decode/encode flow:** mapped field processing follows:
 
 ```text
