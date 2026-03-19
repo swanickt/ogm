@@ -1919,6 +1919,9 @@ Inherits from: GraphBaseModel
                 continue
 
             if flag_pull:
+                # Nested pull_from_kg calls still terminate through
+                # KnowledgeGraph.iri_loading_in_progress; extracting this helper
+                # must not change the old recursion guard behaviour.
                 pulled_values = c_tp.pull_from_kg(
                     props[op_iri],
                     query_client,
@@ -1926,6 +1929,9 @@ Inherits from: GraphBaseModel
                     force_overwrite_local,
                 )
             else:
+                # When recursion is disabled we preserve the old shaping semantics:
+                # reuse the cached object when available, otherwise keep a shallow
+                # placeholder so the relation is still materialized locally.
                 pulled_values = [
                     (
                         KnowledgeGraph.get_object_from_lookup(obj_iri)
@@ -1955,6 +1961,9 @@ Inherits from: GraphBaseModel
                 continue
 
             field_name = dp_dct["field"]
+            # Stage 2.2 boundary: every pulled data property now goes through the
+            # same ResolvedFieldSpec + codec selection path used elsewhere, so
+            # pull-time tuple/ndarray/literal semantics stay centralized.
             spec = target_clz.get_field_spec(field_name)
             codec = ogm_codecs.select_field_codec(spec)
             data_properties_dict[field_name] = codec.decode_pulled_values(
@@ -1999,6 +2008,10 @@ Inherits from: GraphBaseModel
     ) -> GraphBaseModelT:
         ops = target_clz.get_object_properties()
 
+        # existing_inst must be captured before _add_iri_to_loading() registers a
+        # shallow placeholder. Otherwise lookup would hand us the placeholder and
+        # this branch would try to reconcile a ShallowObjectError sentinel as if
+        # it were the real cached object.
         if existing_inst is not None and type(existing_inst) is target_clz:
             inst = existing_inst
             for op_iri, op_dct in ops.items():
@@ -2013,6 +2026,9 @@ Inherits from: GraphBaseModel
                     if existing_values is not None
                     else set()
                 )
+                # Also pull objects that are only connected in local Python state
+                # but are absent from the remote edge set. That keeps related
+                # objects' caches accurate after the parent object is refreshed.
                 c_tp.pull_from_kg(
                     set([obj.instance_iri for obj in existing_values])
                     - set(props.get(op_iri, [])),
@@ -2116,6 +2132,9 @@ Inherits from: GraphBaseModel
         node_dct = query_client.get_outgoing_and_attributes(iris)
         for iri, props in node_dct.items():
             target_clz = cls._resolve_target_class(iri, props)
+            # Capture any real cached object before registering the loading
+            # placeholder for this IRI; after registration the lookup returns the
+            # placeholder instead of the fully-fledged instance.
             existing_inst = KnowledgeGraph.get_object_from_lookup(iri)
             KnowledgeGraph._add_iri_to_loading(
                 target_clz.shallow_construct(instance_iri=iri)

@@ -115,6 +115,10 @@ class LiteralValueCodec:
             cast_type = str
 
         if spec.is_computed:
+            # Preserve the old pull semantics for computed-field mappings:
+            # cast remote literals to strings and let the computed accessor
+            # derive its runtime value instead of pretending the field is a
+            # regular declared model field.
             cast_type = str
 
         casted = [cast_type(value) for value in raw_values]
@@ -246,6 +250,8 @@ class TupleRdfListCodec:
         query_client = kwargs.get("query_client")
 
         graph = getattr(query_client, "store", None)
+        # Fast path for local rdflib-backed stores: traverse the rdf:List
+        # directly instead of issuing SPARQL just to reconstruct the tuple.
         if graph is not None and subject_iri is not None and predicate_iri is not None:
             subject = URIRef(ogm_utils.trim_iri(subject_iri))
             predicate = URIRef(ogm_utils.trim_iri(predicate_iri))
@@ -265,6 +271,9 @@ class TupleRdfListCodec:
         if subject_iri is None or predicate_iri is None or query_client is None:
             return placeholder
 
+        # Remote SPARQL stores do not expose an rdflib Graph interface. Rebuild
+        # the rdf:List with one property-path query anchored at subject/predicate
+        # and fall back to placeholders if the list is absent.
         rdf_first = RDF.first.toPython()
         rdf_rest = RDF.rest.toPython()
         rdf_nil = RDF.nil.toPython()
@@ -325,6 +334,9 @@ class TupleRdfListCodec:
         if (expected_len is None and len(items) == 0) or (
             expected_len is not None and len(items) < expected_len
         ):
+            # Some stores return incomplete property-path rows for blank-node
+            # lists. Follow rdf:rest step-by-step to preserve the old best-effort
+            # remote decoding behaviour before giving up.
             items = []
             node = head_cell
             seen = set()
@@ -442,6 +454,8 @@ class NDArrayCodec:
                     raise validation_error
                 return decoded
             except Exception:
+                # Keep the raw JSON string when decode/validation fails so the
+                # downstream model validation still surfaces the real mismatch.
                 return values[0]
         return values[0] if len(values) == 1 else values
 
