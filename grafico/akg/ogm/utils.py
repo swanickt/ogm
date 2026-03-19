@@ -13,9 +13,13 @@ from typing import (
     Tuple,
     Annotated,
 )
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from fractions import Fraction
 import uuid
 import copy
 import logging
+from xml.dom.minidom import Document
 
 import rdflib
 import base64
@@ -147,70 +151,16 @@ AKG_NDARRAY_DATATYPE_IRI = rdflib.URIRef(
 
 
 def is_ndarray_annotation(ann: Any) -> bool:
-    """Heuristically determine whether an annotation denotes a numpydantic NDArray (or plain numpy.ndarray).
+    """Return True for genuine NDArray annotations, including Optional/Annotated wrappers."""
+    if get_origin(ann) is Annotated:
+        ann = get_args(ann)[0]
 
-    Supports:
-    - NDArray (parameterised or bare) e.g. NDArray[Shape['*'], np.float64]
-    - Optional/Union wrapping NDArray
-    - Plain numpy.ndarray (treated as supported for serialization path)
-    Detection Strategy (short-circuit order):
-        1. Unwrap Annotated
-        2. If Union/Optional: recurse quickly
-        3. Type/meta-class check via NDArrayMeta when available
-        4. Direct identity (ann is NDArray)
-        5. repr()/string prefix ("NDArray[" / "NDArray") fallback
-        6. Plain numpy ndarray identity
-    """
-    try:
-        # 1. Union / Optional early
-        origin = get_origin(ann)
-        if origin is Union:
-            return any(
-                is_ndarray_annotation(a) for a in get_args(ann) if a is not type(None)
-            )
+    if introspection.is_union_origin(get_origin(ann)):
+        return any(
+            is_ndarray_annotation(a) for a in get_args(ann) if a is not type(None)
+        )
 
-        # 2. Unwrap Annotated after removing Union wrapper; typical pattern Annotated[NDArray[...], ...]
-        if get_origin(ann) is Annotated:
-            ann = get_args(ann)[0]
-
-        # 3. Meta-class detection (parameterised NDArray annotations are instances of NDArrayMeta)
-        # this is due to the fact that NDArray we import is from the ndarray.pyi stub file, i.e.
-        # `NDArray = TShape | TDtype | H5ArrayPath | typing.Tuple[typing.Union[pathlib.Path, str], str] | H5Proxy | Numpyndarray`
-        # this is different from the actual NDArray class in numpydantic.ndarray.py
-        try:
-            # Parameterised NDArray object itself is NOT a class, but its type is NDArrayMeta
-            if isinstance(ann, NDArrayMeta):  # type: ignore[arg-type]
-                return True
-        except Exception as e:
-            logger.debug(f"NDArrayMeta instance check failed: {e}")
-
-        # 4. Direct identity (bare NDArray generic)
-        try:
-            if ann is NDArray:  # type: ignore[comparison-overlap]
-                return True
-        except Exception as e:
-            logger.debug(f"NDArray identity check failed: {e}")
-
-        # 5. Repr-based fallback (covers cases where origin/meta detection fails silently)
-        # `NDArray[Shape["2,3"], np.float32]` would look like this when repr()'d
-        # NDArray[Shape['2, 3'], <class 'numpy.float32'>]
-        try:
-            ann_str = repr(ann)
-            if ann_str.startswith("NDArray[") or ann_str == "NDArray":
-                return True
-        except Exception as e:
-            logger.debug(f"NDArray repr check failed: {e}")
-
-        # 6. Plain numpy ndarray annotation
-        try:
-            if ann is np.ndarray:
-                return True
-        except Exception as e:
-            logger.debug(f"numpy.ndarray identity check failed: {e}")
-        return False
-    except Exception as e:
-        logger.warning(f"is_ndarray_annotation failed for {ann}: {e}")
-        return False
+    return isinstance(ann, NDArrayMeta) or ann is NDArray or ann is np.ndarray
 
 
 def parse_ndarray_annotation(
@@ -527,24 +477,24 @@ def _shape_from_annotation_legacy(values: List[Any], ann: Any) -> Any:
 
 # --- Shared helpers moved from core to avoid duplication ---
 
-# Copy rdflib's python->XSD mapping and normalize string mapping
-_PY_TO_XSD_RULES = copy.deepcopy(rdflib.term._GenericPythonToXSDRules)
-for pType, (castFunc, dType) in list(_PY_TO_XSD_RULES):
-    if pType == str:
-        _PY_TO_XSD_RULES.remove((pType, (castFunc, dType)))
-        # Keep original cast function but ensure XSD string datatype
-        _PY_TO_XSD_RULES.append((pType, (castFunc, XSD.string)))
+_PYTHON_TO_XSD: dict[type[Any], Any] = {
+    str: XSD.string,
+    float: XSD.double,
+    bool: XSD.boolean,
+    int: XSD.integer,
+    Decimal: XSD.decimal,
+    datetime: XSD.dateTime,
+    date: XSD.date,
+    time: XSD.time,
+    timedelta: XSD.dayTimeDuration,
+    Document: RDF.XMLLiteral,
+    Fraction: OWL.rational,
+}
 
 
 def cast_python_to_xsd(python_clz):
-    """Map a Python class to an rdflib XSD datatype URIRef when known.
-
-    Falls back to None when not found.
-    """
-    for pType, (castFunc, dType) in _PY_TO_XSD_RULES:
-        if python_clz == pType:
-            return dType
-    return None
+    """Map a Python class to an rdflib datatype URIRef when known."""
+    return _PYTHON_TO_XSD.get(python_clz)
 
 
 def trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
