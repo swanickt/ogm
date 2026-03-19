@@ -480,3 +480,35 @@ def test_stage43b2_apply_subject_graph_propagates_computed_setter_errors():
 
     with pytest.raises(RuntimeError, match="boom"):
         inst._apply_subject_graph_to_local(g, flag_connect_object=False)
+
+
+def test_stage43b2_datatype_property_add_to_graph_delegates_to_rdflib_literal(
+    monkeypatch,
+):
+    def _raise_on_cast(_python_type):
+        raise AssertionError("_add_to_graph should not consult cast_python_to_xsd")
+
+    monkeypatch.setattr(ogm_utils, "cast_python_to_xsd", _raise_on_cast)
+
+    g = Graph()
+    subject = "https://example.org/stage43b2_core/node"
+
+    Stage43b2UnionProp._add_to_graph(g, subject, 7)
+
+    assert (
+        URIRef(subject),
+        URIRef(Stage43b2UnionProp.predicate_iri),
+        Literal(7),
+    ) in g
+
+
+@pytest.mark.parametrize("value", [True, 3.14, "ready"])
+def test_stage43b2_datatype_property_add_to_graph_matches_rdflib_literal(value):
+    g = Graph()
+    subject = "https://example.org/stage43b2_core/node"
+
+    Stage43b2UnionProp._add_to_graph(g, subject, value)
+
+    literal = g.value(URIRef(subject), URIRef(Stage43b2UnionProp.predicate_iri))
+    assert literal == Literal(value)
+    assert isinstance(literal, Literal)
