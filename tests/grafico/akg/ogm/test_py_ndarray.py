@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import numpy as np
 import pytest
-from typing import ClassVar, Optional, Union
+from typing import Annotated, ClassVar, Optional, Union
 from numpydantic import NDArray, Shape
 from rdflib import Literal as RDFLiteral
 from rdflib import RDFS, URIRef
@@ -403,6 +403,20 @@ def test_is_ndarray_annotation_positive():
 
 def test_is_ndarray_annotation_negative():
     assert ogm_utils.is_ndarray_annotation(list[int]) is False  # type: ignore[arg-type]
+
+
+def test_is_ndarray_annotation_optional_annotated_and_numpy_positive():
+    ann = Annotated[Optional[NDArray[Shape["2,3"], np.float32]], "meta"]  # type: ignore
+    assert ogm_utils.is_ndarray_annotation(ann) is True
+    assert ogm_utils.is_ndarray_annotation(np.ndarray) is True
+
+
+def test_is_ndarray_annotation_does_not_use_repr_fallback():
+    class FakeNdArrayLike:
+        def __repr__(self) -> str:
+            return "NDArray[Shape['2, 3'], <class 'numpy.float32'>]"
+
+    assert ogm_utils.is_ndarray_annotation(FakeNdArrayLike()) is False
 
 
 # ==========================================================================
