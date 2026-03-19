@@ -1787,14 +1787,6 @@ Inherits from: GraphBaseModel
             # canonical field spec, even for computed list/set/tuple fields.
             python_type = ogm_utils._unwrap_container_element_type(python_type)
 
-        object_target_cls = None
-        if (
-            property_kind == "object"
-            and isinstance(python_type, type)
-            and issubclass(python_type, GraphBaseModel)
-        ):
-            object_target_cls = python_type
-
         if property_kind == "object":
             codec_kind: FieldCodecKind = "object"
         elif analysis.is_ndarray:
@@ -1814,7 +1806,6 @@ Inherits from: GraphBaseModel
             container_origin=analysis.container_origin,
             element_annotation=analysis.element_type,
             python_type=python_type,
-            object_target_cls=object_target_cls,
             cardinality_min=min_card,
             cardinality_max=max_card,
             constraint_metadata=tuple(constraint_metadata),

@@ -19,7 +19,6 @@ class ResolvedFieldSpec:
     container_origin: type | None
     element_annotation: Any
     python_type: Any
-    object_target_cls: type[Any] | None
     cardinality_min: int
     cardinality_max: int | float
     constraint_metadata: tuple[Any, ...]
@@ -30,3 +29,9 @@ class ResolvedFieldSpec:
     @property
     def is_container(self) -> bool:
         return self.container_origin is not None
+
+    @property
+    def object_target_cls(self) -> type[Any] | None:
+        if self.property_kind != "object" or not isinstance(self.python_type, type):
+            return None
+        return self.python_type

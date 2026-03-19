@@ -95,7 +95,6 @@ class ResolvedFieldSpec:
     container_origin: type | None       # list, set, frozenset, tuple, or None
     element_annotation: Any
     python_type: Any                    # base type after unwrapping
-    object_target_cls: type[GraphBaseModel] | None
     cardinality_min: int
     cardinality_max: int | float
     constraint_metadata: tuple[Any, ...]
@@ -118,8 +117,8 @@ implementation artifacts.
 Two concrete examples show the current redundancy:
 
 - For a simple required object property such as `ConceptualAtoms.xyz`,
-  `element_annotation`, `python_type`, and `object_target_cls` all collapse to
-  the same target class.
+  `element_annotation` and `python_type` already collapse to the same target
+  class.
 - For an optional NDArray data property such as `ConceptualAtoms.pbc`,
   `container_origin=None`, `codec_kind="ndarray"`, and
   `union_member_annotations=(NDArray[...],)` coexist even though codec choice
@@ -131,11 +130,11 @@ Planned field categories:
   `property_kind`, `is_optional`, `container_origin`, `element_annotation`,
   `cardinality_min`, `cardinality_max`, `constraint_metadata`,
   `union_member_annotations`, `type_adapter`.
-- **Candidates to remove or derive:** possibly `object_target_cls`.
 - **Already converted to derived surface:** `is_container :=
   container_origin is not None`, and `codec_kind` now carries the single codec
   discriminator that used to be split across `uses_rdf_list` and
-  `uses_ndarray_codec`.
+  `uses_ndarray_codec`. `object_target_cls` is now derived from `python_type`
+  for object properties instead of being stored separately.
 - **Candidates to rename or narrow:** `python_type`.
 
 Concrete slimming plan:
@@ -153,9 +152,8 @@ Concrete slimming plan:
 5. Rename `python_type` to reflect its real role. It is no longer always a
    Python runtime type; for some data properties it is closer to a resolved
    export/range type.
-6. Reassess `object_target_cls` after `element_annotation` normalization is
-   tightened. If object targets can be derived cheaply and reliably from the
-   normalized element annotation, stop storing a second field.
+6. `object_target_cls` is now a derived property instead of a stored field.
+   The remaining naming cleanup is therefore concentrated on `python_type`.
 
 Rollout rule:
 

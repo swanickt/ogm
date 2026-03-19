@@ -97,7 +97,6 @@ def _object_field_spec_for_test(
         container_origin=resolved_container_origin,
         element_annotation=None,
         python_type=Stage43b2CoreNode,
-        object_target_cls=Stage43b2CoreNode,
         cardinality_min=0,
         cardinality_max=float("inf"),
         constraint_metadata=(),
