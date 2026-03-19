@@ -44,7 +44,7 @@ def _iter_python_values(items: Iterable[Any]) -> list[Any]:
     for item in items:
         try:
             values.append(item.toPython())
-        except Exception:
+        except AttributeError:
             values.append(item)
     return values
 
@@ -127,7 +127,7 @@ class LiteralValueCodec:
         try:
             if not isinstance(cast_type, type):
                 cast_type = str
-        except Exception:
+        except TypeError:
             cast_type = str
 
         if spec.is_computed:
@@ -144,10 +144,7 @@ class LiteralValueCodec:
 
         analysis = spec.annotation_analysis
         if analysis.is_container and analysis.container_origin is not None:
-            try:
-                return analysis.container_origin(casted)
-            except Exception:
-                return list(casted)
+            return analysis.container_origin(casted)
 
         if len(casted) == 1:
             return casted[0]
@@ -173,7 +170,7 @@ class LiteralValueCodec:
         for _, _, obj in g.triples((subject, predicate, None)):
             try:
                 values.add(obj.toPython())
-            except Exception:
+            except AttributeError:
                 values.add(obj)
         return values
 
@@ -203,17 +200,14 @@ class TupleRdfListCodec:
         tuple_args = self._tuple_args(spec)
 
         def _default_for(tp: Any) -> Any:
-            try:
-                if tp is bool:
-                    return False
-                if tp is int:
-                    return 0
-                if tp is float:
-                    return 0.0
-                if tp is str:
-                    return ""
-            except Exception:
-                pass
+            if tp is bool:
+                return False
+            if tp is int:
+                return 0
+            if tp is float:
+                return 0.0
+            if tp is str:
+                return ""
             return None
 
         if len(tuple_args) == 2 and tuple_args[1] is Ellipsis:
@@ -245,7 +239,7 @@ class TupleRdfListCodec:
                 return float(value)
             if elem_type is str or elem_type is None:
                 return str(value)
-        except Exception:
+        except (TypeError, ValueError):
             return value
         return value
 
@@ -289,7 +283,7 @@ class TupleRdfListCodec:
                     )
                 try:
                     return self._coerce_tuple_items((head.toPython(),), spec)
-                except Exception:
+                except AttributeError:
                     return self._coerce_tuple_items((head,), spec)
 
         placeholder = self._tuple_placeholder(spec)
@@ -430,7 +424,7 @@ class TupleRdfListCodec:
             return self.decode_list_head(g, head)
         try:
             return (head.toPython(),)
-        except Exception:
+        except AttributeError:
             return (head,)
 
     def encode_subject_value(
@@ -455,14 +449,9 @@ class NDArrayCodec:
         if len(values) == 1 and isinstance(values[0], str):
             try:
                 decoded = ogm_utils.decode_ndarray(values[0])
-                try:
-                    ogm_utils.validate_ndarray_shape_dtype(
-                        decoded, spec.runtime_annotation
-                    )
-                except Exception as validation_error:
-                    raise validation_error
+                ogm_utils.validate_ndarray_shape_dtype(decoded, spec.runtime_annotation)
                 return decoded
-            except Exception:
+            except ValueError:
                 # Keep the raw JSON string when decode/validation fails so the
                 # downstream model validation still surfaces the real mismatch.
                 return values[0]
@@ -482,7 +471,7 @@ class NDArrayCodec:
                     values.add(obj)
                 else:
                     values.add(obj.toPython())
-            except Exception:
+            except AttributeError:
                 values.add(obj)
         return values
 
@@ -509,7 +498,7 @@ class NDArrayCodec:
                     )
                 )
                 return
-        except Exception:
+        except ImportError:
             pass
 
         for item in ogm_utils.to_set(value):

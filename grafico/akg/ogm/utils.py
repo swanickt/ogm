@@ -127,14 +127,11 @@ def make_literal(
         if isinstance(item, str):
             return Literal(item)
         if cast_python_to_xsd is not None:
-            try:
-                dt = cast_python_to_xsd(type(item))
-            except Exception:
-                dt = None
+            dt = cast_python_to_xsd(type(item))
             return Literal(item, datatype=dt) if dt else Literal(item)
         # no caster provided: rely on rdflib's default inference
         return Literal(item)
-    except Exception:
+    except (TypeError, ValueError):
         return Literal(str(item))
 
 
@@ -203,8 +200,9 @@ def parse_ndarray_annotation(
         # Any other form now raises to surface unexpected annotation forms early.
         shape_spec: Optional[Tuple[Any, ...]] = None
         try:
-            if hasattr(shape_arg, "__args__") and getattr(shape_arg, "__args__"):
-                raw_parts = tuple(getattr(shape_arg, "__args__"))  # type: ignore
+            shape_args = getattr(shape_arg, "__args__", None)
+            if shape_args:
+                raw_parts = tuple(shape_args)  # type: ignore[arg-type]
                 shape_spec = tuple(str(p).strip() for p in raw_parts)
             elif isinstance(shape_arg, str):
                 if "," in shape_arg:
@@ -215,23 +213,20 @@ def parse_ndarray_annotation(
                 raise ValueError(
                     f"Unsupported NDArray shape annotation component: {shape_arg!r}. Expected Shape[\"a,b\"] or string literal 'a,b'."
                 )
-        except Exception as e:
+        except (AttributeError, TypeError, ValueError) as e:
             raise ValueError(
                 f"Failed parsing NDArray shape annotation: {shape_arg!r} ({e})"
             ) from e
 
         # DType resolution: try numpy dtype coercion first
         dtype_spec: Optional[Any] = None
-        try:
-            if dtype_arg is not None:
-                try:
-                    dtype_spec = np.dtype(dtype_arg)  # type: ignore
-                except Exception:
-                    dtype_spec = dtype_arg
-        except Exception:
-            dtype_spec = None
+        if dtype_arg is not None:
+            try:
+                dtype_spec = np.dtype(dtype_arg)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                dtype_spec = dtype_arg
         return shape_spec, dtype_spec
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         return None, None
 
 
@@ -257,7 +252,12 @@ def encode_ndarray(arr) -> str:
             "value": raw,
         }
         return json.dumps(payload, separators=(",", ":"))
-    except Exception as e:  # pragma: no cover
+    except (
+        AttributeError,
+        OverflowError,
+        TypeError,
+        ValueError,
+    ) as e:  # pragma: no cover
         raise RuntimeError(f"Failed NDArray base64 serialization: {e}") from e
 
 
@@ -269,7 +269,7 @@ def decode_ndarray(json_str: str):
     """
     try:
         payload = json.loads(json_str)
-    except Exception as e:  # pragma: no cover
+    except (TypeError, json.JSONDecodeError) as e:  # pragma: no cover
         raise ValueError(f"Invalid NDArray JSON: {e}") from e
 
     if not isinstance(payload, dict):
@@ -280,7 +280,7 @@ def decode_ndarray(json_str: str):
         raise ValueError("NDArray JSON missing 'dtype'")
     try:
         np.dtype(dtype)  # validate dtype
-    except Exception as e:
+    except (TypeError, ValueError) as e:
         raise ValueError(f"Invalid dtype '{dtype}': {e}") from e
 
     value = payload.get("value")
@@ -306,7 +306,7 @@ def decode_ndarray(json_str: str):
             if not arr.flags.writeable:  # type: ignore
                 arr = arr.copy()
             return arr
-        except Exception as e:  # pragma: no cover
+        except (TypeError, ValueError) as e:  # pragma: no cover
             raise ValueError(f"Failed base64 NDArray decode: {e}") from e
 
     raise ValueError("Unsupported NDArray JSON 'value' form")
@@ -350,7 +350,10 @@ def validate_ndarray_shape_dtype(arr: np.ndarray, ann: Any) -> None:  # type: ig
         try:
             cand(arr)  # NDArrayMeta.__call__ performs validation
             return  # success on first matching alternative
-        except Exception as e:  # collect and continue trying other alternatives
+        except (
+            TypeError,
+            ValueError,
+        ) as e:  # collect and continue trying other alternatives
             errors.append(str(e))
 
     # If none succeeded, raise aggregated error
@@ -433,29 +436,23 @@ def build_fetched_mapping(
     """
     dp_shaped: Dict[str, Any] = {}
     for k, v in (data_properties_dict or {}).items():
-        try:
-            # Inspect field annotation, if available, to decide shaping
-            try:
-                field_info = getattr(owner_cls, "model_fields", {}).get(k)  # type: ignore[attr-defined]
-                ann = field_info.annotation if field_info else None
-            except Exception:
-                ann = None
+        copied = copy.deepcopy(v)
+        field_info = getattr(owner_cls, "model_fields", {}).get(k)  # type: ignore[attr-defined]
+        ann = field_info.annotation if field_info else None
 
-            if ann is not None:
-                analysis = analyze_annotation(ann)
-                # Keep tuple-annotated fields as-is (tuple semantics)
-                if analysis.is_container and analysis.container_origin is tuple:
-                    dp_shaped[k] = copy.deepcopy(v)
-                    continue
-                # Preserve NDArray-annotated fields directly (no set wrapping)
-                if analysis.is_ndarray:
-                    dp_shaped[k] = copy.deepcopy(v)
-                    continue
+        if ann is not None:
+            analysis = analyze_annotation(ann)
+            # Keep tuple-annotated fields as-is (tuple semantics)
+            if analysis.is_container and analysis.container_origin is tuple:
+                dp_shaped[k] = copied
+                continue
+            # Preserve NDArray-annotated fields directly (no set wrapping)
+            if analysis.is_ndarray:
+                dp_shaped[k] = copied
+                continue
 
-            # Default: coerce to set semantics
-            dp_shaped[k] = to_set(copy.deepcopy(v))
-        except Exception:
-            dp_shaped[k] = to_set(copy.deepcopy(v))
+        # Default: coerce to set semantics
+        dp_shaped[k] = to_set(copied)
 
     fetched: Dict[str, Any] = {}
     fetched.update(object_properties_dict or {})
@@ -494,17 +491,14 @@ def is_tuple_annotation(ann: Any) -> Tuple[bool, Optional[Tuple[Any, ...]]]:
     Returns (True, tuple_args) where tuple_args are the args of the tuple annotation when detected,
     otherwise (False, None).
     """
-    try:
-        origin = get_origin(ann)
-        if origin is tuple:
-            return True, get_args(ann)
-        if introspection.is_union_origin(origin):
-            for arg in get_args(ann):
-                if get_origin(arg) is tuple:
-                    return True, get_args(arg)
-        return False, None
-    except Exception:
-        return False, None
+    origin = get_origin(ann)
+    if origin is tuple:
+        return True, get_args(ann)
+    if introspection.is_union_origin(origin):
+        for arg in get_args(ann):
+            if get_origin(arg) is tuple:
+                return True, get_args(arg)
+    return False, None
 
 
 def tuple_element_type_from_args(tuple_args: Tuple[Any, ...]) -> Optional[Any]:
@@ -526,16 +520,13 @@ def is_tuple_field(owner_cls: Any, field_name: str) -> bool:
 
     Unwraps Annotated[...] and leverages _is_tuple_annotation to detect tuple types.
     """
-    try:
-        model_fields = getattr(owner_cls, "model_fields", {}) or {}
-        field_info = model_fields.get(field_name)
-        if field_info is None:
-            return False
-        ann = field_info.annotation
-        analysis = analyze_annotation(ann)
-        return bool(analysis.is_container and analysis.container_origin is tuple)
-    except Exception:
+    model_fields = getattr(owner_cls, "model_fields", {}) or {}
+    field_info = model_fields.get(field_name)
+    if field_info is None:
         return False
+    ann = field_info.annotation
+    analysis = analyze_annotation(ann)
+    return bool(analysis.is_container and analysis.container_origin is tuple)
 
 
 def create_owl_datatype_restriction(
@@ -735,7 +726,7 @@ def _unwrap_container_element_type(tp: Any) -> Any:
             return _unwrap_container_element_type(non_none[0])
 
         return tp
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         return tp
 
 
@@ -824,7 +815,7 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
             union_args=union_args,
             is_ndarray=ndarray_flag,
         )
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         # Conservative fallback: scalar, non-optional, not ndarray
         return AnnotationAnalysis(
             is_container=False,
