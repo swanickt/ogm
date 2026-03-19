@@ -496,6 +496,9 @@ Implementation snapshot for collaborators:
   `__field_info_cache__`, and the stale `_process_field_info_cache()` name have
   all been removed in favor of `get_field_spec()` and
   `_hydrate_field_spec_cache()`.
+- Canonical `ResolvedFieldSpec` construction no longer calls the legacy unpack
+  wrappers either: production now uses dedicated private helpers, leaving the
+  `_unpack_*_legacy()` names as thin characterization-only shims.
 - A dedicated Stage 4.2 regression suite now exists at
   `tests/grafico/akg/ogm/test_stage4_field_info_retirement.py`, locking the
   absence of the old unpack helpers and legacy field-info facade while checking
@@ -523,9 +526,9 @@ Validation snapshot as of 2026-03-19:
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_helper_retirement.py -q`
   → `2 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_field_info_retirement.py -q`
-  → `2 passed`
+  → `3 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
-  → `361 passed, 10 xfailed, 10 xpassed, 33 warnings`
+  → `362 passed, 10 xfailed, 10 xpassed, 33 warnings`
 - `uv run pytest tests/grafico/akg --cov=grafico/akg --cov-report=term`
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
