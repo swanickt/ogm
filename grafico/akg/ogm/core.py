@@ -76,14 +76,22 @@ from pydantic import (
     TypeAdapter,
     create_model,
 )
-from pydantic.errors import PydanticUndefinedAnnotation
+from pydantic.errors import (
+    PydanticSchemaGenerationError,
+    PydanticUndefinedAnnotation,
+    PydanticUserError,
+)
 from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import PydanticUndefined
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
 from rdflib.compare import graph_diff
+from annotated_types import Ge, Gt, Le, Lt, MaxLen, MinLen
 
 from grafico.akg.ogm.exceptions import (
+    FieldProcessingError,
     ShallowObjectError,
+    UnsupportedFieldTypeError,
 )
 from grafico.akg.query import QueryClient
 import grafico.akg.ogm.utils as ogm_utils
@@ -111,6 +119,334 @@ W3C_TIME = "http://www.w3.org/2006/time#"
 
 T = TypeVar("T")
 """ A type variable to represent any type in Python. This is used as placeholder for any concept in the ontologies. """
+
+
+def _merge_constraint_metadata(*groups: list[Any]) -> list[Any]:
+    merged: list[Any] = []
+    for group in groups:
+        for item in group:
+            if item not in merged:
+                merged.append(item)
+    return merged
+
+
+def _unwrap_core_schema(
+    schema: dict[str, Any], definitions: dict[str, dict[str, Any]] | None = None
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    definitions = dict(definitions or {})
+    current = schema
+
+    while isinstance(current, dict) and current.get("type") == "definitions":
+        for definition in current.get("definitions", []):
+            if isinstance(definition, dict) and definition.get("ref"):
+                definitions[definition["ref"]] = definition
+        current = current["schema"]
+
+    while isinstance(current, dict) and current.get("type") == "definition-ref":
+        current = definitions[current["schema_ref"]]
+        while isinstance(current, dict) and current.get("type") == "definitions":
+            for definition in current.get("definitions", []):
+                if isinstance(definition, dict) and definition.get("ref"):
+                    definitions[definition["ref"]] = definition
+            current = current["schema"]
+
+    return current, definitions
+
+
+def _schema_constraints(schema: dict[str, Any], *, include_length: bool) -> list[Any]:
+    constraint_metadata: list[Any] = []
+    sources = [schema]
+
+    metadata = schema.get("metadata")
+    if isinstance(metadata, dict):
+        updates = metadata.get("pydantic_js_updates")
+        if isinstance(updates, dict):
+            sources.append(updates)
+
+    for source in sources:
+        if source.get("gt") is not None:
+            constraint_metadata.append(Gt(source["gt"]))
+        if source.get("ge") is not None:
+            constraint_metadata.append(Ge(source["ge"]))
+        if source.get("lt") is not None:
+            constraint_metadata.append(Lt(source["lt"]))
+        if source.get("le") is not None:
+            constraint_metadata.append(Le(source["le"]))
+        if include_length and source.get("min_length") is not None:
+            constraint_metadata.append(MinLen(source["min_length"]))
+        if include_length and source.get("max_length") is not None:
+            constraint_metadata.append(MaxLen(source["max_length"]))
+
+    return _merge_constraint_metadata(constraint_metadata)
+
+
+def _translate_literal_expected(
+    field_name: str, expected: list[Any]
+) -> tuple[type, Any]:
+    if not expected:
+        raise UnsupportedFieldTypeError(field_name, expected, "Empty Literal")
+    base_types = {type(value) for value in expected}
+    if base_types <= {bool}:
+        base_type = bool
+    elif base_types <= {str}:
+        base_type = str
+    elif base_types <= {int} or base_types <= {bool, int}:
+        base_type = int
+    elif base_types <= {float}:
+        base_type = float
+    else:
+        raise UnsupportedFieldTypeError(
+            field_name,
+            expected,
+            "Literal must be homogeneous of str/int/float/bool",
+        )
+    return base_type, ogm_utils.EnumConstraint(expected)
+
+
+def _select_structural_inner_schema(schema: dict[str, Any]) -> dict[str, Any] | None:
+    schema_type = schema.get("type")
+    if schema_type in {"function-before", "function-after", "function-wrap"}:
+        return schema.get("schema")
+    if schema_type == "chain":
+        steps = schema.get("steps") or []
+        return steps[-1] if steps else None
+    if schema_type == "json-or-python":
+        return schema.get("python_schema") or schema.get("json_schema")
+    if schema_type == "lax-or-strict":
+        return schema.get("lax_schema") or schema.get("strict_schema")
+    return None
+
+
+def _schema_is_container(
+    schema: dict[str, Any], definitions: dict[str, dict[str, Any]]
+) -> bool:
+    schema, definitions = _unwrap_core_schema(schema, definitions)
+    schema_type = schema.get("type")
+    if schema_type in {"list", "set", "frozenset", "tuple"}:
+        return True
+    inner = _select_structural_inner_schema(schema)
+    if inner is not None:
+        return _schema_is_container(inner, definitions)
+    if schema_type == "nullable":
+        return _schema_is_container(schema["schema"], definitions)
+    return False
+
+
+def _schema_is_any(
+    schema: dict[str, Any], definitions: dict[str, dict[str, Any]]
+) -> bool:
+    schema, _ = _unwrap_core_schema(schema, definitions)
+    return schema.get("type") == "any"
+
+
+def _translate_core_schema_python_type(
+    field_name: str,
+    runtime_annotation: Any,
+    schema: dict[str, Any],
+    definitions: dict[str, dict[str, Any]],
+) -> tuple[Any, list[Any]]:
+    schema, definitions = _unwrap_core_schema(schema, definitions)
+    schema_type = schema.get("type")
+
+    if schema_type == "nullable":
+        return _translate_core_schema_python_type(
+            field_name, runtime_annotation, schema["schema"], definitions
+        )
+
+    if schema_type in {"function-before", "function-after", "function-wrap"}:
+        wrapper_constraints = _schema_constraints(schema, include_length=True)
+        python_type, inner_constraints = _translate_core_schema_python_type(
+            field_name, runtime_annotation, schema["schema"], definitions
+        )
+        return python_type, _merge_constraint_metadata(
+            wrapper_constraints, inner_constraints
+        )
+
+    inner = _select_structural_inner_schema(schema)
+    if inner is not None:
+        return _translate_core_schema_python_type(
+            field_name, runtime_annotation, inner, definitions
+        )
+
+    if schema_type == "function-plain":
+        if ogm_utils.is_ndarray_annotation(runtime_annotation):
+            return ogm_utils.AKG_NDARRAY_DATATYPE_IRI, []
+        raise UnsupportedFieldTypeError(
+            field_name, runtime_annotation, f"Unsupported schema type {schema_type}"
+        )
+
+    if schema_type in {"int", "str", "float", "bool"}:
+        return {
+            "int": int,
+            "str": str,
+            "float": float,
+            "bool": bool,
+        }[schema_type], _schema_constraints(schema, include_length=True)
+
+    if schema_type == "enum":
+        return schema["cls"], []
+
+    if schema_type == "model":
+        return schema["cls"], []
+
+    if schema_type in {"list", "set", "frozenset"}:
+        if _schema_is_any(schema["items_schema"], definitions):
+            raise FieldProcessingError("Unparameterised container type")
+        return _translate_core_schema_python_type(
+            field_name, runtime_annotation, schema["items_schema"], definitions
+        )
+
+    if schema_type == "tuple":
+        item_schemas = schema.get("items_schema") or []
+        if any(
+            _schema_is_any(item_schema, definitions) for item_schema in item_schemas
+        ):
+            raise FieldProcessingError("Unparameterised container type")
+        translated_items = [
+            _translate_core_schema_python_type(
+                field_name, runtime_annotation, item_schema, definitions
+            )
+            for item_schema in item_schemas
+        ]
+        if not translated_items:
+            return tuple, []
+        first_type, first_constraints = translated_items[0]
+        for item_type, _ in translated_items[1:]:
+            if item_type != first_type:
+                raise UnsupportedFieldTypeError(
+                    field_name,
+                    runtime_annotation,
+                    "heterogeneous fixed-length tuple not supported; use homogeneous types",
+                )
+        return first_type, first_constraints
+
+    if schema_type == "union":
+        translated_choices = []
+        for choice in schema.get("choices", []):
+            choice_schema = choice[0] if isinstance(choice, tuple) else choice
+            translated_choices.append(
+                _translate_core_schema_python_type(
+                    field_name, runtime_annotation, choice_schema, definitions
+                )
+            )
+        choice_types = tuple(choice_type for choice_type, _ in translated_choices)
+        unique_choice_types: list[Any] = []
+        for choice_type in choice_types:
+            if choice_type not in unique_choice_types:
+                unique_choice_types.append(choice_type)
+        choice_constraints = _merge_constraint_metadata(
+            *[constraints for _, constraints in translated_choices]
+        )
+        if len(unique_choice_types) == 1:
+            return unique_choice_types[0], choice_constraints
+        return Union[tuple(unique_choice_types)], choice_constraints
+
+    if schema_type == "literal":
+        base_type, enum_constraint = _translate_literal_expected(
+            field_name, list(schema.get("expected", []))
+        )
+        return base_type, [enum_constraint]
+
+    if schema_type == "dict":
+        raise UnsupportedFieldTypeError(field_name, runtime_annotation, "dict type")
+
+    if schema_type == "any":
+        if runtime_annotation is Any:
+            raise UnsupportedFieldTypeError(field_name, runtime_annotation, "Any type")
+        raise FieldProcessingError("Unsupported type")
+
+    if schema_type in {"call", "custom-error", "none"}:
+        raise FieldProcessingError("Unsupported type")
+
+    raise UnsupportedFieldTypeError(
+        field_name, runtime_annotation, f"Unsupported schema type {schema_type}"
+    )
+
+
+def _translate_core_schema_cardinality(
+    schema: dict[str, Any],
+    *,
+    is_computed: bool,
+    definitions: dict[str, dict[str, Any]],
+) -> tuple[int, int | float]:
+    schema, definitions = _unwrap_core_schema(schema, definitions)
+    schema_type = schema.get("type")
+
+    if schema_type == "nullable":
+        if is_computed:
+            return 0, 1
+        inner_schema = schema["schema"]
+        if _schema_is_container(inner_schema, definitions):
+            return _translate_core_schema_cardinality(
+                inner_schema, is_computed=False, definitions=definitions
+            )
+        return 0, 1
+
+    if schema_type in {"function-before", "function-after", "function-wrap"}:
+        return _translate_core_schema_cardinality(
+            schema["schema"], is_computed=is_computed, definitions=definitions
+        )
+
+    inner = _select_structural_inner_schema(schema)
+    if inner is not None:
+        return _translate_core_schema_cardinality(
+            inner, is_computed=is_computed, definitions=definitions
+        )
+
+    if schema_type in {"list", "set", "frozenset"}:
+        if is_computed:
+            return 0, math.inf
+        return schema.get("min_length", 0), schema.get("max_length", math.inf)
+
+    if schema_type == "tuple":
+        if is_computed:
+            return 0, 1
+        item_schemas = schema.get("items_schema") or []
+        variadic_index = schema.get("variadic_item_index")
+        if variadic_index is not None:
+            return max(len(item_schemas), variadic_index + 1), math.inf
+        return len(item_schemas), len(item_schemas)
+
+    if schema_type == "union":
+        return (0, 1) if is_computed else (1, 1)
+
+    return (0, 1) if is_computed else (1, 1)
+
+
+def _translate_core_schema_to_field_spec_components(
+    *,
+    field_name: str,
+    runtime_annotation: Any,
+    core_schema: dict[str, Any],
+    is_computed: bool,
+) -> tuple[Any, int, int | float, list[Any]]:
+    core_schema, definitions = _unwrap_core_schema(core_schema)
+    python_type, constraint_metadata = _translate_core_schema_python_type(
+        field_name, runtime_annotation, core_schema, definitions
+    )
+    min_card, max_card = _translate_core_schema_cardinality(
+        core_schema, is_computed=is_computed, definitions=definitions
+    )
+    if min_card > max_card:
+        raise FieldProcessingError("Invalid cardinality")
+    if is_computed:
+        constraint_metadata = []
+    return python_type, min_card, max_card, constraint_metadata
+
+
+def _build_field_spec_type_adapter(
+    field_name: str, annotation: Any
+) -> TypeAdapter[Any]:
+    try:
+        return TypeAdapter(annotation)
+    except PydanticSchemaGenerationError as exc:
+        raise FieldProcessingError("Unsupported type") from exc
+    except PydanticUserError as exc:
+        if "`typing.Self` is invalid in this context" in str(exc):
+            raise UnsupportedFieldTypeError(
+                field_name, annotation, "Self type"
+            ) from exc
+        raise
 
 
 class KnowledgeGraph(BaseModel):
@@ -1331,27 +1667,16 @@ Inherits from: GraphBaseModel
 
         is_computed = field_name in computed_fields and field_name not in model_fields
 
+        property_kind: TypingLiteral["object", "data"] = (
+            "object"
+            if prop_cls is not None and issubclass(prop_cls, ObjectProperty)
+            else "data"
+        )
+
         if is_computed:
             computed_info = computed_fields[field_name]
             declared_annotation = computed_info.return_type
             runtime_annotation = computed_info.return_type
-            python_type, min_card, max_card, constraint_metadata = (
-                ogm_utils._resolve_computed_field_spec_components(
-                    field_name,
-                    runtime_annotation,
-                )
-            )
-            if prop_cls is not None and issubclass(prop_cls, ObjectProperty):
-                # Preserve legacy compatibility semantics: object properties
-                # expose the target class rather than the outer container type
-                # through the canonical field spec.
-                python_type = ogm_utils.unwrap_container_element_type(python_type)
-            analysis = ogm_utils.analyze_annotation(
-                runtime_annotation if runtime_annotation is not None else python_type
-            )
-            adapter_target = (
-                runtime_annotation if runtime_annotation is not None else python_type
-            )
         else:
             field_info = model_fields[field_name]
             declared_annotation = field_info.annotation
@@ -1363,19 +1688,31 @@ Inherits from: GraphBaseModel
                 runtime_annotation = field_info.rebuild_annotation()
             except Exception:
                 runtime_annotation = field_info.annotation
-            python_type, min_card, max_card, constraint_metadata = (
-                ogm_utils._resolve_declared_field_spec_components(
-                    field_name, field_info
-                )
-            )
-            analysis = ogm_utils.analyze_annotation(runtime_annotation)
-            adapter_target = runtime_annotation
-
-        property_kind: TypingLiteral["object", "data"] = (
-            "object"
-            if prop_cls is not None and issubclass(prop_cls, ObjectProperty)
-            else "data"
+        adapter_target = (
+            runtime_annotation
+            if runtime_annotation is not None
+            and runtime_annotation is not PydanticUndefined
+            else declared_annotation
         )
+        analysis = ogm_utils.analyze_annotation(adapter_target)
+        # Use the same TypeAdapter-backed core schema that Pydantic itself
+        # validates against instead of reimplementing typing unpack logic here.
+        type_adapter = _build_field_spec_type_adapter(field_name, adapter_target)
+        python_type, min_card, max_card, constraint_metadata = (
+            _translate_core_schema_to_field_spec_components(
+                field_name=field_name,
+                runtime_annotation=adapter_target,
+                core_schema=type_adapter.core_schema,
+                is_computed=is_computed,
+            )
+        )
+        if is_computed:
+            python_type = adapter_target
+        if property_kind == "object":
+            # Preserve legacy compatibility semantics: object properties expose
+            # the target class rather than the outer container type through the
+            # canonical field spec, even for computed list/set/tuple fields.
+            python_type = ogm_utils.unwrap_container_element_type(python_type)
 
         object_target_cls = None
         if (
@@ -1384,11 +1721,6 @@ Inherits from: GraphBaseModel
             and issubclass(python_type, GraphBaseModel)
         ):
             object_target_cls = python_type
-
-        try:
-            type_adapter = TypeAdapter(adapter_target)
-        except Exception:
-            type_adapter = TypeAdapter(Any)
 
         return ResolvedFieldSpec(
             field_name=field_name,
