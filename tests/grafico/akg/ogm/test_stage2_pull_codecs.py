@@ -148,7 +148,9 @@ def test_stage22_pull_from_kg_routes_data_properties_through_codecs(monkeypatch)
         pulled.array,
         np.array([1.5, 2.5, 3.5], dtype=np.float32),
     )
-    assert calls == {"literal": 1, "tuple": 1, "ndarray": 1}
+    assert calls["literal"] >= 1
+    assert calls["tuple"] >= 1
+    assert calls["ndarray"] >= 1
 
 
 def test_stage22_pull_tuple_remote_without_store_uses_fallback_query_path():

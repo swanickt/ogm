@@ -1377,7 +1377,14 @@ Inherits from: GraphBaseModel
         else:
             field_info = model_fields[field_name]
             declared_annotation = field_info.annotation
-            runtime_annotation = field_info.annotation
+            try:
+                # FieldInfo.annotation drops Annotated/Field metadata such as
+                # gt/min_length constraints. rebuild_annotation() preserves the
+                # full annotation so spec.type_adapter can validate with those
+                # constraints on the apply/export paths.
+                runtime_annotation = field_info.rebuild_annotation()
+            except Exception:
+                runtime_annotation = field_info.annotation
             python_type, min_card, max_card, constraint_metadata = (
                 ogm_utils.unpack_field_info(field_name, field_info)
             )
@@ -3031,9 +3038,50 @@ Inherits from: GraphBaseModel
                         child_g = o._materialize_graph(next_depth, traversed_iris)
                         for t in child_g:
                             g.add(t)
-                # if it's a string IRI or shallow object, the edge from parent was already added by self.graph()
+        # if it's a string IRI or shallow object, the edge from parent was already added by self.graph()
 
         return g
+
+    def _decode_subject_graph_data_property(
+        self,
+        g: Graph,
+        spec: ResolvedFieldSpec,
+    ) -> Any:
+        class _LocalGraphQueryClient:
+            def __init__(self, store: Graph):
+                self.store = store
+
+            def query(self, query: str) -> list[Any]:
+                return []
+
+        s = URIRef(self.instance_iri)
+        pred = URIRef(spec.property_iri)
+        objects = [o for _, _, o in g.triples((s, pred, None))]
+        if not objects:
+            return ogm_codecs.MISSING
+
+        raw_values: list[Any] = []
+        for obj in objects:
+            if (
+                spec.uses_ndarray_codec
+                and getattr(obj, "datatype", None) == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
+            ):
+                raw_values.append(str(obj))
+                continue
+            try:
+                raw_values.append(obj.toPython())
+            except Exception:
+                raw_values.append(obj)
+
+        codec = ogm_codecs.select_field_codec(spec)
+        return codec.decode_pulled_values(
+            spec,
+            raw_values,
+            owner_cls=self.__class__,
+            subject_iri=self.instance_iri,
+            predicate_iri=spec.property_iri,
+            query_client=_LocalGraphQueryClient(g),
+        )
 
     # --- Helpers for graph-only cache reconciliation ---
     def _apply_subject_graph_to_local(self, g: Graph, flag_connect_object: bool):
@@ -3042,6 +3090,7 @@ Inherits from: GraphBaseModel
         Respects container vs scalar annotations and tuple-annotated data properties.
         """
         s = URIRef(self.instance_iri)
+        field_specs = self.__class__.get_field_specs()
 
         # Batch NDArray assignment collection
         # We first collect all NDArray payloads instead of setattr immediately to avoid
@@ -3109,163 +3158,34 @@ Inherits from: GraphBaseModel
                         continue
                 setattr(self, f, value)
             else:
-                # DatatypeProperty
-                # If this is not a declared model field, try computed_field ingestion via property setter
-                if (
-                    not hasattr(self.__class__, "model_fields")
-                    or f not in self.__class__.model_fields
-                ):
+                # Stage 3.2a: data-property ingestion now goes through the same
+                # spec + codec boundary as pull/export before field-level
+                # TypeAdapter validation/assignment.
+                spec = field_specs.get(f)
+                if spec is None:
+                    continue
+
+                value = self._decode_subject_graph_data_property(g, spec)
+                if value is ogm_codecs.MISSING:
+                    continue
+
+                validated = spec.type_adapter.validate_python(value)
+                if spec.uses_ndarray_codec:
+                    ndarray_fields.add(f)
+                    pending_ndarrays[f] = validated
+                    continue
+
+                if spec.is_computed and f not in self.__class__.model_fields:
+                    prop_obj = getattr(self.__class__, f, None)
+                    if isinstance(prop_obj, property) and prop_obj.fset is None:
+                        continue
                     try:
-                        computed = getattr(
-                            self.__class__, "model_computed_fields", None
-                        )
-                        computed_map = (
-                            computed() if callable(computed) else (computed or {})
-                        )
-                        # normalize unusual container to dict-like
-                        if isinstance(computed_map, (set, list, tuple)):
-                            computed_map = {str(n): None for n in computed_map}
-                        if f in computed_map:
-                            # Collect literal values from graph
-                            vals: List[Any] = []
-                            for _, _, o in g.triples((s, pred, None)):
-                                try:
-                                    vals.append(o.toPython())
-                                except Exception:
-                                    vals.append(o)
-                            if not vals:
-                                continue
-                            # Cast to base type derived from computed_field return_type
-                            try:
-                                base_tp = self.__class__.get_field_info_for_ogm(f)[0]
-                            except Exception:
-                                base_tp = str
-                            casted = [ogm_utils.coerce_scalar(v, base_tp) for v in vals]
-                            # Use the first value (computed fields are single-valued by design)
-                            value = casted[0]
-                            # If there is a property setter, use it; otherwise assign best-effort
-                            prop_obj = getattr(self.__class__, f, None)
-                            if (
-                                isinstance(prop_obj, property)
-                                and prop_obj.fset is not None
-                            ):
-                                try:
-                                    setattr(self, f, value)
-                                except Exception:
-                                    # swallow setter errors to avoid breaking ingestion of other fields
-                                    pass
-                            else:
-                                # Best-effort assignment to attribute for classes that expose a plain attribute
-                                try:
-                                    setattr(self, f, value)
-                                except Exception:
-                                    pass
-                        # either handled or not found; move to next field
-                        continue
+                        setattr(self, f, validated)
                     except Exception:
-                        # any error in computed_field ingestion: skip
-                        continue
-                if ogm_utils.is_tuple_field(self.__class__, f):
-                    heads = [o for _, _, o in g.triples((s, pred, None))]
-                    if not heads:
-                        # No values present in KG for this tuple-typed field -> leave local attribute unchanged
-                        # (avoid assigning None to fixed-length tuples like (bool,bool,bool))
-                        continue
-                    else:
-                        tup = ogm_graph_views.parse_rdf_list_to_tuple(g, heads[0])
-                        # cast elements to base type if known
-                        try:
-                            tuple_ann = self.__class__.model_fields[f].annotation
-                            is_tuple, args = ogm_utils.is_tuple_annotation(tuple_ann)
-                            elem_type = (
-                                ogm_utils.tuple_element_type_from_args(args or ())
-                                if is_tuple
-                                else None
-                            )
-                        except Exception:
-                            elem_type = None
-                        if elem_type is not None and isinstance(elem_type, type):
-                            coerced = [
-                                ogm_utils.coerce_scalar(v, elem_type) for v in tup
-                            ]
-                            tup = tuple(coerced)
-                        setattr(self, f, tup)
-                else:
-                    # Potential NDArray path (deferred assignment)
-                    field_info = self.__class__.model_fields.get(f)
-                    ann = field_info.annotation if field_info else None
-                    if ann is None and hasattr(self.__class__, "model_computed_fields"):
-                        try:
-                            cfield = self.__class__.model_computed_fields.get(f)  # type: ignore[attr-defined]
-                            if cfield is not None:
-                                ann = getattr(cfield, "return_type", None)
-                        except Exception:
-                            ann = ann
-                    is_nd = ann is not None and ogm_utils.is_ndarray_annotation(ann)
-                    if is_nd:
-                        ndarray_fields.add(f)
-                        lst = [o for _, _, o in g.triples((s, pred, None))]
-                        if (
-                            lst
-                            and getattr(lst[0], "datatype", None)
-                            == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
-                        ):
-                            lit = lst[0]
-                            payload = str(lit)
-                            # Minimal defensive normalization
-                            if not (
-                                isinstance(payload, str) and payload.startswith("{")
-                            ):
-                                payload = str(lit)
-                            try:
-                                arr = ogm_utils.decode_ndarray(payload)
-                                pending_ndarrays[f] = arr
-                            except Exception as e:
-                                raise ValueError(
-                                    f"Failed to decode NDArray literal for field {f}: {e}"
-                                ) from e
-                        continue  # always continue; real assignment deferred
-                    # Non NDArray path continues with legacy scalar/multi-value ingestion
-                    lst = [o for _, _, o in g.triples((s, pred, None))]
-                    if lst and any(
-                        getattr(l, "datatype", None)
-                        == ogm_utils.AKG_NDARRAY_DATATYPE_IRI
-                        for l in lst
-                    ):
-                        # Schema drift: literal present but field not annotated as NDArray
-                        lit = lst[0]
-                        payload = str(lit)
-                        try:
-                            arr = ogm_utils.decode_ndarray(payload)
-                            pending_ndarrays[f] = (
-                                arr  # still defer, then assign as best effort
-                            )
-                            ndarray_fields.add(f)
-                            continue
-                        except Exception:
-                            raise ValueError(
-                                f"payload {payload} Found NDArray literal for field '{f}' but field annotation is not a numpydantic NDArray and fallback decode failed."
-                            )
-                    vals: List[Any] = []
-                    for _, _, o in g.triples((s, pred, None)):
-                        try:
-                            vals.append(o.toPython())
-                        except Exception:
-                            vals.append(o)
-                    # If no values present in the graph for this data property,
-                    # leave the local attribute unchanged (avoid assigning None to required fields)
-                    if not vals:
-                        continue
-                    # cast to base type
-                    try:
-                        base_tp = self.__class__.get_field_info_for_ogm(f)[0]
-                    except Exception:
-                        base_tp = str
-                    casted = [ogm_utils.coerce_scalar(v, base_tp) for v in vals]
-                    # shape according to annotation
-                    ann = self.__class__.model_fields[f].annotation
-                    value = ogm_utils.shape_from_annotation(casted, ann)
-                    setattr(self, f, value)
+                        pass
+                    continue
+
+                setattr(self, f, validated)
 
         # ----- Batch assign NDArray fields (ensuring inter-field consistency) -----
         if pending_ndarrays:

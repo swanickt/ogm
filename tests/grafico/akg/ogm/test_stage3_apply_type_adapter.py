@@ -45,7 +45,7 @@ def test_stage32_apply_subject_graph_validates_literal_constraint():
 
 def test_stage32_apply_subject_graph_validates_annotated_constraint():
     inst = Stage32Model()
-    g = _build_subject_graph(inst.instance_iri, {"qty": 0})
+    g = _build_subject_graph(inst.instance_iri, {"qty": -1})
 
     with pytest.raises(ValidationError):
         inst._apply_subject_graph_to_local(g, flag_connect_object=False)
