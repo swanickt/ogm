@@ -252,6 +252,19 @@ field name → ResolvedFieldSpec → codec selection → RDF decode/encode
   → TypeAdapter validation → assign/apply/export
 ```
 
+Post-implementation audit note (2026-03-19): the current codebase has not
+fully converged to this target flow yet. The most important remaining gaps are:
+
+- `build_fetched_mapping()` and `is_tuple_field()` still rediscover
+  tuple/computed/NDArray semantics from class fields instead of consuming the
+  canonical `ResolvedFieldSpec`.
+- `LiteralValueCodec.decode_pulled_values()` still hand-casts based on
+  `spec.python_type` before `TypeAdapter` validation, so `Union` / `Literal`
+  semantics are not yet fully owned by Pydantic.
+- `TupleRdfListCodec` still derives tuple element details from
+  `runtime_annotation`, so the codec contract is not yet fully closed over the
+  resolved spec.
+
 ---
 
 ## 4. Cleanup Targets
@@ -374,7 +387,7 @@ to have no readers.
 | Stage 1 | Completed | `ResolvedFieldSpec` + `_ensure_model_ready()` implemented and regression-tested |
 | Stage 2 | Completed | Stage 2.1 codec layer + spec-driven `graph_views`, and Stage 2.2 `pull_from_kg()` decomposition both landed |
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
-| Stage 4 | Completed | Stage 4.1 helper retirement, Stage 4.2 field-info/facade retirement, Stage 4.3a core-schema field-spec translation, Stage 4.3b1 public-utils cleanup, and the remaining Stage 4.3b2 cleanup slices all landed; broad `except Exception` usage is down to one documented retry boundary |
+| Stage 4 | Follow-up required | The Stage 4 cleanup slices landed, but a 2026-03-19 code audit found remaining abstraction leaks in computed data-property reconciliation, tuple spec ownership, and literal-union decode semantics |
 
 Implementation snapshot for collaborators:
 
@@ -648,10 +661,81 @@ Validation snapshot as of 2026-03-19:
   → `891 passed, 10 xfailed, 10 xpassed`, total `grafico/akg` coverage
   currently `80%`
 
-This means the project has completed Stage 2, all of Stage 3, and all of
-Stage 4. The full OGM regression baseline is still intact, the generic
-data-property `to_set()` reconciliation path is gone, and the only remaining
-broad retry boundary is the documented transport-layer loop in `push_to_kg()`.
+These results show that the refactor landed without broad regression across
+the existing OGM suite. However, the suite is not yet sufficient to call the
+architectural cleanup finished: the post-implementation audit below reproduced
+remaining spec/codec abstraction leaks that are not covered by the current
+tests.
+
+### Post-Implementation Audit (2026-03-19)
+
+Audit findings:
+
+1. `ResolvedFieldSpec` is not yet the only source of field semantics in the
+   reconcile/apply path.
+   - `utils.build_fetched_mapping()` still inspects `owner_cls.model_fields`,
+     so it misses computed data properties.
+   - `utils.is_tuple_field()` also only checks `model_fields`, so computed
+     tuple fields are not recognized during reconciliation.
+   - Local reproductions confirmed two real behavior bugs:
+     setter-backed computed tuple pull can drop remote tuple values during
+     reconciliation, and setter-backed computed NDArray pull can still fall
+     back to local defaults or hit ndarray truthiness errors before the fetched
+     value is applied.
+
+2. `LiteralValueCodec.decode_pulled_values()` still hand-coerces values using
+   `spec.python_type` instead of returning a raw candidate for
+   `spec.type_adapter.validate_python(...)`.
+   - Example reproduced during audit: an RDF integer pulled into a field
+     annotated as `str | int | bool` currently becomes Python `str` because the
+     codec falls back to `str` whenever `spec.python_type` is not a concrete
+     runtime `type`.
+   - This violates the design principle that Pydantic, not OGM helper code,
+     owns generic `Union` / `Literal` semantics.
+
+3. The codec/spec contract is still partially open.
+   - `TupleRdfListCodec` still recovers tuple args and element types from
+     `runtime_annotation` rather than consuming a fully resolved spec contract.
+   - `_decode_subject_graph_data_property()` still needs a local
+     `_LocalGraphQueryClient` adapter to call the pull-time codec API, which is
+     a sign that transport concerns are still mixed into the codec boundary.
+
+4. The regression suite has a coverage gap around computed data properties.
+   - Existing computed object-property tests already lock container-shape
+     behavior, but the current computed-NDArray round-trip test uses a
+     read-only constant getter and therefore does not prove that pulled remote
+     values are actually applied to local state.
+
+Required follow-up tasks:
+
+1. Reopen Stage 4 for a small spec-ownership follow-up slice.
+   - Replace `build_fetched_mapping(owner_cls, ...)` with a spec-driven variant
+     or inline the shaping where `field_specs` already exist.
+   - Replace `_update_according_to_fetch()` tuple branching via
+     `ogm_utils.is_tuple_field()` with `ResolvedFieldSpec.uses_rdf_list`.
+   - Move any remaining tuple metadata needed by codecs/export onto
+     `ResolvedFieldSpec` so tuple codecs no longer inspect
+     `runtime_annotation`.
+
+2. Tighten the literal decode contract.
+   - `LiteralValueCodec.decode_pulled_values()` should decode RDF terms to raw
+     Python candidates and let `spec.type_adapter.validate_python(...)` own the
+     final union/literal/container coercion.
+   - Add regression tests for `str | int | bool`, representative
+     `Literal[...]` fields, and any container-union cases that rely on this
+     path.
+
+3. Add missing computed data-property regressions.
+   - Setter-backed computed tuple round-trip through `pull_from_kg()` and
+     `_update_according_to_fetch()`.
+   - Setter-backed computed NDArray round-trip through the same path, with the
+     getter returning stored state rather than a constant literal.
+   - A failure-visibility regression around `_instantiate_or_update()` so new
+     instance reconciliation errors are not silently masked unless that
+     best-effort behavior is explicitly intended.
+
+4. After those regressions are green, refresh the status table and validation
+   snapshot before calling Stage 4 complete again.
 
 ### Stage 0 — Characterization Tests [Completed 2026-03-19]
 
@@ -789,9 +873,11 @@ Execution note as of 2026-03-19:
   object properties also cross `select_field_codec(spec)` and the shared
   object-property `TypeAdapter` shaping helper, removing the last main-path
   dependency on `shape_object_property()` / `shape_from_annotation()`.
-- **Stage 4 [Next]**: delete or internalize the remaining compatibility
-  helpers now that the live export/pull/apply/reconcile paths have converged on
-  specs + codecs + `TypeAdapter`.
+- **Stage 4 [Follow-up required]**: the cleanup slices landed, but the
+  post-implementation audit reopened a small follow-up slice because
+  `build_fetched_mapping()`, `is_tuple_field()`, `TupleRdfListCodec`, and
+  `LiteralValueCodec` still bypass or partially duplicate the canonical
+  spec-driven contract for computed data properties and union literals.
 
 Tasks:
 
@@ -846,6 +932,12 @@ Execution note as of 2026-03-19:
   `except Exception` usage across `core.py`, `utils.py`, and `codecs.py` is
   down to one documented retry boundary locked by
   `tests/grafico/akg/ogm/test_stage4_exception_cleanup.py`.
+- **Post-audit follow-up [Pending]**: the 2026-03-19 review found that the
+  architecture still has three residual leaks: helper-level re-analysis of
+  computed data-property shape, manual literal casting ahead of
+  `TypeAdapter`, and tuple codecs that still inspect raw annotations instead
+  of consuming a fully closed `ResolvedFieldSpec` contract. The detailed tasks
+  are tracked in the audit subsection above.
 
 Tasks:
 
@@ -860,11 +952,20 @@ Tasks:
 6. Remove `RelationshipMetaclass` (move remaining logic to `__init_subclass__`). Completed.
 7. Remove `get_field_info_for_ogm()` compatibility facade if all callers have
    migrated to `get_field_spec()`. Completed in Stage 4.2.
+8. Make `ResolvedFieldSpec` the only field-shape authority in reconciliation,
+   computed data-property handling, and tuple codecs. Pending.
+9. Remove manual `spec.python_type` casting from `LiteralValueCodec` and let
+   `TypeAdapter` own the final decode semantics for unions and literals. Pending.
+10. Add setter-backed computed tuple / computed NDArray / union-literal pull
+    regressions, then reassess whether `_instantiate_or_update()` should still
+    swallow reconciliation failures for new instances. Pending.
 
 **Success condition:** All Stage 0 tests still pass. No private typing imports
 remain. No copied rdflib internals remain. Broad `except Exception` usage
 across `core.py`, `utils.py`, and `codecs.py` is reduced to one documented
-transport-retry boundary.
+transport-retry boundary, and no active execution path re-derives
+tuple/computed/NDArray semantics from class fields when the canonical
+`ResolvedFieldSpec` is already available.
 
 **Observed cleanup delta:** `utils.py` is reduced from ~1562 lines to ~827. The
 earlier `~600`-line budget turned out to be aspirational rather than a Stage 4
@@ -915,6 +1016,16 @@ Net reduction: ~5903 → ~4250 lines (including new files), or **~28%**.
    `TupleRdfListCodec` even though local-graph traversal uses
    `rdflib.collection.Collection`.
 
+6. **Computed data-property regressions are currently under-tested.** Because
+   helper-level re-analysis still reads `model_fields`, setter-backed computed
+   tuple and NDArray fields can diverge from the canonical spec path and drop
+   remote values without tripping the existing suite.
+
+7. **Literal union semantics still have split ownership.** As long as
+   `LiteralValueCodec` hand-casts by `spec.python_type`, `TypeAdapter` is not
+   the sole authority for `Union` / `Literal` decode behavior, which can create
+   silent semantic drift even while the broader OGM suite remains green.
+
 ---
 
 ## 8. Success Criteria and Metrics
@@ -933,6 +1044,9 @@ performance, then line-count reduction.
   - forward references
   - computed fields
   - multi-inheritance field overrides
+- **Coverage floor for remaining follow-up:** dedicated regressions exist for
+  setter-backed computed tuple pull/reconcile, setter-backed computed NDArray
+  pull/reconcile, and union-valued literal pull behavior.
 
 ### 8.2 Architectural convergence
 
@@ -944,6 +1058,9 @@ performance, then line-count reduction.
   compatibility-only; no new internal code should depend on it.
 - **Codec ownership:** tuple and NDArray handling are 100% owned by
   `TupleRdfListCodec` and `NDArrayCodec`, not by scattered inline branches.
+- **No helper re-analysis:** active reconcile/apply/export paths do not infer
+  tuple/computed/NDArray shape from `owner_cls.model_fields` or raw
+  annotations when `ResolvedFieldSpec` is already available.
 
 ### 8.3 Complexity reduction
 
@@ -966,6 +1083,9 @@ performance, then line-count reduction.
 - **Helper retirement:** `shape_from_annotation()` and `coerce_scalar()` are
   deleted from the active `utils` surface by Stage 4, and the remaining
   execution paths no longer depend on those legacy helper shapes.
+- **Literal decode ownership:** `LiteralValueCodec` no longer casts by
+  `spec.python_type`; union/literal coercion is performed by
+  `spec.type_adapter`.
 - **Single decode/encode flow:** mapped field processing follows:
 
 ```text
@@ -1033,6 +1153,7 @@ rg "model_rebuild\\(force=True\\)" grafico/akg/ogm
 rg "except Exception" grafico/akg/ogm
 rg "_SpecialGenericAlias|_TupleType|_GenericPythonToXSDRules" grafico/akg/ogm
 rg "shape_from_annotation|coerce_scalar|get_field_info_for_ogm" grafico/akg/ogm
+rg "build_fetched_mapping|is_tuple_field|LiteralValueCodec" grafico/akg/ogm
 ```
 
 And the practical definition of done is:
@@ -1043,6 +1164,11 @@ And the practical definition of done is:
 4. Tuple and NDArray handling are codec-owned.
 5. `pull_from_kg()` is decomposed.
 6. Private typing/rdflib internals and hand-written rdf:List handling are removed.
+7. No active reconcile/apply/export path re-derives tuple/computed/NDArray
+   shape from `model_fields` when `ResolvedFieldSpec` is already available.
+8. Literal decode defers final union/literal coercion to `TypeAdapter`, and
+   the setter-backed computed tuple / computed NDArray / union-literal
+   regressions are green.
 
 ---
 
@@ -1059,6 +1185,11 @@ And the practical definition of done is:
 
 4. Should the SPARQL rdf:List fallback (for remote triple stores) be preserved
    as-is or simplified to require a local graph copy?
+
+5. Once the missing computed data-property regressions are in place, should
+   `_instantiate_or_update()` continue to swallow reconciliation failures for
+   newly constructed instances, or should that path now surface spec/codec
+   mismatches by default?
 
 ---
 
