@@ -123,6 +123,11 @@ class Stage43b2RdfsOnlyModel(GraphBaseModel):
     pass
 
 
+class _AmbiguousTruthiness:
+    def __bool__(self) -> bool:
+        raise ValueError("ambiguous truthiness")
+
+
 @Stage43b2CoreOntology.irirefs()
 class Stage43b2OverrideParentTarget(GraphBaseModel):
     pass
@@ -237,6 +242,18 @@ def test_stage43b2_update_according_to_fetch_data_fields_do_not_use_to_set():
     assert holder.tags == {"remote"}
 
 
+def test_stage43b2_iter_object_property_values_keep_ambiguous_truthiness_singleton():
+    value = _AmbiguousTruthiness()
+
+    assert ogm_core._iter_object_property_values(value) == (value,)
+
+
+def test_stage43b2_iter_data_property_values_keep_ambiguous_truthiness_singleton():
+    value = _AmbiguousTruthiness()
+
+    assert ogm_core._iter_data_property_values(value) == (value,)
+
+
 def test_stage43b2_shape_object_property_value_surfaces_validation_errors():
     spec = _object_field_spec_for_test(
         type_adapter=TypeAdapter(tuple[int, int]),
@@ -325,6 +342,18 @@ def test_stage43b2_export_paths_do_not_unpack_spec_annotations():
     assert "_unwrap_container_element_type" not in lookup_source
     assert "process_literal_annotation" not in lookup_source
     assert "union_member_annotations" not in export_source
+
+
+def test_stage43b2_create_cache_propagates_materialize_graph_failures(monkeypatch):
+    node = Stage43b2CoreNode()
+
+    def wrapped(self, recursive_depth=0, traversed_iris=None):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(Stage43b2CoreNode, "_materialize_graph", wrapped)
+
+    with pytest.raises(ValueError, match="boom"):
+        node._create_cache()
 
 
 def test_stage43b2_collect_diff_surfaces_graph_diff_failure(monkeypatch):
@@ -657,6 +686,56 @@ def test_stage43b2_apply_subject_graph_propagates_computed_attribute_errors():
 
     with pytest.raises(AttributeError, match="boom"):
         inst._apply_subject_graph_to_local(g, flag_connect_object=False)
+
+
+def test_stage43b2_push_to_kg_does_not_retry_local_cache_refresh_failures(
+    monkeypatch,
+):
+    class _QueryClient:
+        def __init__(self):
+            self.calls = 0
+
+        def delete_and_insert_graphs(self, _g_remove, _g_add):
+            self.calls += 1
+
+    child = Stage43b2CoreNode()
+    child._latest_cache_graph = child._materialize_graph(0)
+    holder = Stage43b2CoreHolder(children=[child])
+    holder._latest_cache_graph = holder._materialize_graph(0)
+    client = _QueryClient()
+    original_materialize = Stage43b2CoreNode._materialize_graph
+
+    def wrapped_collect_diff_to_graph(
+        self, g_to_remove, g_to_add, recursive_depth=0, traversed_iris=None
+    ):
+        traversed_iris.add(holder.instance_iri)
+        traversed_iris.add(child.instance_iri)
+        return g_to_remove, g_to_add
+
+    def wrapped_materialize(self, recursive_depth=0, traversed_iris=None):
+        if self.instance_iri == child.instance_iri:
+            raise ValueError("boom")
+        return original_materialize(self, recursive_depth, traversed_iris)
+
+    def wrapped_create_cache(self, recursive_depth=0, traversed_iris=None):
+        return None
+
+    def fail_sleep(_delay):
+        raise AssertionError("local cache refresh failures should not retry transport")
+
+    monkeypatch.setattr(Stage43b2CoreNode, "_materialize_graph", wrapped_materialize)
+    monkeypatch.setattr(Stage43b2CoreHolder, "_create_cache", wrapped_create_cache)
+    monkeypatch.setattr(
+        Stage43b2CoreHolder,
+        "_collect_diff_to_graph",
+        wrapped_collect_diff_to_graph,
+    )
+    monkeypatch.setattr(ogm_core.time, "sleep", fail_sleep)
+
+    with pytest.raises(ValueError, match="boom"):
+        holder.push_to_kg(client, recursive_depth=1, maximum_retry=2)
+
+    assert client.calls == 1
 
 
 def test_stage43b2_datatype_property_add_to_graph_delegates_to_rdflib_literal(

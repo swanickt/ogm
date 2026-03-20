@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import builtins
 import inspect
 
+import pytest
 from rdflib import Graph, Literal, URIRef
 from rdflib.collection import Collection
 from rdflib.namespace import RDF, XSD
@@ -19,6 +21,11 @@ from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 class _DummyObject:
     def __init__(self, instance_iri: str):
         self.instance_iri = instance_iri
+
+
+class _AmbiguousTruthinessObject(_DummyObject):
+    def __bool__(self) -> bool:
+        raise ValueError("ambiguous truthiness")
 
 
 def _tuple_field_spec_for_test():
@@ -174,6 +181,25 @@ def test_stage43b2_object_reference_codec_extract_uses_graph_objects(monkeypatch
     assert calls == [(subject, predicate, False)]
 
 
+def test_stage43b2_object_reference_codec_keeps_ambiguous_truthiness_singleton():
+    g = Graph()
+    subject = URIRef("https://example.org/stage43b2_codec/subject")
+    predicate = URIRef("https://example.org/stage43b2_codec/predicate")
+    child = _AmbiguousTruthinessObject("https://example.org/stage43b2_codec/child-a")
+
+    ObjectReferenceCodec().encode_subject_value(
+        g,
+        subject,
+        predicate,
+        _object_field_spec_for_test(),
+        child,
+    )
+
+    assert set(g.objects(subject, predicate)) == {
+        URIRef("https://example.org/stage43b2_codec/child-a")
+    }
+
+
 def test_stage43b2_literal_codec_extract_uses_graph_objects(monkeypatch):
     g = Graph()
     subject = URIRef("https://example.org/stage43b2_codec/subject")
@@ -251,6 +277,28 @@ def test_stage43b2_ndarray_codec_extract_uses_graph_objects(monkeypatch):
 
     assert extracted == {ndarray_literal}
     assert calls == [(subject, predicate, False)]
+
+
+def test_stage43b2_ndarray_codec_encode_surfaces_numpy_import_errors(monkeypatch):
+    subject = URIRef("https://example.org/stage43b2_codec/subject")
+    predicate = URIRef("https://example.org/stage43b2_codec/predicate")
+    original_import = builtins.__import__
+
+    def wrapped_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "numpy":
+            raise ImportError("boom")
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", wrapped_import)
+
+    with pytest.raises(ImportError, match="boom"):
+        NDArrayCodec().encode_subject_value(
+            Graph(),
+            subject,
+            predicate,
+            _ndarray_field_spec_for_test(),
+            "not-an-array",
+        )
 
 
 def test_stage43b2_tuple_codec_local_pull_uses_graph_value_and_items(monkeypatch):

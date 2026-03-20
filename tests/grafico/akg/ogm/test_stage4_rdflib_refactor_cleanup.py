@@ -165,6 +165,16 @@ def test_stage43c_codecs_construct_literals_directly():
     )
 
 
+def test_stage43c_iter_rdfs_values_keeps_ambiguous_truthiness_singleton():
+    class _AmbiguousTruthiness:
+        def __bool__(self) -> bool:
+            raise ValueError("ambiguous truthiness")
+
+    value = _AmbiguousTruthiness()
+
+    assert ogm_graph_views._iter_rdfs_values(value) == (value,)
+
+
 def test_stage43c_collect_diff_surfaces_graph_diff_failure(monkeypatch):
     assert not hasattr(ogm_core, "_raw_triple_set_graph_diff")
     assert not hasattr(ogm_core, "_graph_diff_with_explicit_fallback")

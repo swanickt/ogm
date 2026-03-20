@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Annotated, get_args, get_origin
 
 import numpy as np
+import pytest
 from numpydantic import NDArray, Shape
 from pydantic import Field
 
@@ -42,6 +43,7 @@ def test_stage4_test_only_ndarray_parser_and_logger_removed_from_utils():
     assert not hasattr(ogm_utils, "is_ndarray_annotation")
     assert not hasattr(ogm_utils, "logger")
     assert not hasattr(ogm_utils, "_inspect_ndarray_annotation")
+    assert not hasattr(ogm_utils, "_fallback_annotation_analysis")
 
 
 def _raise_if_called(*_args, **_kwargs):
@@ -92,7 +94,7 @@ def test_stage4_annotation_analysis_routes_through_single_tree_inspector(
     assert len(analysis.ndarray_validation_targets) == 1
 
 
-def test_stage4_annotation_analysis_fallback_reuses_inspected_tree(monkeypatch):
+def test_stage4_annotation_analysis_surfaces_projection_failures(monkeypatch):
     sentinel_root = object()
     sentinel_target = object()
     original_get_origin = ogm_utils.get_origin
@@ -115,12 +117,5 @@ def test_stage4_annotation_analysis_fallback_reuses_inspected_tree(monkeypatch):
 
     monkeypatch.setattr(ogm_utils, "get_origin", wrapped_get_origin)
 
-    analysis = ogm_utils.analyze_annotation("original-annotation")
-
-    assert analysis.is_container is False
-    assert analysis.container_origin is None
-    assert analysis.element_type is sentinel_root
-    assert analysis.is_optional is False
-    assert analysis.union_args == ()
-    assert analysis.is_ndarray is True
-    assert analysis.ndarray_validation_targets == (sentinel_target,)
+    with pytest.raises(ValueError, match="projection-boom"):
+        ogm_utils.analyze_annotation("original-annotation")
