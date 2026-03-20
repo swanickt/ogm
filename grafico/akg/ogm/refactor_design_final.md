@@ -569,6 +569,72 @@ Rules:
 - Preserve permissive behavior only where KG interoperability actually
   requires it (e.g., decoding unknown RDF literal datatypes).
 
+#### Fail-fast audit follow-up (2026-03-20)
+
+The later `try/except` audit shows that the main fail-fast gaps are no longer in
+annotation inspection. The highest-risk silent-swallow paths are now:
+
+1. `_hydrate_field_spec_cache()` still treats
+   `_FIELD_SPEC_RECOVERY_ERRORS` as recoverable for ordinary
+   `TypeError` / `ValueError` / `FieldProcessingError` /
+   `UnsupportedFieldTypeError`, which can leave `__field_spec_cache__`
+   incomplete while `_ensure_model_ready()` still marks the class as ready.
+   The original field-spec build error is then obscured by a later `KeyError`
+   from `get_field_spec()`.
+2. `_export_field_type_overrides_to_owl()` still continues after
+   readiness/spec failures and can therefore emit an apparently successful but
+   semantically incomplete OWL export.
+3. `_shape_object_property_value()` still catches `ValidationError` and returns
+   the pre-validation candidate, which keeps invalid object-property shapes
+   alive instead of surfacing the mismatch at the validation boundary.
+4. `_collect_diff_to_graph()` still suppresses `get_field_spec()` failures by
+   dropping to `spec = None`, which weakens recursive target resolution without
+   making the root cause visible.
+5. `_apply_subject_graph_to_local()` still contains computed-field assignment
+   fallbacks that silently ignore unexpected `AttributeError` / `TypeError`
+   after the explicit read-only property check has already run.
+
+The same audit also established what should *not* be treated as fail-fast
+targets for this slice:
+
+- RDFLib term-coercion fallbacks in `graph_views.py` and `codecs.py`
+  that only replace `term.toPython()` with the raw term or `str(term)`.
+- Cleanup/retry boundaries that re-raise after resource cleanup or after the
+  retry budget is exhausted.
+- The narrowed structural fallback in `analyze_annotation()`, which no longer
+  hides inspection failures and now only preserves already-inspected
+  NDArray/object-target signals when structural projection itself fails.
+
+Required execution order for the next fail-fast cleanup slice:
+
+- **Phase D1: tighten field-spec hydration recovery.**
+  Reduce `_FIELD_SPEC_RECOVERY_ERRORS` to true readiness/import-order cases
+  only. Ordinary field-spec build bugs must fail `_ensure_model_ready()`
+  directly instead of producing an incomplete cache.
+- **Phase D2: make OWL override export fail-fast.**
+  `_export_field_type_overrides_to_owl()` should stop continuing after
+  readiness/spec failures. If the current or parent field spec cannot be built,
+  OWL export must raise rather than silently omitting restrictions.
+- **Phase D3: remove object-property validation fallback.**
+  `_shape_object_property_value()` should stop returning the raw candidate on
+  `ValidationError`. Object-property apply/pull paths should surface the
+  adapter validation error directly.
+- **Phase D4: remove residual silent assignment/diff fallbacks.**
+  Recursive diff should not silently degrade to `spec = None` on field-spec
+  errors, and computed-field assignment should only skip the explicitly-known
+  read-only cases, not unexpected descriptor/setter failures.
+
+Targeted TDD coverage for the fail-fast slice should lock:
+
+- unsupported or malformed mapped fields fail during `_ensure_model_ready()`
+  with the original build error instead of later cache-miss behavior;
+- OWL export raises when current-class or parent-class override spec resolution
+  fails;
+- object-property reconciliation raises on invalid shaped values rather than
+  returning the unchecked candidate;
+- recursive diff and computed-field graph apply no longer hide unexpected
+  field-spec/assignment errors behind silent fallback branches.
+
 ### 4.6 `to_set()` Simplification — Completed
 
 **Codex revision position:** Do not simplify `to_set()` via generic iterable
