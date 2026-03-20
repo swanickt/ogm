@@ -31,6 +31,12 @@ def test_stage4_followup_tuple_shape_rediscovery_helpers_removed_from_utils():
     assert not hasattr(ogm_utils, "tuple_element_type_from_args")
 
 
+def test_stage4_unused_container_error_helpers_removed_from_utils():
+    assert not hasattr(ogm_utils, "raise_unparameterised_container_error")
+    assert not hasattr(ogm_utils, "raise_container_generic_alias_error")
+    assert not hasattr(ogm_utils, "raise_dict_mapping_unsupported_error")
+
+
 def _raise_if_called(*_args, **_kwargs):
     raise AssertionError("helper should not be called")
 
