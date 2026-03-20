@@ -110,19 +110,6 @@ _MODEL_READINESS_ERRORS = (
     PydanticUserError,
 )
 
-# Field-spec hydration is intentionally tolerant of unresolved refs and
-# partially built classes during import-time registration.
-_FIELD_SPEC_RECOVERY_ERRORS = (
-    FieldProcessingError,
-    KeyError,
-    PydanticSchemaGenerationError,
-    PydanticUndefinedAnnotation,
-    PydanticUserError,
-    TypeError,
-    UnsupportedFieldTypeError,
-    ValueError,
-)
-
 _BEST_EFFORT_GRAPH_ERRORS = (
     AttributeError,
     KeyError,
@@ -979,38 +966,33 @@ class KnowledgeGraph(BaseModel):
                     property_domain_range_lookup[p_iri]["constraint_metadata"][
                         onto_cls.rdf_type
                     ] = constraint_metadata
-                try:
-                    # Use the stable spec contract here rather than carrying a
-                    # separate analysis object through the field-spec cache.
-                    if spec.codec_kind == "ndarray" and not issubclass(
-                        info["type"], ObjectProperty
-                    ):
-                        property_domain_range_lookup[p_iri]["rdfs_range"].add(
-                            ogm_utils.AKG_NDARRAY_DATATYPE_IRI
-                        )
-                        continue
-
-                    if issubclass(info["type"], ObjectProperty):
-                        target_classes = spec.object_target_classes
-                        if (
-                            not target_classes
-                            and isinstance(tp, type)
-                            and issubclass(tp, GraphBaseModel)
-                        ):
-                            target_classes = (tp,)
-                        for target_cls in target_classes:
-                            property_domain_range_lookup[p_iri]["rdfs_range"].add(
-                                target_cls.rdf_type
-                            )
-                    else:
-                        for datatype_iri in spec.data_range_datatype_iris:
-                            property_domain_range_lookup[p_iri]["rdfs_range"].add(
-                                datatype_iri
-                            )
-                except _FIELD_SPEC_RECOVERY_ERRORS as e:
-                    raise Exception(
-                        f"Error constructing property domain/range for {p_iri} and field {tp}: {e}"
+                # Use the stable spec contract here rather than carrying a
+                # separate analysis object through the field-spec cache.
+                if spec.codec_kind == "ndarray" and not issubclass(
+                    info["type"], ObjectProperty
+                ):
+                    property_domain_range_lookup[p_iri]["rdfs_range"].add(
+                        ogm_utils.AKG_NDARRAY_DATATYPE_IRI
                     )
+                    continue
+
+                if issubclass(info["type"], ObjectProperty):
+                    target_classes = spec.object_target_classes
+                    if (
+                        not target_classes
+                        and isinstance(tp, type)
+                        and issubclass(tp, GraphBaseModel)
+                    ):
+                        target_classes = (tp,)
+                    for target_cls in target_classes:
+                        property_domain_range_lookup[p_iri]["rdfs_range"].add(
+                            target_cls.rdf_type
+                        )
+                else:
+                    for datatype_iri in spec.data_range_datatype_iris:
+                        property_domain_range_lookup[p_iri]["rdfs_range"].add(
+                            datatype_iri
+                        )
         return property_domain_range_lookup
 
 
@@ -1839,18 +1821,11 @@ Inherits from: GraphBaseModel
             return
 
         for field_name in fields_to_process:
-            try:
-                spec = cls._build_field_spec(field_name)
-            except _FIELD_SPEC_RECOVERY_ERRORS as e:
-                # Keep class creation/export tolerant of temporarily unresolved
-                # forward refs or decorator ordering; a later readiness rebuild
-                # will regenerate the full cache from scratch.
-                logger.debug(
-                    f"Failed to build field spec for '{field_name}' in class '{cls.__name__}': {e}. "
-                    f"Field-spec cache will be incomplete for this field."
-                )
-                continue
-
+            # Fail fast here: once `_ensure_model_ready()` crosses the rebuild
+            # boundary, any mapped-field spec error means the model is not ready.
+            # Leaving the cache partially populated only obscures the original
+            # failure behind later cache-miss `KeyError`s.
+            spec = cls._build_field_spec(field_name)
             cls.__field_spec_cache__[field_name] = spec
 
     @classmethod
@@ -3080,12 +3055,7 @@ Inherits from: GraphBaseModel
         """
         # Forward refs and inherited overrides must be resolved before comparing
         # this class's field types against parent declarations.
-        try:
-            cls._ensure_model_ready()
-        except _MODEL_READINESS_ERRORS as e:
-            logger.warning(
-                f"Failed to rebuild model for class {cls.__name__}: {e}.\n\nFor further information visit https://errors.pydantic.dev/2.11/u/undefined-annotation. This may cause issues with field introspection."
-            )
+        cls._ensure_model_ready()
 
         if not cls.__irirefs__:
             return g
@@ -3098,11 +3068,7 @@ Inherits from: GraphBaseModel
                 continue
 
             # get the current class's field type
-            try:
-                current_type = cls.get_field_spec(field_name).resolved_value_type
-            except (ValueError, KeyError):
-                # skip fields that can't be processed (might have forward refs or other issues)
-                continue
+            current_type = cls.get_field_spec(field_name).resolved_value_type
 
             # check parent classes to see if this field is overridden
             parent_type = None
@@ -3116,19 +3082,11 @@ Inherits from: GraphBaseModel
                 ):
                     # Parent override comparisons must use the same readiness
                     # boundary as the child view.
-                    try:
-                        parent_cls._ensure_model_ready()
-                    except _MODEL_READINESS_ERRORS as e:
-                        logger.warning(
-                            f"Failed to rebuild model for class {parent_cls.__name__}: {e}.\n\nFor further information visit https://errors.pydantic.dev/2.11/u/undefined-annotation. This may cause issues with field introspection."
-                        )
-                    try:
-                        parent_type = parent_cls.get_field_spec(
-                            field_name
-                        ).resolved_value_type
-                        break  # use the first parent that defines this field
-                    except (ValueError, KeyError):
-                        continue
+                    parent_cls._ensure_model_ready()
+                    parent_type = parent_cls.get_field_spec(
+                        field_name
+                    ).resolved_value_type
+                    break  # use the first parent that defines this field
 
             # if we found a parent type and it's different from current type, create restriction
             if (
@@ -3138,49 +3096,40 @@ Inherits from: GraphBaseModel
             ):
                 prop_cls = KnowledgeGraph.property_lookup.get(prop_iri)
                 if prop_cls and issubclass(prop_cls, ObjectProperty):
-                    # If the global property range minimizes to the child's type, skip redundant restriction
-                    try:
-                        pr_lookup = (
-                            KnowledgeGraph._construct_property_domain_range_lookup()
-                        )
-                        rr: set[str] = pr_lookup.get(prop_iri, {}).get(
-                            "rdfs_range", set()
-                        )
+                    # If the global property range minimizes to the child's type,
+                    # skip the redundant restriction. Failures here should stay
+                    # visible because they change exported ontology semantics.
+                    pr_lookup = KnowledgeGraph._construct_property_domain_range_lookup()
+                    rr: set[str] = pr_lookup.get(prop_iri, {}).get("rdfs_range", set())
 
-                        def _minimize(ranges: set[str]) -> list[str]:
-                            mapping = {}
-                            for iri in ranges:
-                                cobj = (
-                                    KnowledgeGraph.class_lookup.get(iri)
-                                    if KnowledgeGraph.class_lookup
-                                    else None
-                                )
-                                mapping[iri] = cobj
-                            keep = set(mapping.keys())
-                            for ia, ca in mapping.items():
-                                if ca is None:
+                    def _minimize(ranges: set[str]) -> list[str]:
+                        mapping = {}
+                        for iri in ranges:
+                            cobj = (
+                                KnowledgeGraph.class_lookup.get(iri)
+                                if KnowledgeGraph.class_lookup
+                                else None
+                            )
+                            mapping[iri] = cobj
+                        keep = set(mapping.keys())
+                        for ia, ca in mapping.items():
+                            if ca is None:
+                                continue
+                            for ib, cb in mapping.items():
+                                if ia == ib or cb is None:
                                     continue
-                                for ib, cb in mapping.items():
-                                    if ia == ib or cb is None:
-                                        continue
-                                    try:
-                                        if issubclass(cb, ca):
-                                            if ia in keep and ib in keep:
-                                                keep.discard(ia)
-                                    except TypeError:
-                                        pass
-                            return sorted(keep, key=str)
+                                try:
+                                    if issubclass(cb, ca):
+                                        if ia in keep and ib in keep:
+                                            keep.discard(ia)
+                                except TypeError:
+                                    pass
+                        return sorted(keep, key=str)
 
-                        minimized = _minimize(rr) if rr else []
-                        if (
-                            len(minimized) == 1
-                            and minimized[0] == current_type.rdf_type
-                        ):
-                            # Redundant with property-level range; do not emit
-                            continue
-                    except _FIELD_SPEC_RECOVERY_ERRORS:
-                        # On any issue, fall back to emitting restriction
-                        pass
+                    minimized = _minimize(rr) if rr else []
+                    if len(minimized) == 1 and minimized[0] == current_type.rdf_type:
+                        # Redundant with property-level range; do not emit
+                        continue
                     # create owl:allValuesFrom restriction for object properties
                     restriction = BNode()
                     g.add((restriction, RDF.type, OWL.Restriction))
