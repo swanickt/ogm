@@ -459,7 +459,7 @@ values = list(Collection(g, head))
 # Encode:
 head = BNode()
 g.add((subject, predicate, head))
-Collection(g, head, [make_literal(item) for item in items])
+Collection(g, head, [Literal(item) for item in items])
 ```
 
 ### 4.4 Simplify `is_ndarray_annotation()` — Agreed
@@ -560,13 +560,10 @@ Completed in the current post-Stage-4 wave:
      `rdfs:comment` reads now all use `Graph.objects(...)`.
 
 3. **Diff semantics**
-   - The `graph_diff()` path is now explicit about degradation:
-     canonical `rdflib.compare.graph_diff()` remains the only acceptable path
-     for blank-node-sensitive diffs.
-   - If canonical diff fails, OGM only permits a warning-emitting raw
-     triple-set fallback for graphs without blank nodes; graphs containing
-     `BNode` terms now fail explicitly rather than silently degrading
-     `rdf:List` / closure semantics.
+   - `rdflib.compare.graph_diff()` is now the whole diff contract. OGM no
+     longer carries a degraded raw triple-set fallback beside it.
+   - If canonical diff fails, the failure now surfaces directly instead of
+     silently changing blank-node or non-blank-node semantics.
 
 Remaining targets:
 
@@ -574,9 +571,9 @@ Remaining targets:
    - Code-level helper-style `graph.triples((...))` reads are now retired in
      `grafico.akg.ogm`; the remaining call sites are documentation/test
      references rather than production traversal logic.
-   - Any further traversal cleanup is now algorithmic rather than mechanical:
-     low-level blank-node closure walkers may still deserve review, but their
-     subject-fixed reads already delegate to RDFLib traversal helpers.
+   - `graph_views.scope_graph_for_depth()` still owns the URI-depth frontier,
+     but blank-node closure now delegates to `Graph.cbd()` instead of a local
+     stack walker.
 
 2. **Term conversion**
    - Narrow `ObjectProperty._add_to_graph()` and `DatatypeProperty._add_to_graph()`
@@ -586,10 +583,10 @@ Remaining targets:
      ontology-specific reason that RDFLib cannot express directly.
 
 3. **Namespace / readable serialization**
-   - Deferred out of the current refactor wave. The remaining in-scope RDFLib
-     cleanup here is traversal-helper retirement plus property term-conversion
-     slimming; namespace binding and user-facing readable serialization will be
-     revisited separately once the core read/write surface is stable again.
+   - Namespace-term construction is now on RDFLib `Namespace` rather than the
+     old string-assembly helpers, but readable serialization / prefix binding
+     policy is still intentionally deferred; user-facing readable serialization
+     will be revisited separately once the core read/write surface is stable.
    - Treat namespace binding policy as exporter ownership rather than an
      afterthought. Bare `Graph().serialize(...)` should not be the only
      user-facing serialization surface for a public library.
@@ -871,17 +868,19 @@ Implementation snapshot for collaborators:
   `triples_choices()`, local data-property decode / recursive diff / codec
   extracts / `rdfs:label` + `rdfs:comment` reads now use `value()` /
   `objects()`, `_resolve_object_property_target_class()` now reads `rdf:type`
-  through `Graph.objects(subject, RDF.type)`, `DatatypeProperty._add_to_graph()`
-  now delegates runtime literal coercion directly to `rdflib.Literal(...)`, and
-  the degraded
-  `graph_diff()` path is narrowed to a warning-emitting raw triple-set fallback
-  only for graphs without blank nodes.
-- The remaining RDFLib cleanup scope is now narrower: object-property
-  write-path normalization should stay thin around `URIRef(...)`, and a few
-  low-level blank-node closure walkers remain more manual than ideal even
-  though their primitive traversal reads now use RDFLib helpers. Namespace /
-  readable serialization policy is intentionally deferred out of this refactor
-  wave.
+  through `Graph.objects(subject, RDF.type)`, and `DatatypeProperty._add_to_graph()`
+  now delegates runtime literal coercion directly to `rdflib.Literal(...)`.
+- The 2026-03-20 RDFLib cleanup slice is now also landed:
+  namespace / IRI assembly no longer goes through
+  `check_valid_url()` / `construct_namespace_iri()` / `construct_rdf_type()` /
+  `init_instance_iri()`, tuple and literal codecs no longer go through
+  `make_literal()`, `graph_views.scope_graph_for_depth()` uses `Graph.cbd()`
+  for blank-node closure, and `_collect_diff_to_graph()` now relies on
+  canonical `graph_diff()` without an OGM-local degraded fallback.
+- The remaining RDFLib cleanup scope is now narrower still: object-property
+  write-path normalization should stay thin around `URIRef(...)`, and readable
+  serialization / prefix binding policy is still intentionally deferred out of
+  this refactor wave.
 
 Validation snapshot as of 2026-03-19:
 
@@ -1590,8 +1589,9 @@ And the practical definition of done is:
 9. Remaining RDF helpers use RDFLib's higher-level APIs where available:
    transitive-property traversal goes through RDFLib closure helpers,
    singleton/batched graph reads prefer `value()` / `objects()` /
-   `predicate_objects()` / `triples_choices()`, and blank-node-sensitive diff
-   keeps canonical `graph_diff()` semantics on the main path.
+   `predicate_objects()` / `triples_choices()`, blank-node closure goes through
+   `Graph.cbd()`, and diff semantics now come straight from canonical
+   `graph_diff()`.
 
 ---
 
