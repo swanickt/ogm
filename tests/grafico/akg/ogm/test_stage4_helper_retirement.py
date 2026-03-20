@@ -66,3 +66,26 @@ def test_stage4_annotation_analysis_derives_ndarray_targets_internally():
     assert analysis.is_optional is True
     assert analysis.is_ndarray is True
     assert len(analysis.ndarray_validation_targets) == 1
+
+
+def test_stage4_annotation_analysis_routes_through_single_tree_inspector(
+    monkeypatch,
+):
+    annotation = Annotated[
+        NDArray[Shape["2,3"], np.float32] | None, "meta"  # type: ignore[valid-type]
+    ]
+    calls: list[object] = []
+    original = ogm_utils._inspect_annotation_tree
+
+    def wrapped(ann: object):
+        calls.append(ann)
+        return original(ann)
+
+    monkeypatch.setattr(ogm_utils, "_inspect_annotation_tree", wrapped)
+
+    analysis = ogm_utils.analyze_annotation(annotation)
+
+    assert calls == [annotation]
+    assert analysis.is_optional is True
+    assert analysis.is_ndarray is True
+    assert len(analysis.ndarray_validation_targets) == 1

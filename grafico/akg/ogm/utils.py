@@ -26,9 +26,9 @@ from numpydantic.ndarray import NDArrayMeta  # type: ignore
 from rdflib.namespace import XSD, RDF, RDFS, OWL
 from typing_inspection import introspection
 
-from rdflib import Literal, Graph, BNode
-from rdflib.collection import Collection  # type: ignore
+from rdflib import Literal, Graph, BNode, URIRef
 from pydantic import BaseModel
+from rdflib.util import from_n3
 
 from grafico.akg.ogm.exceptions import (
     UnsupportedFieldTypeError,
@@ -268,13 +268,39 @@ def cast_python_to_xsd(python_clz):
     return _PYTHON_TO_XSD.get(python_clz)
 
 
-def trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
-    """Trim angle brackets and whitespace from IRI strings (or list of them)."""
-    if isinstance(iri, list):
-        return [trim_iri(i) for i in iri]
-    if isinstance(iri, str):
-        return iri.strip().lstrip("<").rstrip(">")
-    return iri
+def as_uri_ref(value: str | URIRef) -> URIRef:
+    """Build a URIRef from either a raw IRI string or an already-bracketed N3 IRI."""
+    if isinstance(value, URIRef):
+        return value
+
+    if not isinstance(value, str):
+        raise TypeError(f"Expected str or URIRef, got {type(value)!r}.")
+
+    candidate = value.strip()
+    if candidate.startswith("<") and candidate.endswith(">"):
+        term = from_n3(candidate)
+        if not isinstance(term, URIRef):
+            raise TypeError(f"Expected IRI term, got {type(term)!r}.")
+        return term
+    return URIRef(candidate)
+
+
+def iri_n3(value: str | URIRef) -> str:
+    """Return the canonical N3 form for an IRI value."""
+    return as_uri_ref(value).n3()
+
+
+def append_rdf_list(
+    g: Graph,
+    head: rdflib.term.Node,
+    items: List[rdflib.term.Identifier],
+) -> None:
+    """Delegate RDF list cell wiring to Graph.collection() for non-empty lists."""
+    if items:
+        collection = g.collection(head)
+        collection += items
+    else:
+        g.add((head, RDF.rest, RDF.nil))
 
 
 def to_set(p: Any) -> Set[Any]:
@@ -368,11 +394,7 @@ def create_owl_datatype_restriction(
             # regular expression pattern
             g.add((constraint_node, XSD.pattern, Literal(constraint.pattern)))
 
-    # rdflib already owns RDF list cell construction for non-empty sequences.
-    if restriction_nodes:
-        Collection(g, restrictions_list, restriction_nodes)
-    else:
-        g.add((restrictions_list, RDF.rest, RDF.nil))
+    append_rdf_list(g, restrictions_list, restriction_nodes)
 
     return restriction
 
@@ -404,11 +426,7 @@ def create_owl_data_one_of(g: Graph, values: List[Any]):
         # get explicit XSD types via cast_python_to_xsd
         literal_nodes.append(Literal(v, datatype=dtype))
 
-    # rdflib already owns RDF list cell construction for non-empty sequences.
-    if literal_nodes:
-        Collection(g, one_of_list, literal_nodes)
-    else:
-        g.add((one_of_list, RDF.rest, RDF.nil))
+    append_rdf_list(g, one_of_list, literal_nodes)
 
     return data_range
 
@@ -430,7 +448,7 @@ def build_owl_union_node(
     head = BNode()
     g.add((holder, RDF.type, RDFS.Datatype if is_datatype else OWL.Class))
     g.add((holder, OWL.unionOf, head))
-    Collection(g, head, items)
+    append_rdf_list(g, head, items)
     return holder
 
 

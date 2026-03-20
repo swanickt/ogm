@@ -232,6 +232,44 @@ def test_stage1_ensure_model_ready_rebuilds_once(monkeypatch):
     assert Stage1Model.get_field_spec("name").resolved_value_type is str
 
 
+def test_stage1_irirefs_does_not_eagerly_build_inherited_field_specs(monkeypatch):
+    calls: list[tuple[str, str]] = []
+    original = GraphBaseModel._build_field_spec.__func__
+
+    def wrapped(cls, field_name: str):
+        calls.append((cls.__name__, field_name))
+        return original(cls, field_name)
+
+    monkeypatch.setattr(GraphBaseModel, "_build_field_spec", classmethod(wrapped))
+
+    eager_parent_prop = DatatypeProperty.create_from_base(
+        "Stage1EagerParentProp", Stage1Ontology
+    )
+    eager_child_prop = DatatypeProperty.create_from_base(
+        "Stage1EagerChildProp", Stage1Ontology
+    )
+
+    @Stage1Ontology.irirefs(parent_name=eager_parent_prop)
+    class Stage1EagerParent(GraphBaseModel):
+        parent_name: str
+
+    calls.clear()
+
+    @Stage1Ontology.irirefs(child_name=eager_child_prop)
+    class Stage1EagerChild(Stage1EagerParent):
+        child_name: str
+
+    assert calls == []
+
+    specs = Stage1EagerChild.get_field_specs()
+
+    assert set(specs) == {"parent_name", "child_name"}
+    assert calls == [
+        ("Stage1EagerChild", "parent_name"),
+        ("Stage1EagerChild", "child_name"),
+    ]
+
+
 def test_stage1_dynamic_create_model_get_field_spec():
     DynStage1 = create_model(  # type: ignore[call-overload]
         "DynStage1",

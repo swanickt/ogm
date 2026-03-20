@@ -110,7 +110,7 @@ class ObjectReferenceCodec:
             return
         for obj in _iter_object_reference_values(value):
             iri = getattr(obj, "instance_iri", None) or str(obj)
-            g.add((subject, predicate, URIRef(ogm_utils.trim_iri(iri))))
+            g.add((subject, predicate, ogm_utils.as_uri_ref(iri)))
 
 
 class LiteralValueCodec:
@@ -243,8 +243,8 @@ class TupleRdfListCodec:
         # Fast path for local rdflib-backed stores: traverse the rdf:List
         # directly instead of issuing SPARQL just to reconstruct the tuple.
         if graph is not None and subject_iri is not None and predicate_iri is not None:
-            subject = URIRef(ogm_utils.trim_iri(subject_iri))
-            predicate = URIRef(ogm_utils.trim_iri(predicate_iri))
+            subject = ogm_utils.as_uri_ref(subject_iri)
+            predicate = ogm_utils.as_uri_ref(predicate_iri)
             head = graph.value(subject, predicate)
             if head is not None:
                 if self._is_rdf_list_head(graph, head):
@@ -268,7 +268,7 @@ class TupleRdfListCodec:
         rdf_nil = RDF.nil.toPython()
         q_list = (
             "SELECT ?cell ?first ?rest WHERE { "
-            f"VALUES (?s ?p) {{ (<{ogm_utils.trim_iri(subject_iri)}> <{ogm_utils.trim_iri(predicate_iri)}>) }} "
+            f"VALUES (?s ?p) {{ ({ogm_utils.iri_n3(subject_iri)} {ogm_utils.iri_n3(predicate_iri)}) }} "
             f"?s ?p ?x . FILTER(?x != <{rdf_nil}>) "
             f"?x (<{rdf_rest}>)* ?cell . "
             f"OPTIONAL {{ ?cell <{rdf_first}> ?first }} "
@@ -330,7 +330,7 @@ class TupleRdfListCodec:
                 seen.add(node)
                 q_step = (
                     "SELECT ?first ?rest WHERE { "
-                    f"VALUES ?n {{ <{ogm_utils.trim_iri(node)}> }} "
+                    f"VALUES ?n {{ {ogm_utils.iri_n3(node)} }} "
                     f"OPTIONAL {{ ?n <{rdf_first}> ?first }} "
                     f"OPTIONAL {{ ?n <{rdf_rest}> ?rest }} "
                     "} LIMIT 1"

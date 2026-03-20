@@ -1919,6 +1919,8 @@ def test_pull_same_iri_concurrent_calls_share_loaded_object(
     initialise_sparql_client, monkeypatch
 ):
     KnowledgeGraph.clear_object_lookup()
+    if KnowledgeGraph.iri_pull_reservations is not None:
+        KnowledgeGraph.iri_pull_reservations.clear()
     if KnowledgeGraph.iri_loading_in_progress is not None:
         KnowledgeGraph.iri_loading_in_progress.clear()
 
@@ -1934,8 +1936,7 @@ def test_pull_same_iri_concurrent_calls_share_loaded_object(
     base_client.upload(g)
 
     root_query_started = threading.Event()
-    second_root_query_waiting = threading.Event()
-    allow_second_root_query = threading.Event()
+    second_pull_started = threading.Event()
     root_placeholder_registered = threading.Event()
 
     class CoordinatedClient:
@@ -1953,9 +1954,6 @@ def test_pull_same_iri_concurrent_calls_share_loaded_object(
                 if call_index == 1:
                     root_query_started.set()
                     time.sleep(0.05)
-                elif call_index == 2:
-                    second_root_query_waiting.set()
-                    assert allow_second_root_query.wait(timeout=1)
             return self.inner.get_outgoing_and_attributes(iris)
 
         def __getattr__(self, name):
@@ -1971,10 +1969,10 @@ def test_pull_same_iri_concurrent_calls_share_loaded_object(
         if root_placeholder_registered.is_set():
             return
         root_placeholder_registered.set()
-        assert second_root_query_waiting.wait(timeout=1)
-        allow_second_root_query.set()
+        assert second_pull_started.wait(timeout=1)
         # Keep the owner inside pull_from_kg() after publishing the shallow
-        # placeholder so the concurrent caller can observe the current race.
+        # placeholder so the concurrent caller has to coordinate through the
+        # reservation path instead of issuing a second fetch.
         time.sleep(0.2)
 
     monkeypatch.setattr(
@@ -1988,6 +1986,8 @@ def test_pull_same_iri_concurrent_calls_share_loaded_object(
 
     def worker(label):
         try:
+            if label == "B":
+                second_pull_started.set()
             obj = Circ2.pull_from_kg([iri_circ_2], coordinated_client, -1)[0]
             results.append((label, id(obj), obj.is_loaded(), len(obj.c2c1)))
         except Exception as exc:
@@ -2005,6 +2005,8 @@ def test_pull_same_iri_concurrent_calls_share_loaded_object(
     assert len(results) == 2
     assert results[0][1] == results[1][1]
     assert all(is_loaded for _, _, is_loaded, _ in results)
+    assert coordinated_client._root_query_calls == 1
+    assert KnowledgeGraph.iri_pull_reservations == {}
     assert KnowledgeGraph.iri_loading_in_progress == {}
     root = KnowledgeGraph.get_object_from_lookup(iri_circ_2)
     assert root is not None

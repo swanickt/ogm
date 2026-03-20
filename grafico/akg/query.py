@@ -28,7 +28,8 @@ import os
 import urllib.request
 from typing import Any, Dict, List, Set, Union
 
-from rdflib import Graph, Literal
+from rdflib import Graph, Literal, URIRef
+from rdflib.util import from_n3
 from SPARQLWrapper import JSON, SPARQLWrapper
 import SPARQLWrapper.Wrapper as sparql_wrapper_module
 
@@ -73,13 +74,23 @@ def _configure_sparql_socks_proxy() -> None:
     _SPARQL_PROXY_CONFIGURED = True
 
 
-def _trim_iri(iri: Union[str, List[str]]) -> Union[str, List[str]]:
-    if isinstance(iri, list):
-        for i in range(len(iri)):
-            iri[i] = _trim_iri(iri[i])
-    else:
-        iri = iri.strip().lstrip("<").rstrip(">")
-    return iri
+def _uri_ref(value: Union[str, URIRef]) -> URIRef:
+    if isinstance(value, URIRef):
+        return value
+    if not isinstance(value, str):
+        raise TypeError(f"Expected str or URIRef, got {type(value)!r}.")
+
+    candidate = value.strip()
+    if candidate.startswith("<") and candidate.endswith(">"):
+        term = from_n3(candidate)
+        if not isinstance(term, URIRef):
+            raise TypeError(f"Expected IRI term, got {type(term)!r}.")
+        return term
+    return URIRef(candidate)
+
+
+def _iri_n3(value: Union[str, URIRef]) -> str:
+    return _uri_ref(value).n3()
 
 
 class QueryClient(ABC):
@@ -123,7 +134,7 @@ class QueryClient(ABC):
             node_iris = set(node_iris)
         if not node_iris:
             return result
-        query = f"""SELECT ?s ?p ?o WHERE {{VALUES ?s {{ {" ".join([f"<{_trim_iri(iri)}>" for iri in node_iris])} }} ?s ?p ?o.}}"""
+        query = f"""SELECT ?s ?p ?o WHERE {{VALUES ?s {{ {" ".join([_iri_n3(iri) for iri in node_iris])} }} ?s ?p ?o.}}"""
         response = self.query(query)
         try:
             for r in response:
@@ -156,15 +167,15 @@ class QueryClient(ABC):
         Returns:
             bool: True if the triple exists, False otherwise
         """
-        s = "?s" if s is None else f"<{_trim_iri(s)}>"
-        p = "?p" if p is None else f"<{_trim_iri(p)}>"
+        s = "?s" if s is None else _iri_n3(s)
+        p = "?p" if p is None else _iri_n3(p)
         o = (
             "?o"
             if o is None
             else (
-                f"<{_trim_iri(o)}>"
+                _iri_n3(o)
                 if data_type is None
-                else Literal(o, datatype=_trim_iri(data_type))._literal_n3()
+                else Literal(o, datatype=_uri_ref(data_type)).n3()
             )
         )
         query = f"""ASK {{{s} {p} {o}.}}"""

@@ -686,6 +686,12 @@ def _build_field_spec_type_adapter(
         raise
 
 
+@dataclass
+class _IriPullReservation:
+    ready: threading.Event
+    error: BaseException | None = None
+
+
 class KnowledgeGraph(BaseModel):
     """
     This class is used to represent a knowledge graph consists of Pydantic objects in the Python memory.
@@ -701,6 +707,7 @@ class KnowledgeGraph(BaseModel):
     ontology_lookup: ClassVar[Dict[str, Type[BaseOntology]]] = None
     class_lookup: ClassVar[Dict[str, Type[GraphBaseModel]]] = None
     property_lookup: ClassVar[Dict[str, Type[GraphBaseProperty]]] = None
+    iri_pull_reservations: ClassVar[Dict[str, _IriPullReservation]] = None
     iri_loading_in_progress: ClassVar[Dict[str, GraphBaseModel]] = None
     _registry_lock: ClassVar[Any] = threading.RLock()
 
@@ -796,6 +803,59 @@ class KnowledgeGraph(BaseModel):
                 for model_cls in cls.class_lookup.values():
                     if model_cls.object_lookup is not None:
                         model_cls.object_lookup.clear()
+
+    @classmethod
+    def _claim_iri_pull_reservation(cls, iri: str) -> tuple[bool, _IriPullReservation]:
+        """
+        Claim ownership of a top-level KG pull for one IRI.
+
+        Only the owner should perform the remote fetch. Other callers wait for
+        the owner to finish and then reuse the loaded object from the lookup.
+        """
+        with cls._registry_lock:
+            if cls.iri_pull_reservations is None:
+                cls.iri_pull_reservations = dict()
+
+            reservation = cls.iri_pull_reservations.get(iri)
+            if reservation is None:
+                reservation = _IriPullReservation(ready=threading.Event())
+                cls.iri_pull_reservations[iri] = reservation
+                return True, reservation
+            return False, reservation
+
+    @classmethod
+    def _finish_iri_pull_reservation(
+        cls,
+        iri: str,
+        reservation: _IriPullReservation,
+        error: BaseException | None = None,
+    ):
+        """
+        Publish the completion of an owned top-level KG pull.
+        """
+        with cls._registry_lock:
+            if cls.iri_pull_reservations is None:
+                cls.iri_pull_reservations = dict()
+
+            if cls.iri_pull_reservations.get(iri) is reservation:
+                reservation.error = error
+                cls.iri_pull_reservations.pop(iri, None)
+            elif error is not None and reservation.error is None:
+                reservation.error = error
+
+            reservation.ready.set()
+
+    @classmethod
+    def _wait_for_iri_pull_reservation(
+        cls, iri: str, reservation: _IriPullReservation
+    ) -> Optional[GraphBaseModel]:
+        """
+        Wait for the owner of a top-level KG pull to finish and reuse its result.
+        """
+        reservation.ready.wait()
+        if reservation.error is not None:
+            raise reservation.error
+        return cls.get_object_from_lookup(iri)
 
     @classmethod
     def _add_iri_to_loading(cls, iri_placeholder: GraphBaseModel):
@@ -2674,20 +2734,42 @@ Inherits from: GraphBaseModel
             return []
         # prepare the list to be returned
         instance_lst: List[GraphBaseModelT] = []
+        owned_iris: Set[str] = set()
+        owned_reservations: Dict[str, _IriPullReservation] = {}
+        waited_reservations: Dict[str, _IriPullReservation] = {}
 
-        # check if any of the iris are loading
-        i_loading = set()
+        # Coordinate top-level same-IRI pulls before the remote fetch starts.
+        # Typed shallow placeholders are still published later, after the
+        # concrete target class is known, so recursive cycle termination keeps
+        # its old behaviour.
         for i in iris:
             if KnowledgeGraph._is_iri_been_loading(i):
-                # for those that are loading, use string here and remove it from query
+                # Recursive callers should still see the typed shallow
+                # placeholder instead of waiting on the top-level reservation.
                 instance_lst.append(
                     cast(GraphBaseModelT, KnowledgeGraph.iri_loading_in_progress[i])
                 )
-                i_loading.add(i)
-            # else:
-            #     # for those that are not loading, indicate they are to be loaded now
-            #     KnowledgeGraph._add_iri_to_loading(i)
-        iris = iris - i_loading
+                continue
+
+            owns_reservation, reservation = KnowledgeGraph._claim_iri_pull_reservation(
+                i
+            )
+            if owns_reservation:
+                owned_iris.add(i)
+                owned_reservations[i] = reservation
+            else:
+                waited_reservations[i] = reservation
+        iris = owned_iris
+
+        if not iris:
+            for iri, reservation in waited_reservations.items():
+                loaded_inst = KnowledgeGraph._wait_for_iri_pull_reservation(
+                    iri, reservation
+                )
+                if loaded_inst is None:
+                    continue
+                instance_lst.append(cast(GraphBaseModelT, loaded_inst))
+            return instance_lst
 
         # behaviour of recursive_depth: 0 means no recursion, -1 means infinite recursion, n means n-level recursion
         flag_pull = abs(recursive_depth) > 0
@@ -2696,70 +2778,94 @@ Inherits from: GraphBaseModel
             if recursive_depth > -1
             else max(recursive_depth - 1, -1)
         )
-        # TODO what do we do with undefined properties in python class? - write a warning message or we can add them to extra_fields https://docs.pydantic.dev/latest/concepts/models/#extra-fields
-        # return format: {iri: {predicate: {object}}}
-        node_dct = query_client.get_outgoing_and_attributes(iris)
-        resolved_target_classes: Dict[str, Type[GraphBaseModel]] = {}
-        union_target_iris: Set[str] = set()
+        pending_owned_reservations = dict(owned_reservations)
 
-        for iri, props in node_dct.items():
-            target_clz = cls._resolve_target_class(iri, props)
-            resolved_target_classes[iri] = target_clz
-            for op_iri, op_dct in target_clz.get_object_properties().items():
-                spec = target_clz.get_field_spec(op_dct["field"])
-                if len(spec.object_target_classes) > 1:
-                    union_target_iris.update(set(props.get(op_iri, ())))
+        def finish_owned_iri(iri: str, error: BaseException | None = None):
+            reservation = pending_owned_reservations.pop(iri, None)
+            if reservation is not None:
+                KnowledgeGraph._finish_iri_pull_reservation(iri, reservation, error)
 
-        prefetched_target_props: Dict[str, Dict[str, Set[Any]]] = dict(node_dct)
-        missing_union_target_iris = union_target_iris - set(node_dct)
-        if missing_union_target_iris:
-            prefetched_target_props.update(
-                query_client.get_outgoing_and_attributes(missing_union_target_iris)
+        try:
+            # TODO what do we do with undefined properties in python class? - write a warning message or we can add them to extra_fields https://docs.pydantic.dev/latest/concepts/models/#extra-fields
+            # return format: {iri: {predicate: {object}}}
+            node_dct = query_client.get_outgoing_and_attributes(iris)
+            resolved_target_classes: Dict[str, Type[GraphBaseModel]] = {}
+            union_target_iris: Set[str] = set()
+
+            for iri, props in node_dct.items():
+                target_clz = cls._resolve_target_class(iri, props)
+                resolved_target_classes[iri] = target_clz
+                for op_iri, op_dct in target_clz.get_object_properties().items():
+                    spec = target_clz.get_field_spec(op_dct["field"])
+                    if len(spec.object_target_classes) > 1:
+                        union_target_iris.update(set(props.get(op_iri, ())))
+
+            prefetched_target_props: Dict[str, Dict[str, Set[Any]]] = dict(node_dct)
+            missing_union_target_iris = union_target_iris - set(node_dct)
+            if missing_union_target_iris:
+                prefetched_target_props.update(
+                    query_client.get_outgoing_and_attributes(missing_union_target_iris)
+                )
+
+            for iri in iris - set(node_dct):
+                finish_owned_iri(iri)
+
+            for iri, props in node_dct.items():
+                target_clz = resolved_target_classes[iri]
+                # Capture any real cached object before registering the loading
+                # placeholder for this IRI; after registration the lookup returns the
+                # placeholder instead of the fully-fledged instance.
+                existing_inst = KnowledgeGraph.get_object_from_lookup(iri)
+                KnowledgeGraph._add_iri_to_loading(
+                    target_clz.shallow_construct(instance_iri=iri)
+                )
+
+                try:
+                    object_properties_dict = cls._pull_object_properties(
+                        target_clz,
+                        props,
+                        query_client,
+                        recursive_depth,
+                        force_overwrite_local,
+                        flag_pull,
+                        prefetched_target_props,
+                    )
+                    data_properties_dict = cls._pull_data_properties(
+                        target_clz,
+                        iri,
+                        props,
+                        query_client,
+                    )
+                    rdfs_properties_dict = cls._pull_rdfs_properties(props)
+                    inst = cls._instantiate_or_update(
+                        target_clz,
+                        iri,
+                        existing_inst,
+                        props,
+                        object_properties_dict,
+                        data_properties_dict,
+                        rdfs_properties_dict,
+                        query_client,
+                        recursive_depth,
+                        force_overwrite_local,
+                        flag_pull,
+                    )
+                    instance_lst.append(cast(GraphBaseModelT, inst))
+                finally:
+                    KnowledgeGraph._remove_iri_from_loading(iri)
+                finish_owned_iri(iri)
+        except BaseException as exc:
+            for iri in tuple(pending_owned_reservations):
+                finish_owned_iri(iri, exc)
+            raise
+
+        for iri, reservation in waited_reservations.items():
+            loaded_inst = KnowledgeGraph._wait_for_iri_pull_reservation(
+                iri, reservation
             )
-
-        for iri, props in node_dct.items():
-            target_clz = resolved_target_classes[iri]
-            # Capture any real cached object before registering the loading
-            # placeholder for this IRI; after registration the lookup returns the
-            # placeholder instead of the fully-fledged instance.
-            existing_inst = KnowledgeGraph.get_object_from_lookup(iri)
-            KnowledgeGraph._add_iri_to_loading(
-                target_clz.shallow_construct(instance_iri=iri)
-            )
-
-            try:
-                object_properties_dict = cls._pull_object_properties(
-                    target_clz,
-                    props,
-                    query_client,
-                    recursive_depth,
-                    force_overwrite_local,
-                    flag_pull,
-                    prefetched_target_props,
-                )
-                data_properties_dict = cls._pull_data_properties(
-                    target_clz,
-                    iri,
-                    props,
-                    query_client,
-                )
-                rdfs_properties_dict = cls._pull_rdfs_properties(props)
-                inst = cls._instantiate_or_update(
-                    target_clz,
-                    iri,
-                    existing_inst,
-                    props,
-                    object_properties_dict,
-                    data_properties_dict,
-                    rdfs_properties_dict,
-                    query_client,
-                    recursive_depth,
-                    force_overwrite_local,
-                    flag_pull,
-                )
-                instance_lst.append(cast(GraphBaseModelT, inst))
-            finally:
-                KnowledgeGraph._remove_iri_from_loading(iri)
+            if loaded_inst is None:
+                continue
+            instance_lst.append(cast(GraphBaseModelT, loaded_inst))
         return instance_lst
 
     @classmethod
