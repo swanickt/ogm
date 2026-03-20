@@ -666,6 +666,12 @@ Implementation snapshot for collaborators:
   `raise_dict_mapping_unsupported_error()`. They had no production callers,
   and the live annotation/core-schema error policy already resides in
   `core.py`.
+- The `utils` surface also no longer exports the test-only
+  `parse_ndarray_annotation()` shim or an otherwise-unused module-level
+  `logger`. NDArray production paths now rely on `is_ndarray_annotation()`,
+  `_collect_ndarray_annotation_candidates()`, and
+  `validate_ndarray_shape_dtype()` instead of carrying a second public parsing
+  helper just for tests.
 - Stage 4.2 production cleanup is now also implemented in the working tree:
   `unpack_field_info()` and `unpack_computed_field_info()` no longer exist as
   public `utils` helpers, and the old private `_legacy` names have now been
