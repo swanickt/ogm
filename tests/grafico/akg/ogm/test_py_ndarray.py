@@ -16,7 +16,7 @@ from grafico.akg.ogm import (
 )
 from grafico.akg.query import RdflibClient
 import grafico.akg.ogm.utils as ogm_utils
-from pydantic import BaseModel, ValidationError, create_model, computed_field
+from pydantic import BaseModel, create_model, computed_field
 
 
 # ============================================================================
@@ -201,7 +201,7 @@ def test_shape_mismatch_on_pull():
         (s, p, RDFLiteral(tampered, datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI))
     )
     KnowledgeGraph.clear_object_lookup()
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError):
         FixedArray.pull_from_kg(inst.instance_iri, g_client)
 
 
@@ -222,7 +222,7 @@ def test_dtype_mismatch_on_pull():
         (s, p, RDFLiteral(tampered, datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI))
     )
     KnowledgeGraph.clear_object_lookup()
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError):
         FixedArray.pull_from_kg(inst.instance_iri, g_client)
 
 
@@ -243,7 +243,7 @@ def test_rank_mismatch_on_pull():
         (s, p, RDFLiteral(tampered, datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI))
     )
     KnowledgeGraph.clear_object_lookup()
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError):
         FixedArray.pull_from_kg(inst.instance_iri, g_client)
 
 
@@ -266,7 +266,7 @@ def test_shape_range_mismatch_on_pull():
         (s, p, RDFLiteral(tampered, datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI))
     )
     KnowledgeGraph.clear_object_lookup()
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError):
         RangeArray.pull_from_kg(inst.instance_iri, g_client)
 
 
@@ -289,7 +289,7 @@ def test_shape_ellipsis_mismatch_on_pull():
         (s, p, RDFLiteral(tampered, datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI))
     )
     KnowledgeGraph.clear_object_lookup()
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError):
         EllipsisArray.pull_from_kg(inst.instance_iri, g_client)
 
 

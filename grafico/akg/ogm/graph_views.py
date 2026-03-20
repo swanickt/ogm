@@ -28,10 +28,7 @@ def build_rdf_list(
 
 
 def _coerce_rdfs_term_value(term: Any) -> Any:
-    try:
-        return term.toPython()
-    except (AttributeError, TypeError, ValueError):
-        return str(term)
+    return ogm_utils._rdf_term_to_python(term)
 
 
 def _iter_rdfs_values(values: Any) -> tuple[Any, ...]:

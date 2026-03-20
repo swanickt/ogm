@@ -43,10 +43,7 @@ class FieldCodec(Protocol):
 def _iter_python_values(items: Iterable[Any]) -> list[Any]:
     values: list[Any] = []
     for item in items:
-        try:
-            values.append(item.toPython())
-        except AttributeError:
-            values.append(item)
+        values.append(ogm_utils._rdf_term_to_python(item))
     return values
 
 
@@ -134,10 +131,7 @@ class LiteralValueCodec:
     ) -> set[Any]:
         values: set[Any] = set()
         for obj in g.objects(subject, predicate):
-            try:
-                values.add(obj.toPython())
-            except AttributeError:
-                values.add(obj)
+            values.add(ogm_utils._rdf_term_to_python(obj))
         return values
 
     def encode_subject_value(
@@ -187,26 +181,23 @@ class TupleRdfListCodec:
         return tuple()
 
     def _coerce_tuple_item(self, value: Any, elem_type: Any) -> Any:
-        try:
-            if elem_type is bool:
-                if isinstance(value, bool):
-                    return value
-                if value is None:
-                    return False
-                lowered = str(value).strip().lower()
-                if lowered in ("true", "1", "yes", "y", "t"):
-                    return True
-                if lowered in ("false", "0", "no", "n", "f"):
-                    return False
-                return bool(value)
-            if elem_type is int:
-                return int(value)
-            if elem_type is float:
-                return float(value)
-            if elem_type is str or elem_type is None:
-                return str(value)
-        except (TypeError, ValueError):
-            return value
+        if elem_type is bool:
+            if isinstance(value, bool):
+                return value
+            if value is None:
+                return False
+            lowered = str(value).strip().lower()
+            if lowered in ("true", "1", "yes", "y", "t"):
+                return True
+            if lowered in ("false", "0", "no", "n", "f"):
+                return False
+            return bool(value)
+        if elem_type is int:
+            return int(value)
+        if elem_type is float:
+            return float(value)
+        if elem_type is str or elem_type is None:
+            return str(value)
         return value
 
     def _coerce_tuple_items(
@@ -247,10 +238,10 @@ class TupleRdfListCodec:
                     return self._coerce_tuple_items(
                         self.decode_list_head(graph, head), spec
                     )
-                try:
-                    return self._coerce_tuple_items((head.toPython(),), spec)
-                except AttributeError:
-                    return self._coerce_tuple_items((head,), spec)
+                return self._coerce_tuple_items(
+                    (ogm_utils._rdf_term_to_python(head),),
+                    spec,
+                )
 
         placeholder = self._tuple_placeholder(spec)
         if subject_iri is None or predicate_iri is None or query_client is None:
@@ -385,10 +376,7 @@ class TupleRdfListCodec:
             return MISSING
         if self._is_rdf_list_head(g, head):
             return self.decode_list_head(g, head)
-        try:
-            return (head.toPython(),)
-        except AttributeError:
-            return (head,)
+        return (ogm_utils._rdf_term_to_python(head),)
 
     def encode_subject_value(
         self,
@@ -410,16 +398,11 @@ class NDArrayCodec:
     ) -> Any:
         values = list(raw_values)
         if len(values) == 1 and isinstance(values[0], str):
-            try:
-                decoded = ogm_utils.decode_ndarray(values[0])
-                ogm_utils.validate_ndarray_shape_dtype(
-                    decoded, spec.ndarray_validation_targets
-                )
-                return decoded
-            except ValueError:
-                # Keep the raw JSON string when decode/validation fails so the
-                # downstream model validation still surfaces the real mismatch.
-                return values[0]
+            decoded = ogm_utils.decode_ndarray(values[0])
+            ogm_utils.validate_ndarray_shape_dtype(
+                decoded, spec.ndarray_validation_targets
+            )
+            return decoded
         return values[0] if len(values) == 1 else values
 
     def extract_subject_value(
@@ -431,13 +414,10 @@ class NDArrayCodec:
     ) -> set[Any]:
         values: set[Any] = set()
         for obj in g.objects(subject, predicate):
-            try:
-                if getattr(obj, "datatype", None) == ogm_utils.AKG_NDARRAY_DATATYPE_IRI:
-                    values.add(obj)
-                else:
-                    values.add(obj.toPython())
-            except AttributeError:
+            if getattr(obj, "datatype", None) == ogm_utils.AKG_NDARRAY_DATATYPE_IRI:
                 values.add(obj)
+            else:
+                values.add(ogm_utils._rdf_term_to_python(obj))
         return values
 
     def encode_subject_value(

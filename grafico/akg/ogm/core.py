@@ -180,10 +180,7 @@ def _field_values_equal(
     if spec is not None and spec.codec_kind == "ndarray":
         if left is None or right is None:
             return left is right
-        try:
-            return bool(np.array_equal(left, right))
-        except (TypeError, ValueError):
-            return False
+        return bool(np.array_equal(left, right))
     return left == right
 
 
@@ -3679,10 +3676,7 @@ Inherits from: GraphBaseModel
             ):
                 raw_values.append(str(obj))
                 continue
-            try:
-                raw_values.append(obj.toPython())
-            except AttributeError:
-                raw_values.append(obj)
+            raw_values.append(ogm_utils._rdf_term_to_python(obj))
 
         codec = ogm_codecs.select_field_codec(spec)
         return codec.decode_pulled_values(
@@ -3873,10 +3867,7 @@ Inherits from: GraphBaseModel
         # rdfs fields
         labels = set()
         for o in g.objects(s, RDFS.label):
-            try:
-                labels.add(o.toPython())
-            except AttributeError:
-                labels.add(str(o))
+            labels.add(ogm_utils._rdf_term_to_python(o))
         if labels:
             self.rdfs_label = labels
         else:
@@ -3884,10 +3875,7 @@ Inherits from: GraphBaseModel
 
         comments = set()
         for o in g.objects(s, RDFS.comment):
-            try:
-                comments.add(o.toPython())
-            except AttributeError:
-                comments.add(str(o))
+            comments.add(ogm_utils._rdf_term_to_python(o))
         if comments:
             self.rdfs_comment = comments
         else:

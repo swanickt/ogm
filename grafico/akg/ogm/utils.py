@@ -216,6 +216,20 @@ def _is_explicitly_empty_value(value: Any) -> bool:
         return False
 
 
+def _rdf_term_to_python(term: Any) -> Any:
+    """Convert RDFLib terms without hiding conversion failures.
+
+    Some OGM paths receive a mix of RDF terms and already-decoded Python
+    values. Plain Python values should flow through unchanged, but once a
+    value advertises `toPython()` that method becomes the conversion boundary
+    and any failure should surface immediately.
+    """
+    converter = getattr(term, "toPython", None)
+    if callable(converter):
+        return converter()
+    return term
+
+
 # TODO think about a design that stores the hashed base64? might save space for large molecules?
 # def ndarray_hash(arr) -> str:
 #     try:
