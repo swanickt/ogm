@@ -88,7 +88,6 @@ from pydantic.errors import (
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticUndefined, ValidationError
 from rdflib import BNode, Graph, Literal, URIRef
-from rdflib.collection import Collection
 from rdflib.namespace import DC, Namespace, OWL, RDF, RDFS, XSD
 from rdflib.compare import graph_diff
 from annotated_types import Ge, Gt, Le, Lt, MaxLen, MinLen
@@ -139,15 +138,6 @@ class ObjectState(enum.Enum):
     SHALLOW = "shallow"  # object exists but data not loaded
     LOADING = "loading"  # object is currently being loaded from KG
     LOADED = "loaded"  # object is fully loaded with data
-
-
-###--- Common Base URL ---###
-RDFS_BASE_URL = "http://www.w3.org/2000/01/rdf-schema#"
-RDF_BASE_URL = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
-XSD_BASE_URL = "http://www.w3.org/2001/XMLSchema#"
-OWL_BASE_URL = "http://www.w3.org/2002/07/owl#"
-UNITS_OF_MEASURE = "http://www.ontology-of-units-of-measure.org/resource/om-2/"
-W3C_TIME = "http://www.w3.org/2006/time#"
 
 
 T = TypeVar("T")
@@ -235,19 +225,6 @@ def _validated_namespace_base(url: str, *, ensure_delimiter: bool = False) -> st
     if ensure_delimiter and not candidate.endswith(("/", "#")):
         return f"{candidate}/"
     return candidate
-
-
-def _namespace_iri_from_base(base_url: str, namespace: str | None) -> str:
-    base = _validated_namespace_base(base_url)
-    if namespace is None:
-        return base
-    return str(
-        Namespace(_validated_namespace_base(base, ensure_delimiter=True))[namespace]
-    )
-
-
-def _term_namespace(namespace_iri: str) -> Namespace:
-    return Namespace(_validated_namespace_base(namespace_iri, ensure_delimiter=True))
 
 
 def _merge_constraint_metadata(*groups: list[Any]) -> list[Any]:
@@ -1071,8 +1048,18 @@ class BaseOntology(BaseModel):
         It registers the ontology to the KnowledgeGraph.
         """
         # set the namespace_iri
-        cls.namespace_iri = _namespace_iri_from_base(cls.base_url, cls.namespace)
-        cls.term_namespace = _term_namespace(cls.namespace_iri)
+        validated_base = _validated_namespace_base(cls.base_url)
+        if cls.namespace is None:
+            cls.namespace_iri = validated_base
+        else:
+            cls.namespace_iri = str(
+                Namespace(
+                    _validated_namespace_base(validated_base, ensure_delimiter=True)
+                )[cls.namespace]
+            )
+        cls.term_namespace = Namespace(
+            _validated_namespace_base(cls.namespace_iri, ensure_delimiter=True)
+        )
 
         # register the ontology to the knowledge graph
         KnowledgeGraph._register_ontology(cls)
@@ -1430,7 +1417,7 @@ class BaseOntology(BaseModel):
 class Owl(BaseOntology):
     # This is to enable TransitiveProperty so that it can be registered
     # It is not intended to be used as a standalone ontology
-    base_url: ClassVar[str] = OWL_BASE_URL
+    base_url: ClassVar[str] = str(OWL)
 
 
 class GraphBaseProperty(BaseModel):
@@ -1659,7 +1646,7 @@ class GraphBaseModel(BaseModel):
     rdfs_isDefinedBy: ClassVar[BaseOntology] = None
     """ > NOTE for all subclasses, one can just use `rdfs_isDefinedBy = MyOntology`,
         see [this discussion in Pydantic](https://github.com/pydantic/pydantic/issues/2061)"""
-    rdf_type: ClassVar[str] = OWL_BASE_URL + "Class"
+    rdf_type: ClassVar[str] = str(OWL.Class)
     """ > NOTE rdf_type is the automatically generated IRI of the class which can also be accessed at the instance level. """
     object_lookup: ClassVar[Dict[str, GraphBaseModel]] = None
     rdfs_comment_clz: ClassVar[Set[str]] = None
@@ -3057,13 +3044,9 @@ Inherits from: GraphBaseModel
                     if len(dtype_uris) == 1:
                         dtype_node = dtype_uris[0]
                     elif len(dtype_uris) > 1:
-                        bn = BNode()
-                        bn_union = BNode()
-                        # data range union
-                        g.add((bn, RDF.type, RDFS.Datatype))
-                        g.add((bn, OWL.unionOf, bn_union))
-                        Collection(g, bn_union, dtype_uris)
-                        dtype_node = bn
+                        dtype_node = ogm_utils.build_owl_union_node(
+                            g, dtype_uris, is_datatype=True
+                        )
 
                     if dtype_node is not None:
                         # Backward-compat: tests expect owl:onClass for single XSD datatype
@@ -4113,7 +4096,7 @@ class ObjectProperty(GraphBaseProperty):
         predicate_iri: The predicate IRI of the property
     """
 
-    predicate_iri: ClassVar[str] = "http://www.w3.org/2002/07/owl#ObjectProperty"
+    predicate_iri: ClassVar[str] = str(OWL.ObjectProperty)
 
     @classmethod
     def __init_subclass__(cls, **kwargs):
@@ -4218,7 +4201,7 @@ class TransitiveProperty(ObjectProperty):
     """
 
     rdfs_isDefinedBy = Owl
-    predicate_iri: ClassVar[str] = "http://www.w3.org/2002/07/owl#TransitiveProperty"
+    predicate_iri: ClassVar[str] = str(OWL.TransitiveProperty)
 
     @classmethod
     def obtain_transitive_objects(cls, instance: Union[GraphBaseModel, str]) -> Set:
@@ -4293,7 +4276,7 @@ class DatatypeProperty(GraphBaseProperty):
         predicate_iri: The predicate IRI of the property
     """
 
-    predicate_iri: ClassVar[str] = "http://www.w3.org/2002/07/owl#DatatypeProperty"
+    predicate_iri: ClassVar[str] = str(OWL.DatatypeProperty)
 
     @classmethod
     def __init_subclass__(cls, **kwargs):
