@@ -3654,7 +3654,7 @@ Inherits from: GraphBaseModel
                     if hasattr(v, "instance_iri") and isinstance(v.instance_iri, str):
                         current_iris.add(v.instance_iri)
                     elif isinstance(v, str):
-                        current_iris.add(ogm_utils.trim_iri(v))
+                        current_iris.add(str(ogm_utils.as_uri_ref(v)))
                 # cached edges from subject graph
                 subj = URIRef(self.instance_iri)
                 pred = URIRef(prop_iri)
