@@ -355,34 +355,45 @@ def test_random_arrays_encode_decode_equivalence(shape_expr, shape, dtype_name):
     assert np.allclose(m2.array, arr)
 
 
-def test_is_ndarray_annotation_positive():
+def test_analyze_annotation_detects_ndarray_positive():
     ann = NDArray[Shape["2,3"], np.float32]  # type: ignore
-    assert ogm_utils.is_ndarray_annotation(ann) is True
+    analysis = ogm_utils.analyze_annotation(ann)
+    assert analysis.is_ndarray is True
+    assert len(analysis.ndarray_validation_targets) == 1
 
 
-def test_is_ndarray_annotation_negative():
-    assert ogm_utils.is_ndarray_annotation(list[int]) is False  # type: ignore[arg-type]
+def test_analyze_annotation_ndarray_negative():
+    analysis = ogm_utils.analyze_annotation(list[int])  # type: ignore[arg-type]
+    assert analysis.is_ndarray is False
+    assert analysis.ndarray_validation_targets == ()
 
 
-def test_is_ndarray_annotation_optional_annotated_and_numpy_positive():
+def test_analyze_annotation_optional_annotated_and_numpy_positive():
     ann = Annotated[Optional[NDArray[Shape["2,3"], np.float32]], "meta"]  # type: ignore
-    assert ogm_utils.is_ndarray_annotation(ann) is True
-    assert ogm_utils.is_ndarray_annotation(np.ndarray) is True
+    annotated = ogm_utils.analyze_annotation(ann)
+    numpy_array = ogm_utils.analyze_annotation(np.ndarray)
+    assert annotated.is_ndarray is True
+    assert len(annotated.ndarray_validation_targets) == 1
+    assert numpy_array.is_ndarray is True
+    assert numpy_array.ndarray_validation_targets == ()
 
 
-def test_is_ndarray_annotation_does_not_use_repr_fallback():
+def test_analyze_annotation_ndarray_detection_does_not_use_repr_fallback():
     class FakeNdArrayLike:
         def __repr__(self) -> str:
             return "NDArray[Shape['2, 3'], <class 'numpy.float32'>]"
 
-    assert ogm_utils.is_ndarray_annotation(FakeNdArrayLike()) is False
+    analysis = ogm_utils.analyze_annotation(FakeNdArrayLike())
+    assert analysis.is_ndarray is False
+    assert analysis.ndarray_validation_targets == ()
 
 
 def test_validate_ndarray_shape_dtype_supports_annotated_pep604_optional():
     ann = Annotated[NDArray[Shape["3,2"], np.float64] | None, "meta"]  # type: ignore
     arr = np.arange(6, dtype=np.float64).reshape(3, 2)
+    validation_targets = ogm_utils.analyze_annotation(ann).ndarray_validation_targets
 
-    ogm_utils.validate_ndarray_shape_dtype(arr, ann)
+    ogm_utils.validate_ndarray_shape_dtype(arr, validation_targets)
 
 
 # ==========================================================================
@@ -392,27 +403,35 @@ def test_validate_ndarray_shape_dtype_success():
     ann = NDArray[Shape["3,2"], np.float64]  # type: ignore
     arr = np.arange(6, dtype=np.float64).reshape(3, 2)
     # Should not raise
-    ogm_utils.validate_ndarray_shape_dtype(arr, ann)
+    ogm_utils.validate_ndarray_shape_dtype(
+        arr, ogm_utils.analyze_annotation(ann).ndarray_validation_targets
+    )
 
 
 def test_validate_ndarray_shape_dtype_shape_failure():
     ann = NDArray[Shape["3,2"], np.float64]  # type: ignore
     bad_arr = np.arange(6, dtype=np.float64).reshape(2, 3)  # wrong shape
     with pytest.raises(ValueError):
-        ogm_utils.validate_ndarray_shape_dtype(bad_arr, ann)
+        ogm_utils.validate_ndarray_shape_dtype(
+            bad_arr, ogm_utils.analyze_annotation(ann).ndarray_validation_targets
+        )
 
 
 def test_validate_ndarray_shape_dtype_dtype_failure():
     ann = NDArray[Shape["3,2"], np.float64]  # type: ignore
     bad_arr = np.arange(6, dtype=np.float32).reshape(3, 2)  # wrong dtype
     with pytest.raises(ValueError):
-        ogm_utils.validate_ndarray_shape_dtype(bad_arr, ann)
+        ogm_utils.validate_ndarray_shape_dtype(
+            bad_arr, ogm_utils.analyze_annotation(ann).ndarray_validation_targets
+        )
 
 
 def test_validate_ndarray_shape_dtype_optional_annotation():
     ann = Optional[NDArray[Shape["3,2"], np.float64]]  # type: ignore
     arr = np.arange(6, dtype=np.float64).reshape(3, 2)
-    ogm_utils.validate_ndarray_shape_dtype(arr, ann)  # should pass
+    ogm_utils.validate_ndarray_shape_dtype(
+        arr, ogm_utils.analyze_annotation(ann).ndarray_validation_targets
+    )  # should pass
 
 
 def test_validate_ndarray_shape_dtype_union_annotation():
@@ -421,8 +440,9 @@ def test_validate_ndarray_shape_dtype_union_annotation():
     arr_ok = np.arange(6, dtype=np.float64).reshape(3, 2)
     arr_alt = np.arange(12, dtype=np.float32).reshape(4, 3)
     # Both should validate under different alternatives
-    ogm_utils.validate_ndarray_shape_dtype(arr_ok, ann)
-    ogm_utils.validate_ndarray_shape_dtype(arr_alt, ann)
+    validation_targets = ogm_utils.analyze_annotation(ann).ndarray_validation_targets
+    ogm_utils.validate_ndarray_shape_dtype(arr_ok, validation_targets)
+    ogm_utils.validate_ndarray_shape_dtype(arr_alt, validation_targets)
 
 
 def test_validate_ndarray_shape_dtype_pep604_union_annotation():
@@ -430,13 +450,15 @@ def test_validate_ndarray_shape_dtype_pep604_union_annotation():
     bad_arr = np.arange(6, dtype=np.float32).reshape(2, 3)
 
     with pytest.raises(ValueError):
-        ogm_utils.validate_ndarray_shape_dtype(bad_arr, ann)
+        ogm_utils.validate_ndarray_shape_dtype(
+            bad_arr, ogm_utils.analyze_annotation(ann).ndarray_validation_targets
+        )
 
 
 def test_validate_ndarray_shape_dtype_non_ndarray_skip():
     # Passing a non-NDArray annotation should silently no-op
     arr = np.arange(6)
-    ogm_utils.validate_ndarray_shape_dtype(arr, int)  # should not raise
+    ogm_utils.validate_ndarray_shape_dtype(arr, ())  # should not raise
 
 
 # ==========================================================================

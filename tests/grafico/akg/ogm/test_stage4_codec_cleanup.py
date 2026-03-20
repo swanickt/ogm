@@ -28,7 +28,7 @@ def _tuple_field_spec_for_test():
         property_kind="data",
         property_cls=None,
         object_target_classes=(),
-        ndarray_annotation=None,
+        ndarray_validation_targets=(),
         is_computed=False,
         is_optional=False,
         container_origin=tuple,
@@ -50,7 +50,7 @@ def _object_field_spec_for_test():
         property_kind="object",
         property_cls=None,
         object_target_classes=(),
-        ndarray_annotation=None,
+        ndarray_validation_targets=(),
         is_computed=False,
         is_optional=False,
         container_origin=list,
@@ -72,7 +72,7 @@ def _literal_field_spec_for_test():
         property_kind="data",
         property_cls=None,
         object_target_classes=(),
-        ndarray_annotation=None,
+        ndarray_validation_targets=(),
         is_computed=False,
         is_optional=False,
         container_origin=set,
@@ -94,7 +94,7 @@ def _ndarray_field_spec_for_test():
         property_kind="data",
         property_cls=None,
         object_target_classes=(),
-        ndarray_annotation=object(),
+        ndarray_validation_targets=("cached-target",),
         is_computed=False,
         is_optional=False,
         container_origin=None,
@@ -199,6 +199,28 @@ def test_stage43b2_literal_codec_extract_uses_graph_objects(monkeypatch):
 
     assert extracted == {"alpha", "beta"}
     assert calls == [(subject, predicate, False)]
+
+
+def test_stage43b2_ndarray_codec_validates_with_cached_targets(monkeypatch):
+    calls: list[tuple[object, tuple[object, ...]]] = []
+
+    def fake_validate(decoded, validation_targets):
+        calls.append((decoded, tuple(validation_targets)))
+
+    monkeypatch.setattr(ogm_utils, "validate_ndarray_shape_dtype", fake_validate)
+
+    arr = Literal(
+        ogm_utils.encode_ndarray(__import__("numpy").arange(6).reshape(2, 3)),
+        datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI,
+    )
+
+    result = NDArrayCodec().decode_pulled_values(
+        _ndarray_field_spec_for_test(),
+        [str(arr)],
+    )
+
+    assert result.shape == (2, 3)
+    assert calls == [(result, ("cached-target",))]
 
 
 def test_stage43b2_ndarray_codec_extract_uses_graph_objects(monkeypatch):

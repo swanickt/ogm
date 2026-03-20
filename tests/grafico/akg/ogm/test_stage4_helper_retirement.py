@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Annotated, get_args, get_origin
 
 import numpy as np
-import pytest
 from numpydantic import NDArray, Shape
 from pydantic import Field
 
@@ -40,6 +39,7 @@ def test_stage4_unused_container_error_helpers_removed_from_utils():
 
 def test_stage4_test_only_ndarray_parser_and_logger_removed_from_utils():
     assert not hasattr(ogm_utils, "parse_ndarray_annotation")
+    assert not hasattr(ogm_utils, "is_ndarray_annotation")
     assert not hasattr(ogm_utils, "logger")
 
 
@@ -58,14 +58,11 @@ def test_stage4_annotation_analysis_derives_element_type_without_unwrap_helper()
     assert get_args(analysis.element_type)[0] is int
 
 
-def test_stage4_annotation_analysis_derives_ndarray_flag_without_public_helper(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(ogm_utils, "is_ndarray_annotation", _raise_if_called)
-
+def test_stage4_annotation_analysis_derives_ndarray_targets_internally():
     analysis = ogm_utils.analyze_annotation(
         Annotated[NDArray[Shape["2,3"], np.float32] | None, "meta"]  # type: ignore[valid-type]
     )
 
     assert analysis.is_optional is True
     assert analysis.is_ndarray is True
+    assert len(analysis.ndarray_validation_targets) == 1

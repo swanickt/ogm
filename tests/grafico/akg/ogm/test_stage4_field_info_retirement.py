@@ -113,9 +113,10 @@ def test_stage42_field_spec_exposes_stable_shape_without_annotation_analysis():
     assert "python_type" not in type(spec).__dataclass_fields__
     assert "element_annotation" not in type(spec).__dataclass_fields__
     assert "union_member_annotations" not in type(spec).__dataclass_fields__
+    assert "ndarray_annotation" not in type(spec).__dataclass_fields__
     assert spec.is_container is True
     assert spec.codec_kind == "object"
-    assert spec.ndarray_annotation is None
+    assert spec.ndarray_validation_targets == ()
     assert spec.container_origin is list
     assert spec.tuple_element_type is None
     assert spec.object_target_cls is Stage42Node
@@ -128,9 +129,10 @@ def test_stage42_field_spec_exposes_stable_shape_without_annotation_analysis():
     assert not hasattr(union_spec, "python_type")
     assert "element_annotation" not in type(union_spec).__dataclass_fields__
     assert "union_member_annotations" not in type(union_spec).__dataclass_fields__
+    assert "ndarray_annotation" not in type(union_spec).__dataclass_fields__
     assert union_spec.is_container is False
     assert union_spec.codec_kind == "literal"
-    assert union_spec.ndarray_annotation is None
+    assert union_spec.ndarray_validation_targets == ()
     assert union_spec.tuple_element_type is None
     assert union_spec.data_range_datatype_iris == (
         str(XSD.string),
@@ -231,3 +233,9 @@ def test_stage42_field_spec_builder_no_longer_reunwraps_annotation_outputs():
 
     assert "_unwrap_container_element_type" not in build_source
     assert "_unwrap_container_element_type" not in normalize_source
+
+
+def test_stage42_core_schema_translator_no_longer_uses_public_ndarray_helper():
+    source = inspect.getsource(ogm_core._translate_core_schema_node)
+
+    assert "is_ndarray_annotation" not in source

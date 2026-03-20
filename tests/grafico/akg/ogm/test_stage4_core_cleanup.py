@@ -118,7 +118,7 @@ def _object_field_spec_for_test(
         property_kind="object",
         property_cls=Stage43b2ChildProp,
         object_target_classes=(Stage43b2CoreNode,),
-        ndarray_annotation=None,
+        ndarray_validation_targets=(),
         is_computed=False,
         is_optional=False,
         container_origin=resolved_container_origin,
