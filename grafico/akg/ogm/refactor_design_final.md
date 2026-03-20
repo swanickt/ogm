@@ -2041,6 +2041,22 @@ Expected end state:
   Python-type-to-XSD rediscovery to decide whether a restriction can be
   exported.
 
+Implementation status (2026-03-20):
+
+- The export loop now starts from `get_field_specs()` and looks up parent
+  declarations through `_select_parent_override_spec()` rather than directly
+  re-reading `__irirefs__`, `model_fields`, and `resolved_value_type`.
+- Override targets now come from `ResolvedFieldSpec.object_target_classes` or
+  `ResolvedFieldSpec.data_range_datatype_iris`, and multi-target overrides go
+  through `ogm_utils.build_owl_union_node(...)` for both object and datatype
+  paths.
+- `hasattr(current_type, "rdf_type")` and `cast_python_to_xsd(...)` are gone
+  from this export path, so datatype overrides now emit
+  `owl:allValuesFrom` restrictions instead of being silently skipped.
+- Restriction emission and property-range minimization now live in small helper
+  methods; the remaining optional cleanup is to extract the child/parent
+  pairing loop itself if later edits show that it still carries too much policy.
+
 ---
 
 ## 10. Provenance
