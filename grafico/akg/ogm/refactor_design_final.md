@@ -685,10 +685,14 @@ annotation inspection. The highest-risk silent-swallow paths are now:
 The same audit also established what should *not* be treated as fail-fast
 targets for this slice:
 
-- RDFLib term-coercion fallbacks in `graph_views.py` and `codecs.py`
-  that only replace `term.toPython()` with the raw term or `str(term)`.
 - Cleanup/retry boundaries that re-raise after resource cleanup or after the
   retry budget is exhausted.
+
+Resolution update (2026-03-20): once the model-build/cache/export boundaries
+were tightened, RDF term conversion fallback was promoted into the same
+fail-fast wave. The remaining `term.toPython()` catch-and-downgrade paths
+proved to be ordinary local data-shaping code, not a justified recovery
+boundary.
 
 Required execution order for the next fail-fast cleanup slice:
 
@@ -754,6 +758,21 @@ Targeted TDD coverage for the fail-fast slice should lock:
   `ImportError` as ignorable. `numpy` is a declared dependency, so a missing
   import now surfaces as an environment/setup failure instead of silently
   downgrading ndarray export to plain literals.
+- **Phase D9 landed:** RDF term conversion is now fail-fast across
+  `graph_views.py`, `codecs.py`, and the local graph-apply/decode paths in
+  `core.py`. A new shared helper, `utils._rdf_term_to_python()`, keeps the
+  mixed-input policy explicit: plain Python values pass through unchanged, but
+  once a value exposes `toPython()` that conversion boundary is trusted and any
+  `toPython()` failure surfaces directly instead of degrading to the raw term
+  or `str(term)`.
+- **Phase D10 landed:** the remaining late-validation fallbacks are gone from
+  tuple/ndarray/data diff hot paths. `NDArrayCodec.decode_pulled_values()`
+  no longer returns the raw JSON payload on decode/validation failure,
+  `TupleRdfListCodec._coerce_tuple_item()` no longer returns the original
+  invalid value on cast errors, and `_field_values_equal()` no longer converts
+  `np.array_equal(...)` failures into a fake "not equal" result. Invalid local
+  NDArray payloads now fail at the codec boundary with `ValueError` instead of
+  being deferred to later model validation.
 
 Validation snapshot for the fail-fast slice:
 
@@ -764,6 +783,8 @@ Validation snapshot for the fail-fast slice:
 - `uv run pytest -q tests/grafico/akg/ogm/test_stage4_helper_retirement.py tests/grafico/akg/ogm/test_stage4_core_cleanup.py tests/grafico/akg/ogm/test_stage4_codec_cleanup.py tests/grafico/akg/ogm/test_stage4_rdflib_refactor_cleanup.py`
 - `uv run pytest -q tests/grafico/akg/ogm/test_py_ndarray.py -k "analyze_annotation"`
 - `uv run pytest -q tests/grafico/akg/ogm/test_ogm.py::test_push_to_kg_fresh tests/grafico/akg/ogm/test_ogm.py::test_push_to_kg_update`
+- `uv run pytest -q tests/grafico/akg/ogm/test_stage4_codec_cleanup.py tests/grafico/akg/ogm/test_stage4_graph_views_cleanup.py tests/grafico/akg/ogm/test_stage4_core_cleanup.py`
+- `uv run pytest -q tests/grafico/akg/ogm/test_stage2_codecs.py tests/grafico/akg/ogm/test_stage2_pull_codecs.py tests/grafico/akg/ogm/test_py_ndarray.py`
 
 ### 4.6 `to_set()` Simplification — Completed
 
