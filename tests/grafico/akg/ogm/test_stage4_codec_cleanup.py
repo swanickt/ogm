@@ -28,6 +28,11 @@ class _AmbiguousTruthinessObject(_DummyObject):
         raise ValueError("ambiguous truthiness")
 
 
+class _BrokenTerm:
+    def toPython(self) -> object:
+        raise ValueError("boom")
+
+
 def _tuple_field_spec_for_test():
     return ResolvedFieldSpec(
         field_name="coords",
@@ -249,6 +254,14 @@ def test_stage43b2_ndarray_codec_validates_with_cached_targets(monkeypatch):
     assert calls == [(result, ("cached-target",))]
 
 
+def test_stage43b2_ndarray_codec_decode_surfaces_invalid_payload_errors():
+    with pytest.raises(ValueError, match="Invalid NDArray JSON"):
+        NDArrayCodec().decode_pulled_values(
+            _ndarray_field_spec_for_test(),
+            ["not-json"],
+        )
+
+
 def test_stage43b2_ndarray_codec_extract_uses_graph_objects(monkeypatch):
     g = Graph()
     subject = URIRef("https://example.org/stage43b2_codec/subject")
@@ -279,6 +292,14 @@ def test_stage43b2_ndarray_codec_extract_uses_graph_objects(monkeypatch):
     assert calls == [(subject, predicate, False)]
 
 
+def test_stage43b2_literal_codec_decode_surfaces_term_conversion_errors():
+    with pytest.raises(ValueError, match="boom"):
+        LiteralValueCodec().decode_pulled_values(
+            _literal_field_spec_for_test(),
+            [_BrokenTerm()],
+        )
+
+
 def test_stage43b2_ndarray_codec_encode_surfaces_numpy_import_errors(monkeypatch):
     subject = URIRef("https://example.org/stage43b2_codec/subject")
     predicate = URIRef("https://example.org/stage43b2_codec/predicate")
@@ -299,6 +320,11 @@ def test_stage43b2_ndarray_codec_encode_surfaces_numpy_import_errors(monkeypatch
             _ndarray_field_spec_for_test(),
             "not-an-array",
         )
+
+
+def test_stage43b2_tuple_codec_item_coercion_surfaces_invalid_casts():
+    with pytest.raises(ValueError, match="invalid literal"):
+        TupleRdfListCodec()._coerce_tuple_item("not-an-int", int)
 
 
 def test_stage43b2_tuple_codec_local_pull_uses_graph_value_and_items(monkeypatch):
@@ -345,6 +371,39 @@ def test_stage43b2_tuple_codec_local_pull_uses_graph_value_and_items(monkeypatch
     assert (subject, predicate, None) in value_calls
     assert (head, RDF.first, None) in value_calls
     assert (head, RDF.rest, None) in value_calls
+
+
+def test_stage43b2_tuple_codec_local_pull_surfaces_term_conversion_errors(
+    monkeypatch,
+):
+    g = Graph()
+    subject = URIRef("https://example.org/stage43b2_codec/subject")
+    predicate = URIRef("https://example.org/stage43b2_codec/predicate")
+    broken = _BrokenTerm()
+
+    def wrapped_value(
+        subject=None,
+        predicate=RDF.value,
+        object=None,
+        default=None,
+        any=True,
+    ):
+        if subject == URIRef(
+            "https://example.org/stage43b2_codec/subject"
+        ) and predicate == URIRef("https://example.org/stage43b2_codec/predicate"):
+            return broken
+        return None
+
+    monkeypatch.setattr(g, "value", wrapped_value)
+
+    with pytest.raises(ValueError, match="boom"):
+        TupleRdfListCodec().decode_pulled_values(
+            _tuple_field_spec_for_test(),
+            (),
+            subject_iri=str(subject),
+            predicate_iri=str(predicate),
+            query_client=type("Client", (), {"store": g})(),
+        )
 
 
 def test_stage43b2_tuple_codec_extract_uses_graph_value_and_items(monkeypatch):

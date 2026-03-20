@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 from typing import ClassVar
 
+import pytest
 from rdflib import BNode, Literal, URIRef
 from rdflib.namespace import RDF, RDFS
 
@@ -13,6 +14,11 @@ from grafico.akg.ogm import BaseOntology
 class Stage43b2GraphViewsOntology(BaseOntology):
     base_url: ClassVar[str] = "https://example.org/"
     namespace: ClassVar[str] = "stage43b2_graph_views"
+
+
+class _BrokenTerm:
+    def toPython(self) -> object:
+        raise ValueError("boom")
 
 
 def test_stage43b2_graph_views_rdfs_values_do_not_use_to_set():
@@ -77,6 +83,28 @@ def test_stage43b2_graph_views_extract_rdfs_values_uses_graph_objects(monkeypatc
         (subject, RDFS.label, False),
         (subject, RDFS.comment, False),
     ]
+
+
+def test_stage43b2_graph_views_extract_rdfs_values_propagates_term_errors(
+    monkeypatch,
+):
+    g = ogm_graph_views.Graph()
+
+    def wrapped(subject=None, predicate=None, unique=False):
+        if predicate == RDFS.label:
+            yield _BrokenTerm()
+            return
+        if False:
+            yield None
+
+    monkeypatch.setattr(g, "objects", wrapped)
+
+    with pytest.raises(ValueError, match="boom"):
+        ogm_graph_views.extract_field_values_from_subject_graph(
+            g,
+            "https://example.org/stage43b2_graph_views/node",
+            {},
+        )
 
 
 def test_stage43b2_scope_graph_for_depth_uses_predicate_objects(monkeypatch):

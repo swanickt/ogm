@@ -128,6 +128,11 @@ class _AmbiguousTruthiness:
         raise ValueError("ambiguous truthiness")
 
 
+class _BrokenTerm:
+    def toPython(self) -> object:
+        raise ValueError("boom")
+
+
 @Stage43b2CoreOntology.irirefs()
 class Stage43b2OverrideParentTarget(GraphBaseModel):
     pass
@@ -173,6 +178,28 @@ def _object_field_spec_for_test(
         data_range_datatype_iris=(),
         codec_kind="object",
         type_adapter=type_adapter,
+    )
+
+
+def _ndarray_field_spec_for_test():
+    return ResolvedFieldSpec(
+        field_name="array",
+        property_iri="https://example.org/stage43b2_core/array",
+        property_kind="data",
+        property_cls=None,
+        object_target_classes=(),
+        ndarray_validation_targets=("cached-target",),
+        is_computed=False,
+        is_optional=False,
+        container_origin=None,
+        tuple_element_type=None,
+        resolved_value_type=object,
+        cardinality_min=0,
+        cardinality_max=1,
+        constraint_metadata=(),
+        data_range_datatype_iris=(),
+        codec_kind="ndarray",
+        type_adapter=None,
     )
 
 
@@ -252,6 +279,22 @@ def test_stage43b2_iter_data_property_values_keep_ambiguous_truthiness_singleton
     value = _AmbiguousTruthiness()
 
     assert ogm_core._iter_data_property_values(value) == (value,)
+
+
+def test_stage43b2_field_values_equal_surfaces_ndarray_comparison_failures(
+    monkeypatch,
+):
+    def wrapped(_left, _right):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(ogm_core.np, "array_equal", wrapped)
+
+    with pytest.raises(ValueError, match="boom"):
+        ogm_core._field_values_equal(
+            object(),
+            object(),
+            spec=_ndarray_field_spec_for_test(),
+        )
 
 
 def test_stage43b2_shape_object_property_value_surfaces_validation_errors():
@@ -636,6 +679,25 @@ def test_stage43b2_apply_subject_graph_rdfs_values_use_graph_objects(monkeypatch
         (subject, RDFS.label, False),
         (subject, RDFS.comment, False),
     ]
+
+
+def test_stage43b2_apply_subject_graph_rdfs_values_propagate_term_errors(
+    monkeypatch,
+):
+    inst = Stage43b2RdfsOnlyModel()
+    g = Graph()
+
+    def wrapped(subject=None, predicate=None, unique=False):
+        if predicate == RDFS.label:
+            yield _BrokenTerm()
+            return
+        if False:
+            yield None
+
+    monkeypatch.setattr(g, "objects", wrapped)
+
+    with pytest.raises(ValueError, match="boom"):
+        inst._apply_subject_graph_to_local(g, flag_connect_object=False)
 
 
 def test_stage43b2_union_export_uses_shared_union_builder(monkeypatch):
