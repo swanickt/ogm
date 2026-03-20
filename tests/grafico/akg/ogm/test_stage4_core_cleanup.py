@@ -5,7 +5,6 @@ from typing import ClassVar
 
 import pytest
 from pydantic import PrivateAttr, TypeAdapter, computed_field
-from rdflib.collection import Collection as RdflibCollection
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import OWL, RDF, RDFS
 
@@ -492,22 +491,28 @@ def test_stage43b2_apply_subject_graph_rdfs_values_use_graph_objects(monkeypatch
     ]
 
 
-def test_stage43b2_union_export_uses_rdflib_collection(monkeypatch):
-    calls = {"count": 0}
-    original = getattr(ogm_core, "Collection", RdflibCollection)
+def test_stage43b2_union_export_uses_shared_union_builder(monkeypatch):
+    calls = []
+    original = ogm_utils.build_owl_union_node
 
-    def wrapped(graph, uri, seq):
-        calls["count"] += 1
-        return original(graph, uri, seq)
+    def wrapped(g, items, *, is_datatype=False):
+        calls.append((tuple(items), is_datatype))
+        return original(g, items, is_datatype=is_datatype)
 
-    monkeypatch.setattr(ogm_core, "Collection", wrapped, raising=False)
+    monkeypatch.setattr(ogm_utils, "build_owl_union_node", wrapped)
 
-    g = Stage43b2CoreOntology.export_to_graph()
-    range_node = g.value(URIRef(Stage43b2UnionProp.predicate_iri), RDFS.range)
-    union_list = g.value(range_node, OWL.unionOf)
+    g = Stage43b2UnionModel._export_to_owl(Graph())
+    restriction = g.value(URIRef(Stage43b2UnionModel.rdf_type), RDFS.subClassOf)
+    union_node = g.value(restriction, OWL.onDataRange)
+    expected_datatypes = {
+        URIRef(iri)
+        for iri in Stage43b2UnionModel.get_field_spec("value").data_range_datatype_iris
+    }
 
-    assert calls["count"] == 1
-    assert union_list is not None
+    assert len(calls) == 1
+    assert calls[0][1] is True
+    assert set(calls[0][0]) == expected_datatypes
+    assert union_node is not None
 
 
 def test_stage43b2_apply_subject_graph_propagates_computed_setter_errors():

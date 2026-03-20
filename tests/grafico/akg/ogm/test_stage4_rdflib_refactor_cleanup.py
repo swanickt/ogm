@@ -32,6 +32,16 @@ class Stage43cDatatypeProperty(DatatypeProperty):
     rdfs_isDefinedBy = Stage43cRdflibOntology
 
 
+Stage43cUnionProp = DatatypeProperty.create_from_base(
+    "Stage43cUnionProp", Stage43cRdflibOntology
+)
+
+
+@Stage43cRdflibOntology.irirefs(value=Stage43cUnionProp)
+class Stage43cUnionNode(GraphBaseModel):
+    value: str | int | bool
+
+
 def test_stage43c_utils_retire_redundant_namespace_and_literal_helpers():
     assert not hasattr(ogm_utils, "make_literal")
     assert not hasattr(ogm_utils, "check_valid_url")
@@ -43,7 +53,15 @@ def test_stage43c_utils_retire_redundant_namespace_and_literal_helpers():
 def test_stage43c_registration_uses_rdflib_namespace_primitives():
     term_namespace = Namespace(f"{Stage43cRdflibOntology.namespace_iri}/")
 
+    assert not hasattr(ogm_core, "_namespace_iri_from_base")
+    assert not hasattr(ogm_core, "_term_namespace")
     assert "construct_namespace_iri" not in inspect.getsource(
+        ogm_core.BaseOntology.__pydantic_init_subclass__
+    )
+    assert "_namespace_iri_from_base" not in inspect.getsource(
+        ogm_core.BaseOntology.__pydantic_init_subclass__
+    )
+    assert "_term_namespace" not in inspect.getsource(
         ogm_core.BaseOntology.__pydantic_init_subclass__
     )
     assert "construct_rdf_type" not in inspect.getsource(
@@ -64,6 +82,44 @@ def test_stage43c_registration_uses_rdflib_namespace_primitives():
         term_namespace["stage43cDatatypeProperty"]
     )
     assert Stage43cNode().instance_iri.startswith(f"{Stage43cNode.rdf_type}_")
+
+
+def test_stage43c_builtin_owl_terms_use_rdflib_namespace_terms():
+    assert not hasattr(ogm_core, "RDFS_BASE_URL")
+    assert not hasattr(ogm_core, "RDF_BASE_URL")
+    assert not hasattr(ogm_core, "XSD_BASE_URL")
+    assert not hasattr(ogm_core, "OWL_BASE_URL")
+    assert ogm_core.Owl.base_url == str(ogm_core.OWL)
+    assert ogm_core.GraphBaseModel.rdf_type == str(ogm_core.OWL.Class)
+    assert ogm_core.ObjectProperty.predicate_iri == str(ogm_core.OWL.ObjectProperty)
+    assert ogm_core.TransitiveProperty.predicate_iri == str(
+        ogm_core.OWL.TransitiveProperty
+    )
+    assert ogm_core.DatatypeProperty.predicate_iri == str(ogm_core.OWL.DatatypeProperty)
+
+
+def test_stage43c_model_export_uses_shared_union_builder(monkeypatch):
+    calls = []
+    original = ogm_utils.build_owl_union_node
+
+    def wrapped(g, items, *, is_datatype=False):
+        calls.append((tuple(items), is_datatype))
+        return original(g, items, is_datatype=is_datatype)
+
+    monkeypatch.setattr(ogm_utils, "build_owl_union_node", wrapped)
+
+    g = Stage43cUnionNode._export_to_owl(Graph())
+    restriction = g.value(URIRef(Stage43cUnionNode.rdf_type), ogm_core.RDFS.subClassOf)
+    union_node = g.value(restriction, ogm_core.OWL.onDataRange)
+    expected_datatypes = {
+        URIRef(iri)
+        for iri in Stage43cUnionNode.get_field_spec("value").data_range_datatype_iris
+    }
+
+    assert len(calls) == 1
+    assert calls[0][1] is True
+    assert set(calls[0][0]) == expected_datatypes
+    assert union_node is not None
 
 
 def test_stage43c_scope_graph_for_depth_uses_graph_cbd(monkeypatch):
