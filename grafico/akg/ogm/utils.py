@@ -34,7 +34,6 @@ from rdflib.collection import Collection  # type: ignore
 from pydantic import BaseModel
 
 from grafico.akg.ogm.exceptions import (
-    FieldProcessingError,
     UnsupportedFieldTypeError,
 )
 
@@ -83,33 +82,6 @@ def process_literal_annotation(
             "Literal must be homogeneous of str/int/float/bool",
         )
     return base_type, EnumConstraint(allowed)
-
-
-# ---------------------------------------------------------------------------
-# Unified helpers for container-related error messages
-# ---------------------------------------------------------------------------
-
-
-def raise_unparameterised_container_error(field_name: str, annotation: Any) -> None:
-    """Raise a consistent error for bare container types like list/set/tuple/dict."""
-    raise FieldProcessingError(
-        f"Unparameterised container type for field (name: {field_name}, annotation: {annotation}) in OGM. "
-        "If it's a built-in container type (e.g. `list`, `set`, etc.), please consider adding a type hint like `list[int]`, `set[str]`, etc."
-    )
-
-
-def raise_container_generic_alias_error(field_name: str, annotation: Any) -> None:
-    """Raise an error for unsupported bare typing aliases like Tuple, List, Set, Dict without parameters."""
-    raise FieldProcessingError(
-        f"Unsupported type as annotation for field (name: {field_name}, annotation: {annotation}) in OGM. "
-        "If it's a container type (e.g. `Tuple`, `List`, `Set`, `Dict`, etc.), please consider adding a type hint like `List[int]`, `Set[str]`, etc."
-    )
-
-
-def raise_dict_mapping_unsupported_error(field_name: str, annotation: Any) -> None:
-    """Raise a consistent error for Mapping/Dict container annotations which are currently unsupported."""
-    # Preserve the original exception type to avoid breaking callers/tests
-    raise UnsupportedFieldTypeError(field_name, annotation, "dict type")
 
 
 def make_literal(
