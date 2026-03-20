@@ -491,61 +491,6 @@ def build_owl_union_node(
 
 
 # ----------------------------------------------------------------------------
-# Minimal shared type helpers to reduce boilerplate in core
-# ----------------------------------------------------------------------------
-
-
-def _unwrap_container_element_type(tp: Any) -> Any:
-    """Return the element type T from common container annotations, else the type itself.
-
-    Handles:
-    - List[T], Set[T], FrozenSet[T]
-    - Tuple[T, ...] and homogeneous fixed-length Tuple[T, T, ...] -> T
-    - Optional[Container[T]] / Union[Container[T], None] -> T
-    - Annotated[<above>, ...] -> unwraps and recurses
-
-    If no element type can be determined, returns the input type unchanged.
-    """
-    try:
-        # Unwrap Annotated[...] first
-        if get_origin(tp) is Annotated:
-            args = get_args(tp)
-            if args:
-                return _unwrap_container_element_type(args[0])
-
-        origin = get_origin(tp)
-        args = get_args(tp) or ()
-
-        if origin in (list, set, frozenset):
-            return args[0] if args else tp
-
-        if origin is tuple:
-            if len(args) == 2 and args[1] is Ellipsis:
-                return args[0]
-            if len(args) >= 1:
-                # Assume homogeneous tuple and use first arg
-                return args[0]
-            return tp
-
-        if origin is Union:
-            # Prefer a container alternative if present; otherwise first non-None
-            non_none = [a for a in args if a is not type(None)]
-            if not non_none:
-                return tp
-            # Try to find a container among non-none args
-            for alt in non_none:
-                alt_origin = get_origin(alt)
-                if alt_origin in (list, set, frozenset, tuple):
-                    return _unwrap_container_element_type(alt)
-            # Otherwise, fall back to unwrapping the first alternative
-            return _unwrap_container_element_type(non_none[0])
-
-        return tp
-    except (AttributeError, TypeError, ValueError):
-        return tp
-
-
-# ----------------------------------------------------------------------------
 # Small, central annotation analyzer to reduce container vs scalar branching
 # ----------------------------------------------------------------------------
 
@@ -570,22 +515,6 @@ class AnnotationAnalysis(BaseModel):
     union_args: Tuple[Any, ...]
     is_ndarray: bool
     object_target_types: Tuple[type[Any], ...]
-
-
-def _annotation_element_type(tp: Any) -> Any:
-    origin = get_origin(tp)
-    args = tuple(get_args(tp) or ())
-
-    if origin in (list, set, frozenset):
-        return args[0] if args else tp
-
-    if origin is tuple:
-        if len(args) == 2 and args[1] is Ellipsis:
-            return args[0]
-        if args:
-            return args[0]
-
-    return tp
 
 
 def analyze_annotation(ann: Any) -> AnnotationAnalysis:
@@ -676,7 +605,18 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
         chosen_origin = get_origin(chosen)
         is_container = chosen_origin in (list, set, frozenset, tuple)
         container_origin = chosen_origin if is_container else None
-        element_type = _annotation_element_type(chosen)
+        chosen_args = tuple(get_args(chosen) or ())
+        if chosen_origin in (list, set, frozenset):
+            element_type = chosen_args[0] if chosen_args else chosen
+        elif chosen_origin is tuple:
+            if len(chosen_args) == 2 and chosen_args[1] is Ellipsis:
+                element_type = chosen_args[0]
+            elif chosen_args:
+                element_type = chosen_args[0]
+            else:
+                element_type = chosen
+        else:
+            element_type = chosen
 
         # If no top-level union was found but the container's element type is a Union
         # (e.g., list[Union[X, Z]]), treat those union members as union_args for analysis.
