@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import uuid
 import warnings
 from typing import Annotated, ClassVar, ForwardRef, List, Optional, Set
@@ -1912,6 +1913,102 @@ def test_pull_circular_graph_pattern(initialise_sparql_client):
     assert circ2_ref.instance_iri == circ2.instance_iri
     assert isinstance(circ2_ref, Circ2)  # should be an object, not a string
     assert repr(circ2_ref) == repr(circ2)  # should be the same object
+
+
+def test_pull_same_iri_concurrent_calls_share_loaded_object(
+    initialise_sparql_client, monkeypatch
+):
+    KnowledgeGraph.clear_object_lookup()
+    if KnowledgeGraph.iri_loading_in_progress is not None:
+        KnowledgeGraph.iri_loading_in_progress.clear()
+
+    g = Graph()
+    iri_circ_1 = f"https://{str(uuid.uuid4())}"
+    iri_circ_2 = f"https://{str(uuid.uuid4())}"
+    g.add((URIRef(iri_circ_1), RDF.type, URIRef(Circ1.rdf_type)))
+    g.add((URIRef(iri_circ_1), URIRef(C1C2.predicate_iri), URIRef(iri_circ_2)))
+    g.add((URIRef(iri_circ_2), RDF.type, URIRef(Circ2.rdf_type)))
+    g.add((URIRef(iri_circ_2), URIRef(C2C1.predicate_iri), URIRef(iri_circ_1)))
+
+    base_client = initialise_sparql_client
+    base_client.upload(g)
+
+    root_query_started = threading.Event()
+    second_root_query_waiting = threading.Event()
+    allow_second_root_query = threading.Event()
+    root_placeholder_registered = threading.Event()
+
+    class CoordinatedClient:
+        def __init__(self, inner):
+            self.inner = inner
+            self._root_query_calls = 0
+            self._lock = threading.Lock()
+
+        def get_outgoing_and_attributes(self, iris):
+            iris = set(iris)
+            if iris == {iri_circ_2}:
+                with self._lock:
+                    self._root_query_calls += 1
+                    call_index = self._root_query_calls
+                if call_index == 1:
+                    root_query_started.set()
+                    time.sleep(0.05)
+                elif call_index == 2:
+                    second_root_query_waiting.set()
+                    assert allow_second_root_query.wait(timeout=1)
+            return self.inner.get_outgoing_and_attributes(iris)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    coordinated_client = CoordinatedClient(base_client)
+    original_add = KnowledgeGraph._add_iri_to_loading.__func__
+
+    def pause_owner_after_publishing_placeholder(cls, iri_placeholder):
+        original_add(cls, iri_placeholder)
+        if iri_placeholder.instance_iri != iri_circ_2:
+            return
+        if root_placeholder_registered.is_set():
+            return
+        root_placeholder_registered.set()
+        assert second_root_query_waiting.wait(timeout=1)
+        allow_second_root_query.set()
+        # Keep the owner inside pull_from_kg() after publishing the shallow
+        # placeholder so the concurrent caller can observe the current race.
+        time.sleep(0.2)
+
+    monkeypatch.setattr(
+        KnowledgeGraph,
+        "_add_iri_to_loading",
+        classmethod(pause_owner_after_publishing_placeholder),
+    )
+
+    results = []
+    errors = []
+
+    def worker(label):
+        try:
+            obj = Circ2.pull_from_kg([iri_circ_2], coordinated_client, -1)[0]
+            results.append((label, id(obj), obj.is_loaded(), len(obj.c2c1)))
+        except Exception as exc:
+            errors.append((label, type(exc).__name__, str(exc)))
+
+    thread_a = threading.Thread(target=worker, args=("A",))
+    thread_b = threading.Thread(target=worker, args=("B",))
+    thread_a.start()
+    assert root_query_started.wait(timeout=1)
+    thread_b.start()
+    thread_a.join()
+    thread_b.join()
+
+    assert errors == []
+    assert len(results) == 2
+    assert results[0][1] == results[1][1]
+    assert all(is_loaded for _, _, is_loaded, _ in results)
+    assert KnowledgeGraph.iri_loading_in_progress == {}
+    root = KnowledgeGraph.get_object_from_lookup(iri_circ_2)
+    assert root is not None
+    assert root.is_loaded()
 
 
 def test_push_circular_graph_pattern(initialise_sparql_client):
