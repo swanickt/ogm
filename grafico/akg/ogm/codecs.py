@@ -69,12 +69,8 @@ def _iter_object_reference_values(value: Any) -> tuple[Any, ...]:
         return tuple(value)
     if isinstance(value, (list, tuple)):
         return tuple(value)
-    try:
-        if not value:
-            return ()
-    except (TypeError, ValueError):
-        # Ambiguous truthiness should still serialize as a singleton here.
-        pass
+    if ogm_utils._is_explicitly_empty_value(value):
+        return ()
     return (value,)
 
 
@@ -454,21 +450,20 @@ class NDArrayCodec:
     ) -> None:
         if value is None:
             return
-        try:
-            import numpy as np  # local import, keep codec optional
+        # numpy is a declared project dependency. If this import fails, the
+        # environment is broken and the error should stay visible.
+        import numpy as np
 
-            if isinstance(value, np.ndarray):
-                payload = ogm_utils.encode_ndarray(value)
-                g.add(
-                    (
-                        subject,
-                        predicate,
-                        Literal(payload, datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI),
-                    )
+        if isinstance(value, np.ndarray):
+            payload = ogm_utils.encode_ndarray(value)
+            g.add(
+                (
+                    subject,
+                    predicate,
+                    Literal(payload, datatype=ogm_utils.AKG_NDARRAY_DATATYPE_IRI),
                 )
-                return
-        except ImportError:
-            pass
+            )
+            return
 
         for item in ogm_utils.to_set(value):
             g.add((subject, predicate, Literal(item)))

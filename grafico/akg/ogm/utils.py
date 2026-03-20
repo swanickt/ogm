@@ -202,6 +202,20 @@ def validate_ndarray_shape_dtype(
     )
 
 
+def _is_explicitly_empty_value(value: Any) -> bool:
+    """Return True only for values that are unambiguously empty.
+
+    Some runtime values intentionally reject truthiness checks, for example
+    numpy arrays and custom containers that raise on `__bool__`. The OGM
+    normalization helpers should treat those values as singleton payloads, not
+    collapse them to empty collections.
+    """
+    try:
+        return not value
+    except (TypeError, ValueError):
+        return False
+
+
 # TODO think about a design that stores the hashed base64? might save space for large molecules?
 # def ndarray_hash(arr) -> str:
 #     try:
@@ -581,21 +595,6 @@ def _project_annotation_analysis(
     )
 
 
-def _fallback_annotation_analysis(
-    inspected: _InspectedAnnotationTree,
-) -> AnnotationAnalysis:
-    return AnnotationAnalysis(
-        is_container=False,
-        container_origin=None,
-        element_type=inspected.normalized_root,
-        is_optional=False,
-        union_args=(),
-        is_ndarray=inspected.is_ndarray,
-        ndarray_validation_targets=inspected.ndarray_validation_targets,
-        object_target_types=inspected.object_target_types,
-    )
-
-
 def analyze_annotation(ann: Any) -> AnnotationAnalysis:
     """Analyze an annotation to extract container/scalar shape and flags.
 
@@ -606,9 +605,4 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
     - Collect NDArray/object-target branches while walking the same annotation tree
     """
     inspected = _inspect_annotation_tree(ann)
-    try:
-        return _project_annotation_analysis(inspected)
-    except (AttributeError, TypeError, ValueError):
-        # Keep the already-inspected NDArray/object-target results and only
-        # fall back on the structural projection step.
-        return _fallback_annotation_analysis(inspected)
+    return _project_annotation_analysis(inspected)

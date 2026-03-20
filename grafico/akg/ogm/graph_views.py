@@ -4,6 +4,7 @@ from typing import Any, Dict, Iterable, Set, Tuple
 
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF, RDFS
+import grafico.akg.ogm.utils as ogm_utils
 from grafico.akg.ogm.codecs import MISSING, TupleRdfListCodec, select_field_codec
 from grafico.akg.ogm.field_spec import ResolvedFieldSpec
 
@@ -41,12 +42,8 @@ def _iter_rdfs_values(values: Any) -> tuple[Any, ...]:
         return tuple(values)
     if isinstance(values, (list, tuple)):
         return tuple(values)
-    try:
-        if not values:
-            return ()
-    except (TypeError, ValueError):
-        # Ambiguous truthiness should still serialize as a singleton here.
-        pass
+    if ogm_utils._is_explicitly_empty_value(values):
+        return ()
     return (values,)
 
 

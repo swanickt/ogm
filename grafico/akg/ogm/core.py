@@ -110,14 +110,6 @@ _MODEL_READINESS_ERRORS = (
     PydanticUserError,
 )
 
-_BEST_EFFORT_GRAPH_ERRORS = (
-    AttributeError,
-    KeyError,
-    TypeError,
-    ValidationError,
-    ValueError,
-)
-
 
 class ObjectState(enum.Enum):
     """Enum representing the state of a GraphBaseModel object."""
@@ -138,12 +130,8 @@ def _iter_object_property_values(value: Any) -> tuple[Any, ...]:
         return tuple(value)
     if isinstance(value, (list, tuple)):
         return tuple(value)
-    try:
-        if not value:
-            return ()
-    except (TypeError, ValueError):
-        # Ambiguous truthiness should still be treated as a singleton here.
-        pass
+    if ogm_utils._is_explicitly_empty_value(value):
+        return ()
     return (value,)
 
 
@@ -155,12 +143,8 @@ def _iter_data_property_values(value: Any) -> tuple[Any, ...]:
         return tuple(value)
     if isinstance(value, (list, tuple)):
         return tuple(value)
-    try:
-        if not value:
-            return ()
-    except (TypeError, ValueError):
-        # Ambiguous truthiness should still reconcile as a singleton here.
-        pass
+    if ogm_utils._is_explicitly_empty_value(value):
+        return ()
     return (value,)
 
 
@@ -3189,20 +3173,11 @@ Inherits from: GraphBaseModel
                     ):
                         o._create_cache(next_depth, traversed_iris)
 
-        # update graph snapshot cache (best-effort)
-        try:
-            # Cache only the subject's own triples (depth=0) but include full
-            # blank-node closures (e.g., rdf:List) via graph(). This mirrors the
-            # previous dict-based _latest_cache semantics: one-hop view without
-            # recursively embedding children, avoiding duplicated cross-subgraphs.
-            self._latest_cache_graph = self._materialize_graph(0)
-        except _BEST_EFFORT_GRAPH_ERRORS as e:
-            # if graph materialization fails for any reason, fall back to empty graph
-            logger.warning(
-                f"Failed to materialize graph cache for {self.instance_iri}: {e}. "
-                f"Cache will be empty, which may affect change detection."
-            )
-            self._latest_cache_graph = Graph()
+        # Cache only the subject's own triples (depth=0) but include full
+        # blank-node closures (e.g., rdf:List) via graph(). This mirrors the
+        # previous dict-based _latest_cache semantics: one-hop view without
+        # recursively embedding children, avoiding duplicated cross-subgraphs.
+        self._latest_cache_graph = self._materialize_graph(0)
 
     def revert_local_changes(self):
         """This function reverts the local changes made to the python object to cached values."""
@@ -3517,20 +3492,7 @@ Inherits from: GraphBaseModel
         for attempt in range(0, maximum_retry + 1):
             try:
                 query_client.delete_and_insert_graphs(g_to_remove, g_to_add)
-                # if no exception was thrown, update cache
-                self._create_cache(recursive_depth)
-                # also refresh caches for all traversed objects involved in diff to ensure consistency
-                for iri in traversed:
-                    obj = KnowledgeGraph.get_object_from_lookup(iri)
-                    if isinstance(obj, GraphBaseModel):
-                        try:
-                            obj._latest_cache_graph = obj._materialize_graph(0)
-                        except _BEST_EFFORT_GRAPH_ERRORS as e:
-                            logger.warning(
-                                f"Failed to refresh graph cache for object {iri} after push: {e}. "
-                                f"Cache may be stale."
-                            )
-                return g_to_remove, g_to_add
+                break
             except Exception as e:
                 # Keep retries at the transport boundary broad: different query
                 # client backends surface store/network failures via unrelated
@@ -3539,6 +3501,18 @@ Inherits from: GraphBaseModel
                     time.sleep(retry_delay)
                 else:
                     raise e
+        # The transport update succeeded above. Cache refresh is local
+        # consistency work and should fail fast rather than being retried as if
+        # the store write itself had failed.
+        self._create_cache(recursive_depth)
+        # Refresh caches for all traversed objects involved in diff to ensure
+        # consistency. If any local graph materialization fails here, surface the
+        # error instead of quietly leaving stale caches behind.
+        for iri in traversed:
+            obj = KnowledgeGraph.get_object_from_lookup(iri)
+            if isinstance(obj, GraphBaseModel):
+                obj._latest_cache_graph = obj._materialize_graph(0)
+        return g_to_remove, g_to_add
 
     def _collect_diff_to_graph(
         self,
