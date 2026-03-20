@@ -82,7 +82,6 @@ from pydantic import (
 )
 from pydantic.errors import (
     PydanticSchemaGenerationError,
-    PydanticUndefinedAnnotation,
     PydanticUserError,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -102,13 +101,6 @@ import grafico.akg.ogm.utils as ogm_utils
 import grafico.akg.ogm.codecs as ogm_codecs
 import grafico.akg.ogm.graph_views as ogm_graph_views
 from grafico.akg.ogm.field_spec import FieldCodecKind, ResolvedFieldSpec
-
-
-_MODEL_READINESS_ERRORS = (
-    PydanticSchemaGenerationError,
-    PydanticUndefinedAnnotation,
-    PydanticUserError,
-)
 
 
 class ObjectState(enum.Enum):
@@ -903,7 +895,12 @@ class KnowledgeGraph(BaseModel):
         This method constructs a dictionary of property domain and range lookup.
 
         Raises:
-            Exception: Some classes are not fully built with ForwardRef as fields
+            PydanticUndefinedAnnotation: A registered class still has unresolved
+                annotations.
+            PydanticSchemaGenerationError: A registered class cannot build a
+                pydantic schema from its mapped fields.
+            PydanticUserError: A registered class exposes an invalid pydantic
+                field configuration.
 
         Returns:
             Dict[str, Dict[str, str]]: The dictionary of property domain and range lookup,
@@ -916,14 +913,9 @@ class KnowledgeGraph(BaseModel):
 
         property_domain_range_lookup = {}
         for onto_cls in registered_classes:
-            try:
-                # Resolve inherited ForwardRefs and hydrate caches before reading
-                # mapped field info for OWL domain/range export.
-                onto_cls._ensure_model_ready()
-            except _MODEL_READINESS_ERRORS as e:
-                raise Exception(
-                    f"Constructing property_domain_range_lookup failed, class {onto_cls} is not fully built: {onto_cls.model_fields}"
-                ) from e
+            # Resolve inherited ForwardRefs and hydrate caches before reading
+            # mapped field info for OWL domain/range export.
+            onto_cls._ensure_model_ready()
             for (
                 p_iri,
                 info,
@@ -2904,12 +2896,7 @@ Inherits from: GraphBaseModel
         """
         # Export consumes resolved field specs, so go through the single
         # readiness boundary before inspecting annotations.
-        try:
-            cls._ensure_model_ready()
-        except PydanticUndefinedAnnotation as e:
-            raise Exception(
-                f"Class {cls.__qualname__} not fully initialised: {cls.model_fields}"
-            ) from e
+        cls._ensure_model_ready()
         cls_iri = cls.rdf_type
         g.add((URIRef(cls_iri), RDF.type, OWL.Class))
         g.add(
@@ -2932,18 +2919,13 @@ Inherits from: GraphBaseModel
             # and are not GraphBaseModel itself -- issubclass(GraphBaseModel, GraphBaseModel) is True
             # if it doesn't have rdf_type, here should throw an error
             if issubclass(base_cls, GraphBaseModel) and base_cls is not GraphBaseModel:
-                try:
-                    g.add(
-                        (
-                            URIRef(cls_iri),
-                            RDFS.subClassOf,
-                            URIRef(base_cls.rdf_type),
-                        )
+                g.add(
+                    (
+                        URIRef(cls_iri),
+                        RDFS.subClassOf,
+                        URIRef(base_cls.rdf_type),
                     )
-                except AttributeError:
-                    raise Exception(
-                        f"Class {base_cls.__name__} not fully initialised as it lacks rdf_type."
-                    )
+                )
         # add cardinality for object and data properties
         for prop_iri, prop_dct in cls.get_object_and_data_properties().items():
             prop = prop_dct["type"]
@@ -3099,12 +3081,9 @@ Inherits from: GraphBaseModel
                             for ib, cb in mapping.items():
                                 if ia == ib or cb is None:
                                     continue
-                                try:
-                                    if issubclass(cb, ca):
-                                        if ia in keep and ib in keep:
-                                            keep.discard(ia)
-                                except TypeError:
-                                    pass
+                                if issubclass(cb, ca):
+                                    if ia in keep and ib in keep:
+                                        keep.discard(ia)
                         return sorted(keep, key=str)
 
                     minimized = _minimize(rr) if rr else []
@@ -4249,15 +4228,9 @@ class DatatypeProperty(GraphBaseProperty):
         Returns:
             Graph: The rdflib.Graph object with the added property
         """
-        try:
-            # RDFLib already owns runtime Python-value to literal coercion.
-            lit = Literal(o)
-            g.add((URIRef(s), URIRef(cls.predicate_iri), lit))
-        except (TypeError, ValueError) as e:
-            raise TypeError(
-                f"Type of {o} {type(o)} is not supported by rdflib as a data property for {cls.predicate_iri}.",
-                e,
-            )
+        # RDFLib already owns runtime Python-value to literal coercion.
+        lit = Literal(o)
+        g.add((URIRef(s), URIRef(cls.predicate_iri), lit))
         return g
 
     @classmethod
