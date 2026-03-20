@@ -3596,17 +3596,7 @@ Inherits from: GraphBaseModel
                     if isinstance(obj, URIRef)
                 }
                 all_iris = current_iris | cached_iris
-                spec = None
-                try:
-                    spec = self.__class__.get_field_spec(f)
-                except (
-                    KeyError,
-                    PydanticSchemaGenerationError,
-                    PydanticUndefinedAnnotation,
-                    PydanticUserError,
-                    ValueError,
-                ):
-                    spec = None
+                spec = self.__class__.get_field_spec(f)
                 for iri in all_iris:
                     child = KnowledgeGraph.get_object_from_lookup(iri)
                     if child is None and spec is not None:
@@ -3787,13 +3777,19 @@ Inherits from: GraphBaseModel
             else:
                 candidate = None if spec.is_optional else list(objects)
 
-        try:
-            return spec.type_adapter.validate_python(candidate)
-        except ValidationError:
-            # Preserve legacy compatibility for object-property edge cases that
-            # previously relied on shape_from_annotation(), such as empty or
-            # partial fixed-length tuples and multi-value scalar fallbacks.
-            return candidate
+        # Object-property shaping is part of the validation boundary, not a
+        # compatibility shim. Invalid shapes should surface the adapter error
+        # instead of leaking unchecked candidates into the model.
+        return spec.type_adapter.validate_python(candidate)
+
+    @classmethod
+    def _is_read_only_computed_property(cls, field_name: str) -> bool:
+        if field_name in cls.model_fields:
+            return False
+        prop_obj = getattr(cls, field_name, None)
+        return (
+            isinstance(prop_obj, property) and getattr(prop_obj, "fset", None) is None
+        )
 
     # --- Helpers for graph-only cache reconciliation ---
     def _apply_subject_graph_to_local(self, g: Graph, flag_connect_object: bool):
@@ -3830,14 +3826,11 @@ Inherits from: GraphBaseModel
                 # For computed object properties without a setter, do not assign
                 # to avoid AttributeError. We still materialized/shallow-
                 # constructed target objects above, which is sufficient.
-                if spec.is_computed and f not in self.__class__.model_fields:
-                    prop_obj = getattr(self.__class__, f, None)
-                    if (
-                        isinstance(prop_obj, property)
-                        and getattr(prop_obj, "fset", None) is None
-                    ):
-                        # skip assignment for read-only computed property
-                        continue
+                if spec.is_computed and self.__class__._is_read_only_computed_property(
+                    f
+                ):
+                    # skip assignment for read-only computed property
+                    continue
                 setattr(self, f, value)
             else:
                 # Stage 3.2a: data-property ingestion now goes through the same
@@ -3857,14 +3850,9 @@ Inherits from: GraphBaseModel
                     pending_ndarrays[f] = validated
                     continue
 
-                if spec.is_computed and f not in self.__class__.model_fields:
-                    prop_obj = getattr(self.__class__, f, None)
-                    if isinstance(prop_obj, property) and prop_obj.fset is None:
-                        continue
-                    try:
-                        setattr(self, f, validated)
-                    except AttributeError:
-                        pass
+                if spec.is_computed and self.__class__._is_read_only_computed_property(
+                    f
+                ):
                     continue
 
                 setattr(self, f, validated)
@@ -3875,10 +3863,10 @@ Inherits from: GraphBaseModel
             ordered = sorted(pending_ndarrays.keys())
             # Internal attribute mutation (bypass per-field validation) – full model validation after.
             for f in ordered:
-                try:
-                    object.__setattr__(self, f, pending_ndarrays[f])
-                except (AttributeError, TypeError):
-                    # Read-only or computed property without setter. Stash into a private backing dict
+                if self.__class__._is_read_only_computed_property(f):
+                    # Read-only computed ndarray fields cannot accept direct
+                    # assignment, so keep the pulled value in the backing store
+                    # that graph export already consults for this case.
                     try:
                         backing = getattr(self, "_kg_computed_backing", None)
                         if backing is None:
@@ -3887,8 +3875,10 @@ Inherits from: GraphBaseModel
                         backing[f] = pending_ndarrays[f]
                     except (AttributeError, TypeError) as e2:
                         raise ValueError(
-                            f"Failed bulk-setting NDArray field {f} and stashing to backing store: {e2}"
+                            f"Failed stashing read-only NDArray field {f} to backing store: {e2}"
                         ) from e2
+                    continue
+                object.__setattr__(self, f, pending_ndarrays[f])
             # Trigger full validation once all dependent arrays are in place.
             try:
                 data = self.model_dump()
@@ -3896,11 +3886,11 @@ Inherits from: GraphBaseModel
                     data[f] = pending_ndarrays[f]
                 refreshed = self.__class__(**data)
                 for f in pending_ndarrays:
-                    try:
-                        object.__setattr__(self, f, getattr(refreshed, f))
-                    except (AttributeError, TypeError):
-                        # keep backing store value for read-only computed fields
-                        pass
+                    if self.__class__._is_read_only_computed_property(f):
+                        # Keep the backing-store value for read-only computed
+                        # fields; there is no writable attribute to refresh.
+                        continue
+                    object.__setattr__(self, f, getattr(refreshed, f))
             except (TypeError, ValidationError) as e:
                 raise ValueError(
                     f"Failed validating batched NDArray assignment: {e}"
