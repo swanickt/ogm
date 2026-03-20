@@ -160,7 +160,7 @@ class LiteralValueCodec:
 
 class TupleRdfListCodec:
     def _tuple_element_type(self, spec: ResolvedFieldSpec) -> Any:
-        return ogm_utils._unwrap_container_element_type(spec.element_annotation)
+        return spec.tuple_element_type
 
     def _fixed_tuple_length(self, spec: ResolvedFieldSpec) -> int | None:
         if spec.cardinality_max in (math.inf, float("inf")):

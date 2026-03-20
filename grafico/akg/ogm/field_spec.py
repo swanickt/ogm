@@ -19,12 +19,12 @@ class ResolvedFieldSpec:
     is_computed: bool
     is_optional: bool
     container_origin: type | None
-    element_annotation: Any
+    tuple_element_type: Any | None
     resolved_value_type: Any
     cardinality_min: int
     cardinality_max: int | float
     constraint_metadata: tuple[Any, ...]
-    union_member_annotations: tuple[Any, ...]
+    data_range_datatype_iris: tuple[str, ...]
     codec_kind: FieldCodecKind
     type_adapter: TypeAdapter[Any]
 

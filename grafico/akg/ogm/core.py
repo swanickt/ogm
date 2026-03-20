@@ -563,6 +563,45 @@ def _translate_core_schema_to_field_spec_components(
     return python_type, min_card, max_card, constraint_metadata
 
 
+def _normalize_tuple_element_type(
+    *,
+    codec_kind: FieldCodecKind,
+    element_type: Any,
+) -> Any | None:
+    if codec_kind != "tuple_rdf_list":
+        return None
+    # Tuple codecs should not keep re-unwrapping annotation structure later on;
+    # normalize the scalar item type once while the field spec is built.
+    return ogm_utils._unwrap_container_element_type(element_type)
+
+
+def _normalize_data_range_datatype_iris(
+    *,
+    field_name: str,
+    property_kind: TypingLiteral["object", "data"],
+    codec_kind: FieldCodecKind,
+    resolved_value_type: Any,
+    union_sources: tuple[Any, ...],
+) -> tuple[str, ...]:
+    if property_kind != "data" or codec_kind == "ndarray":
+        return ()
+
+    candidates = union_sources or (resolved_value_type,)
+    datatype_iris: list[str] = []
+    for candidate in candidates:
+        base = candidate
+        if get_origin(base) is TypingLiteral:
+            base, _ = ogm_utils.process_literal_annotation(base, field_name)
+        base = ogm_utils._unwrap_container_element_type(base)
+        datatype = ogm_utils.cast_python_to_xsd(base)
+        if datatype is None:
+            continue
+        datatype_iri = str(datatype)
+        if datatype_iri not in datatype_iris:
+            datatype_iris.append(datatype_iri)
+    return tuple(datatype_iris)
+
+
 def _build_field_spec_type_adapter(
     field_name: str, annotation: Any
 ) -> TypeAdapter[Any]:
@@ -845,61 +884,23 @@ class KnowledgeGraph(BaseModel):
                         )
                         continue
 
-                    # Export-facing union members are stored directly on the spec
-                    # so later stages do not need to keep the transient
-                    # annotation-analysis object alive.
-                    union_members: Iterable[Any] = (
-                        tuple(spec.union_member_annotations)
-                        if spec.union_member_annotations
-                        else (tp,)
-                    )
-
-                    for alt in union_members:
-                        if issubclass(info["type"], ObjectProperty):
-                            # Prefer directly resolved classes
-                            base = ogm_utils._unwrap_container_element_type(alt)
-                            if isinstance(base, type) and issubclass(
-                                base, GraphBaseModel
-                            ):
-                                property_domain_range_lookup[p_iri]["rdfs_range"].add(
-                                    base.rdf_type
-                                )
-                                continue
-                            # Fallback: resolve by class name via registry if forward ref remains
-                            name = (
-                                base
-                                if isinstance(base, str)
-                                else getattr(base, "__forward_arg__", None)
+                    if issubclass(info["type"], ObjectProperty):
+                        target_classes = spec.object_target_classes
+                        if (
+                            not target_classes
+                            and isinstance(tp, type)
+                            and issubclass(tp, GraphBaseModel)
+                        ):
+                            target_classes = (tp,)
+                        for target_cls in target_classes:
+                            property_domain_range_lookup[p_iri]["rdfs_range"].add(
+                                target_cls.rdf_type
                             )
-                            if isinstance(name, str):
-                                for cls_obj in registered_classes:
-                                    if cls_obj.__name__ == name:
-                                        property_domain_range_lookup[p_iri][
-                                            "rdfs_range"
-                                        ].add(cls_obj.rdf_type)
-                                        break
-                        else:
-                            # Data property: map alt to XSD using simple type checks
-                            base = ogm_utils._unwrap_container_element_type(alt)
-                            # Handle typing.Literal[...] specially
-                            if get_origin(base) is TypingLiteral:
-                                try:
-                                    b_type, _ = ogm_utils.process_literal_annotation(
-                                        base, "<unknown>"
-                                    )
-                                    xsd_iri = ogm_utils.cast_python_to_xsd(b_type)
-                                    if xsd_iri is not None:
-                                        property_domain_range_lookup[p_iri][
-                                            "rdfs_range"
-                                        ].add(xsd_iri)
-                                    continue
-                                except UnsupportedFieldTypeError:
-                                    pass
-                            xsd_iri = ogm_utils.cast_python_to_xsd(base)
-                            if xsd_iri is not None:
-                                property_domain_range_lookup[p_iri]["rdfs_range"].add(
-                                    xsd_iri
-                                )
+                    else:
+                        for datatype_iri in spec.data_range_datatype_iris:
+                            property_domain_range_lookup[p_iri]["rdfs_range"].add(
+                                datatype_iri
+                            )
                 except _FIELD_SPEC_RECOVERY_ERRORS as e:
                     raise Exception(
                         f"Error constructing property domain/range for {p_iri} and field {tp}: {e}"
@@ -1824,6 +1825,18 @@ Inherits from: GraphBaseModel
         else:
             codec_kind = "literal"
 
+        tuple_element_type = _normalize_tuple_element_type(
+            codec_kind=codec_kind,
+            element_type=analysis.element_type,
+        )
+        data_range_datatype_iris = _normalize_data_range_datatype_iris(
+            field_name=field_name,
+            property_kind=property_kind,
+            codec_kind=codec_kind,
+            resolved_value_type=python_type,
+            union_sources=tuple(analysis.union_args),
+        )
+
         return ResolvedFieldSpec(
             field_name=field_name,
             property_iri=prop_iri,
@@ -1834,12 +1847,12 @@ Inherits from: GraphBaseModel
             is_computed=is_computed,
             is_optional=bool(analysis.is_optional),
             container_origin=analysis.container_origin,
-            element_annotation=analysis.element_type,
+            tuple_element_type=tuple_element_type,
             resolved_value_type=python_type,
             cardinality_min=min_card,
             cardinality_max=max_card,
             constraint_metadata=tuple(constraint_metadata),
-            union_member_annotations=tuple(analysis.union_args),
+            data_range_datatype_iris=data_range_datatype_iris,
             codec_kind=codec_kind,
             type_adapter=type_adapter,
         )
@@ -2871,29 +2884,23 @@ Inherits from: GraphBaseModel
                     # Object property: qualify onClass with the object range class
                     g.add((restriction, OWL.onClass, URIRef(tp.rdf_type)))
                 else:
-                    # Datatype property: qualify onDataRange with the datatype or a union of datatypes
+                    # Datatype property: qualify onDataRange with the field-spec
+                    # datatypes computed during the one-time build step.
                     dtype_node = None
-                    if spec.union_member_annotations:
-                        # Build union of data ranges from union alternatives (already non-None)
-                        dtype_iris = []
-                        for a in spec.union_member_annotations:
-                            base = ogm_utils._unwrap_container_element_type(a)
-                            dtype_iris.append(ogm_utils.cast_python_to_xsd(base))
-                        dtype_uris = [URIRef(d) for d in dtype_iris if d is not None]
-                        if len(dtype_uris) == 1:
-                            dtype_node = dtype_uris[0]
-                        elif len(dtype_uris) > 1:
-                            bn = BNode()
-                            bn_union = BNode()
-                            # data range union
-                            g.add((bn, RDF.type, RDFS.Datatype))
-                            g.add((bn, OWL.unionOf, bn_union))
-                            Collection(g, bn_union, dtype_uris)
-                            dtype_node = bn
-                    else:
-                        d = ogm_utils.cast_python_to_xsd(tp)
-                        if d is not None:
-                            dtype_node = URIRef(d)
+                    dtype_uris = [
+                        URIRef(datatype_iri)
+                        for datatype_iri in spec.data_range_datatype_iris
+                    ]
+                    if len(dtype_uris) == 1:
+                        dtype_node = dtype_uris[0]
+                    elif len(dtype_uris) > 1:
+                        bn = BNode()
+                        bn_union = BNode()
+                        # data range union
+                        g.add((bn, RDF.type, RDFS.Datatype))
+                        g.add((bn, OWL.unionOf, bn_union))
+                        Collection(g, bn_union, dtype_uris)
+                        dtype_node = bn
 
                     if dtype_node is not None:
                         # Backward-compat: tests expect owl:onClass for single XSD datatype
