@@ -96,16 +96,18 @@ class ResolvedFieldSpec:
     field_name: str
     property_iri: str
     property_kind: Literal["object", "data"]
+    property_cls: type[Any] | None
+    object_target_classes: tuple[type[Any], ...]
     ndarray_annotation: Any | None      # only used by NDArray shape/dtype validation
     is_computed: bool
     is_optional: bool
     container_origin: type | None       # list, set, frozenset, tuple, or None
-    element_annotation: Any
+    tuple_element_type: Any | None      # only populated for tuple_rdf_list codec fields
     resolved_value_type: Any            # canonical semantic type after unwrapping
     cardinality_min: int
     cardinality_max: int | float
     constraint_metadata: tuple[Any, ...]
-    union_member_annotations: tuple[Any, ...]   # stable export/reasoning view
+    data_range_datatype_iris: tuple[str, ...]   # normalized datatype IRIs for export/restrictions
     codec_kind: Literal["object", "literal", "tuple_rdf_list", "ndarray"]
     type_adapter: TypeAdapter[Any]      # cached, for validation/coercion
 ```
@@ -114,29 +116,34 @@ The exact field set may be adjusted during implementation, but the intent is
 fixed: downstream code never calls multiple helpers to rediscover field
 semantics.
 
-### 3.1a `ResolvedFieldSpec` Slimming — Planned
+### 3.1a `ResolvedFieldSpec` Slimming — Implemented 2026-03-19
 
-`ResolvedFieldSpec` is now the canonical field contract, but its stored shape is
-still fatter than it needs to be. The next cleanup should keep only
-load-bearing semantic fields and stop caching obvious derivations or
-implementation artifacts.
+`ResolvedFieldSpec` is now the canonical field contract, and the latest
+slimming pass removes the last general-purpose raw annotation slots from the
+stored spec. Mapped OGM fields are hydrated exactly once per readiness rebuild
+inside `_hydrate_field_spec_cache()`, and downstream code now consumes only the
+cached semantic outputs of that one build step.
 
 Two concrete examples show the current redundancy:
 
 - For a simple required object property such as `ConceptualAtoms.xyz`,
-  `element_annotation` and `resolved_value_type` already collapse to the same
-  target class.
+  `tuple_element_type=None` and `resolved_value_type=TargetClass` make any
+  second annotation-level element extraction unnecessary.
+- For a union-valued data property such as `value: str | int | bool`,
+  `data_range_datatype_iris` now carries the stable export-facing view directly,
+  so OWL/range consumers no longer need to reopen `Union` / `Literal[...]`
+  structure later.
 - For an optional NDArray data property such as `ConceptualAtoms.pbc`,
-  `container_origin=None`, `codec_kind="ndarray"`, and
-  `union_member_annotations=(NDArray[...],)` coexist even though codec choice
-  and optional-union structure are already largely determined elsewhere.
+  `ndarray_annotation` remains the only retained annotation-shaped slot because
+  shape/dtype validation still needs the original NDArray annotation.
 
-Planned field categories:
+Current field categories:
 
 - **Must remain stored semantic fields:** `field_name`, `property_iri`,
-  `property_kind`, `is_optional`, `container_origin`, `element_annotation`,
-  `cardinality_min`, `cardinality_max`, `constraint_metadata`,
-  `union_member_annotations`, `type_adapter`.
+  `property_kind`, `property_cls`, `object_target_classes`, `is_optional`,
+  `container_origin`, `tuple_element_type`, `cardinality_min`,
+  `cardinality_max`, `constraint_metadata`, `data_range_datatype_iris`,
+  `type_adapter`.
 - **Already converted to derived surface:** `is_container :=
   container_origin is not None`, and `codec_kind` now carries the single codec
   discriminator that used to be split across `uses_rdf_list` and
@@ -161,6 +168,9 @@ Concrete slimming plan:
    role. The transitional `python_type` compatibility alias has also been
    removed.
 6. `object_target_cls` is now a derived property instead of a stored field.
+7. `element_annotation` and `union_member_annotations` are now deleted from the
+   stored contract. Tuple and data-export consumers read the normalized
+   `tuple_element_type` and `data_range_datatype_iris` fields instead.
    The slimming plan is therefore complete for the current spec surface.
 
 Rollout rule:
@@ -235,10 +245,13 @@ Concretely:
   such as `Annotated` unwrapping, `Union`/`Optional` detection, container
   origin detection, and element extraction.
 - A local helper is still allowed because OGM also needs project-specific
-  signals such as NDArray codec selection and a stable export-facing view of
-  union member annotations.
+  signals such as NDArray codec selection, object-target discovery, tuple item
+  normalization, and data-range datatype projection.
 - The local helper should feed `_build_field_spec()` only. It should not become
   a second public contract hanging off `ResolvedFieldSpec`.
+- `_hydrate_field_spec_cache()` is the batch boundary: all mapped OGM fields are
+  resolved once per readiness rebuild, then every downstream path consumes the
+  cached `ResolvedFieldSpec` instead of reopening annotation shape.
 
 The immediate tightening step is therefore:
 
@@ -246,8 +259,8 @@ The immediate tightening step is therefore:
   helper for now;
 - stop exposing `spec.annotation_analysis` to downstream callers;
 - copy the stable outputs needed later onto `ResolvedFieldSpec` directly
-  (`is_optional`, `container_origin`, `element_annotation`,
-  `union_member_annotations`, `codec_kind`);
+  (`is_optional`, `container_origin`, `object_target_classes`,
+  `tuple_element_type`, `data_range_datatype_iris`, `codec_kind`);
 - leave cardinality / constraint / normalized Python type ownership with the
   `TypeAdapter.core_schema` translator.
 
@@ -684,6 +697,11 @@ Implementation snapshot for collaborators:
   Tests that previously asserted helper-level unpack tuples now route through
   `GraphBaseModel._build_field_spec()` via test-only adapters instead of
   preserving a helper API surface in `utils.py`.
+- The one remaining follow-up on that theme is now also landed: mapped OGM
+  fields are batch-hydrated once through `_hydrate_field_spec_cache()`, and the
+  cached spec now stores downstream-ready `tuple_element_type` and
+  `data_range_datatype_iris` outputs so tuple codecs and OWL/data-range export
+  do not reopen annotation structure later.
 - Stage 4.3a production cleanup is now also implemented in the working tree:
   `_build_field_spec()` no longer carries copied unpack logic. Declared fields
   now flow through `FieldInfo.rebuild_annotation() -> TypeAdapter.core_schema`,
@@ -935,9 +953,12 @@ Resolution update later on 2026-03-19:
   leaving final union / `Literal[...]` / container coercion to
   `spec.type_adapter.validate_python(...)`.
 - `TupleRdfListCodec` no longer inspects raw runtime annotations; it consumes
-  `ResolvedFieldSpec.element_annotation` and `cardinality_max`, and the dead
-  helper surface (`build_fetched_mapping()`, `is_tuple_field()`,
-  `is_tuple_annotation()`, `tuple_element_type_from_args()`) is deleted.
+  `ResolvedFieldSpec.tuple_element_type` and `cardinality_max`, while
+  OWL/domain-range export now reads `ResolvedFieldSpec.object_target_classes`
+  and `data_range_datatype_iris` instead of unpacking stored annotation
+  fragments. The dead helper surface (`build_fetched_mapping()`,
+  `is_tuple_field()`, `is_tuple_annotation()`, `tuple_element_type_from_args()`)
+  is deleted.
 - Dedicated regressions now exist for setter-backed computed tuple pull,
   setter-backed computed NDArray pull, required `Literal[...]` pull,
   union-valued literal pull, and new-instance failure visibility at
