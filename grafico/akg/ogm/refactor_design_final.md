@@ -275,6 +275,71 @@ still avoiding overfitting the core-schema translator to every structural
 annotation concern.
 - OWL export constraint metadata assembly
 
+### 3.4a Annotation-Build De-duplication Follow-up — **[Implemented]**
+
+The production path is already centralized at `_ensure_model_ready() ->
+_hydrate_field_spec_cache() -> _build_field_spec()`, but two narrower forms of
+duplicate work still remain inside that boundary:
+
+1. `BaseOntology.irirefs()` currently calls `_ensure_model_ready()` before it
+   mutates `__irirefs__`, then immediately invalidates readiness after the
+   mapping update. For subclasses with inherited mapped fields, that means the
+   inherited field specs can be built once during decorator-time validation and
+   then rebuilt again on the first real readiness hydration.
+2. `_build_field_spec()` still passes the same rebuilt annotation through both
+   `analyze_annotation()` and `TypeAdapter(...)`, and `analyze_annotation()`
+   itself still performs a full recursive branch-collection walk before doing a
+   second structural selection step over the same annotation tree.
+
+The agreed cleanup order is:
+
+- **Phase A: remove decorator-time eager hydration.**
+  `BaseOntology.irirefs()` should validate mapped field names against
+  `model_fields` / `model_computed_fields` directly and must not call
+  `_ensure_model_ready()` up front. The decorator should stay responsible only
+  for mapping updates plus readiness invalidation; actual field-spec hydration
+  remains lazy and only happens through `_ensure_model_ready()`.
+- **Phase B: collapse OGM-owned annotation inspection to one tree walk.**
+  Introduce one private helper in `utils.py` that walks the annotation tree once
+  and returns the normalized root annotation plus the aggregated OGM-specific
+  signals needed later (`object_target_types`, `is_ndarray`,
+  `ndarray_validation_targets`). `analyze_annotation()` should build its public
+  `AnnotationAnalysis` result from that single inspection result instead of
+  recursing once for branch collection and then re-walking for structural
+  selection.
+- **Phase C: keep Pydantic as the validation owner.**
+  Do not try to replace `TypeAdapter.core_schema` translation with raw
+  annotation logic again. `_build_field_spec()` may prepare the rebuilt
+  annotation once and fan its result out to both the private OGM analysis object
+  and `TypeAdapter(...)`, but cardinality, normalized type, and constraint
+  semantics must continue to come from the core-schema translator.
+
+Targeted TDD coverage for this follow-up should lock:
+
+- `@irirefs(...)` does not eagerly trigger field-spec hydration or inherited
+  field-spec rebuilds during decorator execution.
+- repeated steady-state `get_field_spec()` / `get_field_specs()` access still
+  hits the existing readiness cache without additional hydration.
+- `analyze_annotation()` routes through one private annotation-tree inspector
+  and preserves the existing optional/container/object-target/NDArray behavior.
+
+**Implementation status (2026-03-20):**
+
+- Phase A is now landed: `BaseOntology.irirefs()` no longer calls
+  `_ensure_model_ready()` during decorator execution. It validates only field
+  names against `model_fields` / `model_computed_fields`, updates `__irirefs__`,
+  and leaves the actual field-spec hydration to the normal lazy readiness
+  boundary.
+- Phase B is now landed: `utils.analyze_annotation()` routes through one private
+  `_inspect_annotation_tree()` helper that unwraps the root `Annotated` shape
+  once while collecting object-target and NDArray branches in the same walk.
+  The public `AnnotationAnalysis` contract stays unchanged, but the old
+  recursive branch walk plus second full-tree structural walk is gone.
+- Phase C remains unchanged by design: `_build_field_spec()` still feeds the
+  rebuilt annotation into `TypeAdapter(...)`, and the core-schema translator
+  remains the only owner of normalized type, cardinality, and constraint
+  semantics.
+
 **Resolution for implementer:** During Stage 1, implement the field-spec
 builder. Use `typing_inspection` for structural annotation analysis (unwrap
 Annotated, detect Union, detect container origin, extract element type). Keep
