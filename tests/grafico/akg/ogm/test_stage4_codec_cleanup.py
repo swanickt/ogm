@@ -186,23 +186,20 @@ def test_stage43b2_object_reference_codec_extract_uses_graph_objects(monkeypatch
     assert calls == [(subject, predicate, False)]
 
 
-def test_stage43b2_object_reference_codec_keeps_ambiguous_truthiness_singleton():
+def test_stage43b2_object_reference_codec_surfaces_ambiguous_truthiness():
     g = Graph()
     subject = URIRef("https://example.org/stage43b2_codec/subject")
     predicate = URIRef("https://example.org/stage43b2_codec/predicate")
     child = _AmbiguousTruthinessObject("https://example.org/stage43b2_codec/child-a")
 
-    ObjectReferenceCodec().encode_subject_value(
-        g,
-        subject,
-        predicate,
-        _object_field_spec_for_test(),
-        child,
-    )
-
-    assert set(g.objects(subject, predicate)) == {
-        URIRef("https://example.org/stage43b2_codec/child-a")
-    }
+    with pytest.raises(ValueError, match="ambiguous truthiness"):
+        ObjectReferenceCodec().encode_subject_value(
+            g,
+            subject,
+            predicate,
+            _object_field_spec_for_test(),
+            child,
+        )
 
 
 def test_stage43b2_literal_codec_extract_uses_graph_objects(monkeypatch):

@@ -269,16 +269,18 @@ def test_stage43b2_update_according_to_fetch_data_fields_do_not_use_to_set():
     assert holder.tags == {"remote"}
 
 
-def test_stage43b2_iter_object_property_values_keep_ambiguous_truthiness_singleton():
+def test_stage43b2_iter_object_property_values_surface_ambiguous_truthiness():
     value = _AmbiguousTruthiness()
 
-    assert ogm_core._iter_object_property_values(value) == (value,)
+    with pytest.raises(ValueError, match="ambiguous truthiness"):
+        ogm_core._iter_object_property_values(value)
 
 
-def test_stage43b2_iter_data_property_values_keep_ambiguous_truthiness_singleton():
+def test_stage43b2_iter_data_property_values_surface_ambiguous_truthiness():
     value = _AmbiguousTruthiness()
 
-    assert ogm_core._iter_data_property_values(value) == (value,)
+    with pytest.raises(ValueError, match="ambiguous truthiness"):
+        ogm_core._iter_data_property_values(value)
 
 
 def test_stage43b2_field_values_equal_surfaces_ndarray_comparison_failures(
@@ -373,6 +375,54 @@ def test_stage43b2_field_type_override_export_propagates_parent_spec_errors(
 
     with pytest.raises(ValueError, match="boom"):
         Stage43b2OverrideChild._export_field_type_overrides_to_owl(Graph())
+
+
+def test_stage43b2_field_type_override_export_propagates_range_minimization_type_errors(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        ogm_core.KnowledgeGraph,
+        "_construct_property_domain_range_lookup",
+        classmethod(
+            lambda cls: {
+                Stage43b2OverrideProp.predicate_iri: {
+                    "rdfs_range": {
+                        Stage43b2OverrideChildTarget.rdf_type,
+                        "https://example.org/stage43b2_core/not-a-class",
+                    }
+                }
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        ogm_core.KnowledgeGraph,
+        "class_lookup",
+        {
+            Stage43b2OverrideChildTarget.rdf_type: Stage43b2OverrideChildTarget,
+            "https://example.org/stage43b2_core/not-a-class": object(),
+        },
+    )
+
+    with pytest.raises(TypeError):
+        Stage43b2OverrideChild._export_field_type_overrides_to_owl(Graph())
+
+
+def test_stage43b2_domain_range_lookup_preserves_readiness_error_types(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        ogm_core.KnowledgeGraph,
+        "class_lookup",
+        {Stage43b2CoreNode.rdf_type: Stage43b2CoreNode},
+    )
+
+    def wrapped(cls):
+        raise PydanticUndefinedAnnotation("MissingType", "boom")
+
+    monkeypatch.setattr(Stage43b2CoreNode, "_ensure_model_ready", classmethod(wrapped))
+
+    with pytest.raises(PydanticUndefinedAnnotation, match="boom"):
+        KnowledgeGraph._construct_property_domain_range_lookup()
 
 
 def test_stage43b2_export_paths_do_not_unpack_spec_annotations():
@@ -700,6 +750,32 @@ def test_stage43b2_apply_subject_graph_rdfs_values_propagate_term_errors(
         inst._apply_subject_graph_to_local(g, flag_connect_object=False)
 
 
+def test_stage43b2_export_to_owl_preserves_readiness_error_types(monkeypatch):
+    def wrapped(cls):
+        raise PydanticUndefinedAnnotation("MissingType", "boom")
+
+    monkeypatch.setattr(
+        Stage43b2UnionModel, "_ensure_model_ready", classmethod(wrapped)
+    )
+
+    with pytest.raises(PydanticUndefinedAnnotation, match="boom"):
+        Stage43b2UnionModel._export_to_owl(Graph())
+
+
+def test_stage43b2_export_to_owl_preserves_parent_attribute_errors(monkeypatch):
+    original_uri_ref = ogm_core.URIRef
+
+    def wrapped(value):
+        if value == Stage43b2OverrideParent.rdf_type:
+            raise AttributeError("boom")
+        return original_uri_ref(value)
+
+    monkeypatch.setattr(ogm_core, "URIRef", wrapped)
+
+    with pytest.raises(AttributeError, match="boom"):
+        Stage43b2OverrideChild._export_to_owl(Graph())
+
+
 def test_stage43b2_union_export_uses_shared_union_builder(monkeypatch):
     calls = []
     original = ogm_utils.build_owl_union_node
@@ -830,3 +906,19 @@ def test_stage43b2_datatype_property_add_to_graph_matches_rdflib_literal(value):
     literal = g.value(URIRef(subject), URIRef(Stage43b2UnionProp.predicate_iri))
     assert literal == Literal(value)
     assert isinstance(literal, Literal)
+
+
+def test_stage43b2_datatype_property_add_to_graph_preserves_rdflib_error_types(
+    monkeypatch,
+):
+    def wrapped(_value):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(ogm_core, "Literal", wrapped)
+
+    with pytest.raises(ValueError, match="boom"):
+        Stage43b2UnionProp._add_to_graph(
+            Graph(),
+            "https://example.org/stage43b2_core/node",
+            object(),
+        )

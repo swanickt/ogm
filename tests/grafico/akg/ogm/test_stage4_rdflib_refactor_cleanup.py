@@ -165,14 +165,15 @@ def test_stage43c_codecs_construct_literals_directly():
     )
 
 
-def test_stage43c_iter_rdfs_values_keeps_ambiguous_truthiness_singleton():
+def test_stage43c_iter_rdfs_values_surfaces_ambiguous_truthiness():
     class _AmbiguousTruthiness:
         def __bool__(self) -> bool:
             raise ValueError("ambiguous truthiness")
 
     value = _AmbiguousTruthiness()
 
-    assert ogm_graph_views._iter_rdfs_values(value) == (value,)
+    with pytest.raises(ValueError, match="ambiguous truthiness"):
+        ogm_graph_views._iter_rdfs_values(value)
 
 
 def test_stage43c_collect_diff_surfaces_graph_diff_failure(monkeypatch):
