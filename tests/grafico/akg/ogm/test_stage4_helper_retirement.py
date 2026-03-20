@@ -41,6 +41,7 @@ def test_stage4_test_only_ndarray_parser_and_logger_removed_from_utils():
     assert not hasattr(ogm_utils, "parse_ndarray_annotation")
     assert not hasattr(ogm_utils, "is_ndarray_annotation")
     assert not hasattr(ogm_utils, "logger")
+    assert not hasattr(ogm_utils, "_inspect_ndarray_annotation")
 
 
 def _raise_if_called(*_args, **_kwargs):
@@ -89,3 +90,37 @@ def test_stage4_annotation_analysis_routes_through_single_tree_inspector(
     assert analysis.is_optional is True
     assert analysis.is_ndarray is True
     assert len(analysis.ndarray_validation_targets) == 1
+
+
+def test_stage4_annotation_analysis_fallback_reuses_inspected_tree(monkeypatch):
+    sentinel_root = object()
+    sentinel_target = object()
+    original_get_origin = ogm_utils.get_origin
+
+    monkeypatch.setattr(
+        ogm_utils,
+        "_inspect_annotation_tree",
+        lambda _ann: ogm_utils._InspectedAnnotationTree(
+            normalized_root=sentinel_root,
+            is_ndarray=True,
+            ndarray_validation_targets=(sentinel_target,),
+            object_target_types=(),
+        ),
+    )
+
+    def wrapped_get_origin(current):
+        if current is sentinel_root:
+            raise ValueError("projection-boom")
+        return original_get_origin(current)
+
+    monkeypatch.setattr(ogm_utils, "get_origin", wrapped_get_origin)
+
+    analysis = ogm_utils.analyze_annotation("original-annotation")
+
+    assert analysis.is_container is False
+    assert analysis.container_origin is None
+    assert analysis.element_type is sentinel_root
+    assert analysis.is_optional is False
+    assert analysis.union_args == ()
+    assert analysis.is_ndarray is True
+    assert analysis.ndarray_validation_targets == (sentinel_target,)
