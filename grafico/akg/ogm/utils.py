@@ -16,7 +16,6 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
 import uuid
-import logging
 from xml.dom.minidom import Document
 
 import rdflib
@@ -36,9 +35,6 @@ from pydantic import BaseModel
 from grafico.akg.ogm.exceptions import (
     UnsupportedFieldTypeError,
 )
-
-# Configure logger for utils module
-logger = logging.getLogger(__name__)
 
 
 class EnumConstraint:
@@ -147,68 +143,6 @@ def _collect_ndarray_annotation_candidates(ann: Any) -> Tuple[Any, ...]:
 
     visit(ann)
     return tuple(candidates)
-
-
-def parse_ndarray_annotation(
-    ann: Any,
-) -> Tuple[Optional[Tuple[Any, ...]], Optional[Any]]:
-    """Parse an NDArray annotation returning (shape_spec, dtype_spec).
-
-    shape_spec: tuple of shape elements (may include symbolic strings) or None
-    dtype_spec: numpy dtype object or Python type / None
-    """
-    candidates = _collect_ndarray_annotation_candidates(ann)
-    if not candidates:
-        return None, None
-    try:
-        ann = candidates[0]
-
-        # Direct NDArrayMeta path: parameterised NDArray objects carry __args__ = (ShapeSpec, DTypeSpec)
-        if isinstance(ann, NDArrayMeta):  # type: ignore[name-defined]
-            raw_args = getattr(ann, "__args__", ()) or ()
-        else:
-            # Fallback: typing.get_args for any residual generic-like wrappers (usually empty for NDArray)
-            raw_args = get_args(ann) or ()
-
-        if len(raw_args) < 2:
-            return None, None
-        shape_arg, dtype_arg = raw_args[0], raw_args[1]
-
-        # Extract shape elements (restricted semantics):
-        # Only two accepted patterns for shape_arg:
-        #   1. Shape["2,2"] (or similar) -> an object exposing __args__ with the dimension tokens
-        #   2. A plain string literal "2,2" (after Literal[...] evaluation) -> split on ','
-        # Any other form now raises to surface unexpected annotation forms early.
-        shape_spec: Optional[Tuple[Any, ...]] = None
-        try:
-            shape_args = getattr(shape_arg, "__args__", None)
-            if shape_args:
-                raw_parts = tuple(shape_args)  # type: ignore[arg-type]
-                shape_spec = tuple(str(p).strip() for p in raw_parts)
-            elif isinstance(shape_arg, str):
-                if "," in shape_arg:
-                    shape_spec = tuple(part.strip() for part in shape_arg.split(","))
-                else:
-                    shape_spec = (shape_arg,)
-            else:
-                raise ValueError(
-                    f"Unsupported NDArray shape annotation component: {shape_arg!r}. Expected Shape[\"a,b\"] or string literal 'a,b'."
-                )
-        except (AttributeError, TypeError, ValueError) as e:
-            raise ValueError(
-                f"Failed parsing NDArray shape annotation: {shape_arg!r} ({e})"
-            ) from e
-
-        # DType resolution: try numpy dtype coercion first
-        dtype_spec: Optional[Any] = None
-        if dtype_arg is not None:
-            try:
-                dtype_spec = np.dtype(dtype_arg)  # type: ignore[arg-type]
-            except (TypeError, ValueError):
-                dtype_spec = dtype_arg
-        return shape_spec, dtype_spec
-    except (AttributeError, TypeError, ValueError):
-        return None, None
 
 
 def encode_ndarray(arr) -> str:

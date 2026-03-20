@@ -355,47 +355,6 @@ def test_random_arrays_encode_decode_equivalence(shape_expr, shape, dtype_name):
     assert np.allclose(m2.array, arr)
 
 
-# ==========================================================================
-# Shape parsing tests
-# ==========================================================================
-def test_parse_shape_fixed_and_dtype():
-    ann = NDArray[Shape["3,2"], np.float64]  # type: ignore
-    shape_spec, dtype_spec = ogm_utils.parse_ndarray_annotation(ann)
-    # Current parser preserves the combined token '3, 2'
-    assert shape_spec == ("3, 2",)
-    assert str(dtype_spec) == "float64"
-
-
-def test_parse_shape_wildcard():
-    ann = NDArray[Shape["*"], np.float32]  # type: ignore
-    shape_spec, dtype_spec = ogm_utils.parse_ndarray_annotation(ann)
-    assert shape_spec == ("*",)
-    assert str(dtype_spec) == "float32"
-
-
-def test_parse_shape_with_whitespace_normalization():
-    ann = NDArray[Shape["3, 2"], np.float32]  # type: ignore
-    shape_spec, dtype_spec = ogm_utils.parse_ndarray_annotation(ann)
-    # Whitespace is preserved inside the single token currently
-    assert shape_spec == ("3, 2",)
-    assert str(dtype_spec) == "float32"
-
-
-def test_parse_invalid_annotation_returns_none():
-    # Non NDArray annotation should yield (None, None)
-    shape_spec, dtype_spec = ogm_utils.parse_ndarray_annotation(int)
-    assert shape_spec is None and dtype_spec is None
-
-
-def test_parse_invalid_shape_component_graceful():
-    # Attempt to trigger unsupported shape component by crafting a fake NDArray-like object.
-    class Fake:  # minimal object to bypass is_ndarray_annotation = False
-        pass
-
-    shape_spec, dtype_spec = ogm_utils.parse_ndarray_annotation(Fake)  # type: ignore[arg-type]
-    assert shape_spec is None and dtype_spec is None
-
-
 def test_is_ndarray_annotation_positive():
     ann = NDArray[Shape["2,3"], np.float32]  # type: ignore
     assert ogm_utils.is_ndarray_annotation(ann) is True
@@ -419,13 +378,11 @@ def test_is_ndarray_annotation_does_not_use_repr_fallback():
     assert ogm_utils.is_ndarray_annotation(FakeNdArrayLike()) is False
 
 
-def test_parse_ndarray_annotation_supports_annotated_pep604_optional():
+def test_validate_ndarray_shape_dtype_supports_annotated_pep604_optional():
     ann = Annotated[NDArray[Shape["3,2"], np.float64] | None, "meta"]  # type: ignore
+    arr = np.arange(6, dtype=np.float64).reshape(3, 2)
 
-    shape_spec, dtype_spec = ogm_utils.parse_ndarray_annotation(ann)
-
-    assert shape_spec == ("3, 2",)
-    assert str(dtype_spec) == "float64"
+    ogm_utils.validate_ndarray_shape_dtype(arr, ann)
 
 
 # ==========================================================================
