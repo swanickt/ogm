@@ -89,39 +89,6 @@ AKG_NDARRAY_DATATYPE_IRI = rdflib.URIRef(
 )
 
 
-def _inspect_ndarray_annotation(ann: Any) -> Tuple[bool, Tuple[Any, ...]]:
-    found_ndarray = False
-    validation_targets: list[Any] = []
-
-    def visit(current: Any) -> None:
-        nonlocal found_ndarray
-
-        if get_origin(current) is Annotated:
-            args = get_args(current) or ()
-            if args:
-                visit(args[0])
-            return
-
-        if introspection.is_union_origin(get_origin(current)):
-            for arg in get_args(current):
-                if arg is type(None):
-                    continue
-                visit(arg)
-            return
-
-        if isinstance(current, NDArrayMeta):
-            found_ndarray = True
-            if current not in validation_targets:
-                validation_targets.append(current)
-            return
-
-        if current is NDArray or current is np.ndarray:
-            found_ndarray = True
-
-    visit(ann)
-    return found_ndarray, tuple(validation_targets)
-
-
 def encode_ndarray(arr) -> str:
     """Encode numpy ndarray to canonical JSON (base64 value form).
 
@@ -555,6 +522,80 @@ def _inspect_annotation_tree(ann: Any) -> _InspectedAnnotationTree:
     )
 
 
+def _project_annotation_analysis(
+    inspected: _InspectedAnnotationTree,
+) -> AnnotationAnalysis:
+    ann = inspected.normalized_root
+    is_optional = False
+    chosen = ann
+    union_args: Tuple[Any, ...] = ()
+    origin = get_origin(ann)
+    # Handle both typing.Union and PEP 604 unions (e.g., T | None)
+    if introspection.is_union_origin(origin):
+        args = tuple(get_args(ann))
+        non_none = tuple(a for a in args if a is not type(None))
+        union_args = non_none
+        is_optional = len(non_none) != len(args)
+        # Choose a representative: prefer a container alt if any
+        chosen = non_none[0] if non_none else ann
+        for a in non_none:
+            a_origin = get_origin(a)
+            if a_origin in (list, set, frozenset, tuple):
+                chosen = a
+                break
+
+    chosen_origin = get_origin(chosen)
+    is_container = chosen_origin in (list, set, frozenset, tuple)
+    container_origin = chosen_origin if is_container else None
+    chosen_args = tuple(get_args(chosen) or ())
+    if chosen_origin in (list, set, frozenset):
+        element_type = chosen_args[0] if chosen_args else chosen
+    elif chosen_origin is tuple:
+        if len(chosen_args) == 2 and chosen_args[1] is Ellipsis:
+            element_type = chosen_args[0]
+        elif chosen_args:
+            element_type = chosen_args[0]
+        else:
+            element_type = chosen
+    else:
+        element_type = chosen
+
+    # If no top-level union was found but the container's element type is a Union
+    # (e.g., list[Union[X, Z]]), treat those union members as union_args for analysis.
+    if not union_args and is_container:
+        et_origin = get_origin(element_type)
+        if introspection.is_union_origin(et_origin):
+            et_args = tuple(a for a in get_args(element_type) if a is not type(None))
+            if et_args:
+                union_args = et_args
+
+    return AnnotationAnalysis(
+        is_container=is_container,
+        container_origin=container_origin,
+        element_type=element_type,
+        is_optional=is_optional,
+        union_args=union_args,
+        is_ndarray=inspected.is_ndarray,
+        ndarray_validation_targets=inspected.ndarray_validation_targets,
+        object_target_types=inspected.object_target_types,
+    )
+
+
+def _fallback_annotation_analysis(
+    inspected: _InspectedAnnotationTree,
+) -> AnnotationAnalysis:
+    return AnnotationAnalysis(
+        is_container=False,
+        container_origin=None,
+        element_type=inspected.normalized_root,
+        is_optional=False,
+        union_args=(),
+        is_ndarray=inspected.is_ndarray,
+        ndarray_validation_targets=inspected.ndarray_validation_targets,
+        object_target_types=inspected.object_target_types,
+    )
+
+
 def analyze_annotation(ann: Any) -> AnnotationAnalysis:
     """Analyze an annotation to extract container/scalar shape and flags.
 
@@ -564,75 +605,10 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
     - Derive container element type directly from the chosen structural branch
     - Collect NDArray/object-target branches while walking the same annotation tree
     """
+    inspected = _inspect_annotation_tree(ann)
     try:
-        inspected = _inspect_annotation_tree(ann)
-        ann = inspected.normalized_root
-
-        is_optional = False
-        chosen = ann
-        union_args: Tuple[Any, ...] = ()
-        origin = get_origin(ann)
-        # Handle both typing.Union and PEP 604 unions (e.g., T | None)
-        if introspection.is_union_origin(origin):
-            args = tuple(get_args(ann))
-            non_none = tuple(a for a in args if a is not type(None))
-            union_args = non_none
-            is_optional = len(non_none) != len(args)
-            # Choose a representative: prefer a container alt if any
-            chosen = non_none[0] if non_none else ann
-            for a in non_none:
-                a_origin = get_origin(a)
-                if a_origin in (list, set, frozenset, tuple):
-                    chosen = a
-                    break
-
-        chosen_origin = get_origin(chosen)
-        is_container = chosen_origin in (list, set, frozenset, tuple)
-        container_origin = chosen_origin if is_container else None
-        chosen_args = tuple(get_args(chosen) or ())
-        if chosen_origin in (list, set, frozenset):
-            element_type = chosen_args[0] if chosen_args else chosen
-        elif chosen_origin is tuple:
-            if len(chosen_args) == 2 and chosen_args[1] is Ellipsis:
-                element_type = chosen_args[0]
-            elif chosen_args:
-                element_type = chosen_args[0]
-            else:
-                element_type = chosen
-        else:
-            element_type = chosen
-
-        # If no top-level union was found but the container's element type is a Union
-        # (e.g., list[Union[X, Z]]), treat those union members as union_args for analysis.
-        if not union_args and is_container:
-            et_origin = get_origin(element_type)
-            if introspection.is_union_origin(et_origin):
-                et_args = tuple(
-                    a for a in get_args(element_type) if a is not type(None)
-                )
-                if et_args:
-                    union_args = et_args
-
-        return AnnotationAnalysis(
-            is_container=is_container,
-            container_origin=container_origin,
-            element_type=element_type,
-            is_optional=is_optional,
-            union_args=union_args,
-            is_ndarray=inspected.is_ndarray,
-            ndarray_validation_targets=inspected.ndarray_validation_targets,
-            object_target_types=inspected.object_target_types,
-        )
+        return _project_annotation_analysis(inspected)
     except (AttributeError, TypeError, ValueError):
-        # Conservative fallback: scalar, non-optional, not ndarray
-        is_ndarray, validation_targets = _inspect_ndarray_annotation(ann)
-        return AnnotationAnalysis(
-            is_container=False,
-            container_origin=None,
-            element_type=ann,
-            is_optional=False,
-            union_args=(),
-            is_ndarray=is_ndarray,
-            ndarray_validation_targets=validation_targets,
-            object_target_types=(),
-        )
+        # Keep the already-inspected NDArray/object-target results and only
+        # fall back on the structural projection step.
+        return _fallback_annotation_analysis(inspected)
