@@ -3006,6 +3006,110 @@ Inherits from: GraphBaseModel
         return g
 
     @classmethod
+    def _select_parent_override_spec(cls, field_name: str) -> ResolvedFieldSpec | None:
+        # Direct-base order is the explicit tie-break policy when multiple
+        # parents declare the same mapped field.
+        for parent_cls in cls.__bases__:
+            if (
+                not issubclass(parent_cls, GraphBaseModel)
+                or parent_cls is GraphBaseModel
+            ):
+                continue
+            parent_cls._ensure_model_ready()
+            if field_name in parent_cls.get_field_specs():
+                return parent_cls.get_field_spec(field_name)
+        return None
+
+    @staticmethod
+    def _field_spec_override_target_key(spec: ResolvedFieldSpec) -> tuple[str, ...]:
+        if spec.property_kind == "object":
+            return tuple(
+                sorted(target_cls.rdf_type for target_cls in spec.object_target_classes)
+            )
+        return tuple(sorted(spec.data_range_datatype_iris))
+
+    @classmethod
+    def _build_field_override_target_node(
+        cls,
+        g: Graph,
+        spec: ResolvedFieldSpec,
+    ) -> URIRef | BNode | None:
+        if spec.property_kind == "object":
+            target_terms = tuple(
+                URIRef(target_cls.rdf_type) for target_cls in spec.object_target_classes
+            )
+            is_datatype = False
+        else:
+            target_terms = tuple(
+                URIRef(datatype_iri) for datatype_iri in spec.data_range_datatype_iris
+            )
+            is_datatype = True
+
+        if not target_terms:
+            return None
+        if len(target_terms) == 1:
+            return target_terms[0]
+        return ogm_utils.build_owl_union_node(
+            g,
+            target_terms,
+            is_datatype=is_datatype,
+        )
+
+    @staticmethod
+    def _minimize_property_range_iris(range_iris: Set[str]) -> tuple[str, ...]:
+        mapping: dict[str, Any] = {}
+        for iri in range_iris:
+            class_obj = (
+                KnowledgeGraph.class_lookup.get(iri)
+                if KnowledgeGraph.class_lookup
+                else None
+            )
+            mapping[iri] = class_obj
+
+        keep = set(mapping)
+        for parent_iri, parent_cls in mapping.items():
+            if parent_cls is None:
+                continue
+            for child_iri, child_cls in mapping.items():
+                if parent_iri == child_iri or child_cls is None:
+                    continue
+                if issubclass(child_cls, parent_cls):
+                    keep.discard(parent_iri)
+        return tuple(sorted(keep, key=str))
+
+    @classmethod
+    def _override_is_redundant_with_property_range(
+        cls,
+        spec: ResolvedFieldSpec,
+        target_node: URIRef | BNode,
+    ) -> bool:
+        if spec.property_kind != "object" or not isinstance(target_node, URIRef):
+            return False
+
+        pr_lookup = KnowledgeGraph._construct_property_domain_range_lookup()
+        range_iris: set[str] = pr_lookup.get(spec.property_iri, {}).get(
+            "rdfs_range", set()
+        )
+        if not range_iris:
+            return False
+
+        minimized = cls._minimize_property_range_iris(range_iris)
+        return len(minimized) == 1 and minimized[0] == str(target_node)
+
+    @staticmethod
+    def _add_all_values_from_restriction(
+        g: Graph,
+        owner_iri: str,
+        prop_iri: str,
+        target_node: URIRef | BNode,
+    ) -> None:
+        restriction = BNode()
+        g.add((restriction, RDF.type, OWL.Restriction))
+        g.add((restriction, OWL.onProperty, URIRef(prop_iri)))
+        g.add((restriction, OWL.allValuesFrom, target_node))
+        g.add((URIRef(owner_iri), RDFS.subClassOf, restriction))
+
+    @classmethod
     def _export_field_type_overrides_to_owl(cls, g: Graph) -> Graph:
         """
         Export OWL restrictions for fields that override their type annotation from parent classes.
@@ -3020,101 +3124,39 @@ Inherits from: GraphBaseModel
         # this class's field types against parent declarations.
         cls._ensure_model_ready()
 
-        if not cls.__irirefs__:
+        child_specs = cls.get_field_specs()
+        if not child_specs:
             return g
 
         cls_iri = cls.rdf_type
 
-        for field_name, prop_iri in cls.__irirefs__.items():
-            # check if this field exists in current class's model_fields
-            if field_name not in cls.model_fields:
+        for field_name in child_specs:
+            child_spec = cls.get_field_spec(field_name)
+            parent_spec = cls._select_parent_override_spec(field_name)
+            if parent_spec is None:
                 continue
 
-            # get the current class's field type
-            current_type = cls.get_field_spec(field_name).resolved_value_type
+            if child_spec.property_iri != parent_spec.property_iri:
+                continue
 
-            # check parent classes to see if this field is overridden
-            parent_type = None
-            for parent_cls in cls.__bases__:
-                if (
-                    hasattr(parent_cls, "__irirefs__")
-                    and parent_cls.__irirefs__
-                    and field_name in parent_cls.__irirefs__
-                    and hasattr(parent_cls, "model_fields")
-                    and field_name in parent_cls.model_fields
-                ):
-                    # Parent override comparisons must use the same readiness
-                    # boundary as the child view.
-                    parent_cls._ensure_model_ready()
-                    parent_type = parent_cls.get_field_spec(
-                        field_name
-                    ).resolved_value_type
-                    break  # use the first parent that defines this field
+            if cls._field_spec_override_target_key(
+                child_spec
+            ) == cls._field_spec_override_target_key(parent_spec):
+                continue
 
-            # if we found a parent type and it's different from current type, create restriction
-            if (
-                parent_type is not None
-                and current_type != parent_type
-                and hasattr(current_type, "rdf_type")
-            ):
-                prop_cls = KnowledgeGraph.property_lookup.get(prop_iri)
-                if prop_cls and issubclass(prop_cls, ObjectProperty):
-                    # If the global property range minimizes to the child's type,
-                    # skip the redundant restriction. Failures here should stay
-                    # visible because they change exported ontology semantics.
-                    pr_lookup = KnowledgeGraph._construct_property_domain_range_lookup()
-                    rr: set[str] = pr_lookup.get(prop_iri, {}).get("rdfs_range", set())
+            target_node = cls._build_field_override_target_node(g, child_spec)
+            if target_node is None:
+                continue
 
-                    def _minimize(ranges: set[str]) -> list[str]:
-                        mapping = {}
-                        for iri in ranges:
-                            cobj = (
-                                KnowledgeGraph.class_lookup.get(iri)
-                                if KnowledgeGraph.class_lookup
-                                else None
-                            )
-                            mapping[iri] = cobj
-                        keep = set(mapping.keys())
-                        for ia, ca in mapping.items():
-                            if ca is None:
-                                continue
-                            for ib, cb in mapping.items():
-                                if ia == ib or cb is None:
-                                    continue
-                                if issubclass(cb, ca):
-                                    if ia in keep and ib in keep:
-                                        keep.discard(ia)
-                        return sorted(keep, key=str)
+            if cls._override_is_redundant_with_property_range(child_spec, target_node):
+                continue
 
-                    minimized = _minimize(rr) if rr else []
-                    if len(minimized) == 1 and minimized[0] == current_type.rdf_type:
-                        # Redundant with property-level range; do not emit
-                        continue
-                    # create owl:allValuesFrom restriction for object properties
-                    restriction = BNode()
-                    g.add((restriction, RDF.type, OWL.Restriction))
-                    g.add((restriction, OWL.onProperty, URIRef(prop_iri)))
-                    g.add(
-                        (
-                            restriction,
-                            OWL.allValuesFrom,
-                            URIRef(current_type.rdf_type),
-                        )
-                    )
-                    g.add((URIRef(cls_iri), RDFS.subClassOf, restriction))
-                elif prop_cls and issubclass(prop_cls, DatatypeProperty):
-                    # create owl:allValuesFrom restriction for data properties
-                    restriction = BNode()
-                    g.add((restriction, RDF.type, OWL.Restriction))
-                    g.add((restriction, OWL.onProperty, URIRef(prop_iri)))
-                    g.add(
-                        (
-                            restriction,
-                            OWL.allValuesFrom,
-                            URIRef(ogm_utils.cast_python_to_xsd(current_type)),
-                        )
-                    )
-                    g.add((URIRef(cls_iri), RDFS.subClassOf, restriction))
+            cls._add_all_values_from_restriction(
+                g,
+                cls_iri,
+                child_spec.property_iri,
+                target_node,
+            )
 
         return g
 
