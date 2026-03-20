@@ -489,93 +489,99 @@ document.
   shape metadata, so the codec contract is not yet fully closed over the
   resolved spec.
 
-### 3.8 Semantic Package Layout and Migration Map — Proposed
+### 3.8 GraphBaseModel-Preserving Helper Extraction Plan — Proposed
 
-The current package boundary is still anchored on `core.py`, which forces
-registry, ontology, field-spec building, object lifecycle, pull/push, and RDF
-helpers to evolve in one file. The next structural cleanup should instead use
-**semantic ownership** as the file boundary.
+As of the current codebase snapshot (`2026-03-20`), `core.py` is still ~4280
+lines and `GraphBaseModel` alone spans ~2300 lines with 58 methods. The latest
+stage suites also reach into several private `GraphBaseModel` methods directly
+(`_build_field_spec()`, `_apply_subject_graph_to_local()`,
+`_collect_diff_to_graph()`, etc.). That makes a file-level breakup of
+`GraphBaseModel` itself a poor next step.
+
+The next structural cleanup should therefore **preserve `GraphBaseModel` as one
+class with the same outward API**, and move only helper implementations out of
+`core.py`.
 
 Target internal layout:
 
 ```text
 grafico/akg/ogm/
   __init__.py
+  core.py
   exceptions.py
+  field_spec.py
+  codecs.py
+  graph_views.py
 
-  schema/
+  _internal/
     annotation.py
     core_schema.py
-    field_spec.py
-
-  registry/
-    knowledge_graph.py
-    ontology.py
-    properties.py
-
-  runtime/
-    model.py
-    pull.py
-    reconcile.py
-    graph_ops.py
-
-  rdf/
-    codecs.py
-    graph_views.py
-    ndarray.py
-    owl.py
-    terms.py
+    model_field_spec.py
+    model_sync.py
+    model_apply.py
+    model_graph.py
+    rdf_ndarray.py
+    rdf_owl.py
+    rdf_terms.py
 ```
 
 Implementation rules:
 
-- Keep `grafico.akg.ogm.__init__` as the only supported public import surface.
-  Internal file moves should be hidden behind re-exports.
-- Do **not** split `GraphBaseModel` across mixins just to satisfy file layout.
-  Keep one class definition in `runtime/model.py`; move heavy method bodies by
-  extracting helper functions into sibling modules and delegating from the
-  class.
-- Treat `core.py` and `utils.py` as temporary compatibility shims only during
-  the migration. The target end state is that neither file remains the package's
-  semantic catch-all.
-- Move by stable seams that already exist in production (`get_field_spec*`,
-  `pull_from_kg()`, `_apply_subject_graph_to_local()`,
-  `_collect_diff_to_graph()`, `graph_views`, codec selection) instead of
-  inventing another abstraction layer first.
+- Keep `GraphBaseModel`, `BaseOntology`, `KnowledgeGraph`, and the property base
+  classes reachable from their existing public import paths.
+- Do **not** move public `GraphBaseModel` methods into separate public modules
+  such as `runtime/pull.py` or `runtime/reconcile.py`. That changes the
+  ownership model in a way that does not match the current code or tests.
+- Preserve existing `GraphBaseModel` method names, including the private ones
+  that current refactor-stage tests call directly. If implementation moves,
+  keep thin wrapper methods on the class.
+- Treat new `_internal/*` modules as implementation detail only. They should
+  host extracted helper functions, not become a second public API surface.
+- Keep `core.py` as the orchestration/home of the public base classes. The
+  success criterion is not "delete `core.py`"; it is "remove long helper
+  implementations from `core.py` so the remaining code reads as public model
+  behavior rather than local plumbing."
 
 Migration map for implementers:
 
 | Current source | Current symbols / responsibility | Target file | Migration note |
 |---|---|---|---|
-| `core.py`, `field_spec.py`, `utils.py` | `ResolvedFieldSpec`, `AnnotationAnalysis`, `EnumConstraint`, `process_literal_annotation()`, `analyze_annotation()`, `_inspect_annotation_tree()` | `schema/field_spec.py`, `schema/annotation.py` | `GraphBaseModel.get_field_spec()` remains the cache owner, but field-shape analysis and spec data types move under `schema/`. |
-| `core.py` | `_merge_constraint_metadata()`, `_unwrap_core_schema()`, `_schema_constraints()`, `_translate_literal_expected()`, `_select_structural_inner_schema()`, `_schema_is_any()`, `_CoreSchemaTranslation`, `_default_cardinality()`, `_translate_core_schema_node()`, `_translate_core_schema_to_field_spec_components()`, `_normalize_tuple_element_type()`, `_normalize_data_range_datatype_iris()`, `_build_field_spec_type_adapter()` | `schema/core_schema.py` | Keep one core-schema translation boundary owned by Pydantic semantics; do not reopen annotation logic downstream. |
-| `core.py` | `_IriPullReservation`, `KnowledgeGraph` | `registry/knowledge_graph.py` | Pure in-memory registry and same-IRI pull coordination. |
-| `core.py` | `_validated_namespace_base()`, `BaseOntology`, `Owl`, `irirefs()` | `registry/ontology.py` | Namespace policy and ontology-level registration belong together. |
-| `core.py` | `GraphBaseProperty`, `ObjectProperty`, `DatatypeProperty`, `TransitiveProperty` | `registry/properties.py` | Property registration, predicate IRI derivation, and property-level OWL export stay together. |
-| `core.py` | `ObjectState`, `GraphBaseModel.__new__()`, `__init__()`, `model_post_init()`, `_register_object()`, `is_shallow()`, `is_loaded()`, `shallow_construct()`, `get_by_iri()`, `retrieve_subclass()`, `construct_subclass_dictionary()` | `runtime/model.py` | Keep the object identity / lifecycle surface in one class file. |
-| `core.py` | `_resolve_target_class()`, `_resolve_object_property_target_class()`, `_pull_object_properties()`, `_pull_data_properties()`, `_pull_rdfs_properties()`, `_instantiate_or_update()`, `pull_from_kg()`, `pull_all_instances_from_kg()`, `push_all_instances_to_kg()` | `runtime/pull.py` | Extract helper functions first; then turn `GraphBaseModel` methods into thin delegates. |
-| `core.py` | `_create_cache()`, `revert_local_changes()`, `_update_according_to_fetch()`, `_decode_subject_graph_data_property()`, `_decode_subject_graph_object_property()`, `_shape_object_property_value()`, `_is_read_only_computed_property()`, `_apply_subject_graph_to_local()`, `push_to_kg()`, `delete_in_kg()` | `runtime/reconcile.py` | Reconciliation, local apply, and push-time overwrite policy should live together. |
-| `core.py` | `_collect_diff_to_graph()`, `_materialize_graph()`, `_build_subject_mapping_for_graph_export()`, `graph()`, `triples()`, `get_object_and_data_properties()`, `get_object_properties()`, `get_data_properties()`, `get_object_property_by_iri()`, `_exclude_keys_for_compare_()`, `__eq__()`, `__hash__()`, `_make_hash_sha256_()`, `_make_hashable_()` | `runtime/graph_ops.py` | Group graph materialization, diffing, export mapping, and structural comparison helpers. |
-| `codecs.py` | `FieldCodec`, `ObjectReferenceCodec`, `LiteralValueCodec`, `TupleRdfListCodec`, `NDArrayCodec`, `select_field_codec()` | `rdf/codecs.py` | Can land late with re-export shim to minimize import churn. |
-| `graph_views.py` | `parse_rdf_list_to_tuple()`, `build_rdf_list()`, `scope_graph_for_depth()`, `extract_field_values_from_subject_graph()`, `build_subject_graph_from_mapping()` | `rdf/graph_views.py` | Keep subject-scoped graph extraction/building separate from runtime reconciliation. |
-| `utils.py` | `encode_ndarray()`, `decode_ndarray()`, `validate_ndarray_shape_dtype()` | `rdf/ndarray.py` | NDArray serialization and runtime validation are RDF codec concerns, not general utils. |
-| `utils.py` | `as_uri_ref()`, `iri_n3()` | `rdf/terms.py` | Thin RDF term helpers only. |
-| `utils.py` | `create_owl_datatype_restriction()`, `create_owl_data_one_of()`, `build_owl_union_node()` | `rdf/owl.py` | OWL node construction should be isolated from annotation and runtime logic. |
+| `utils.py` | `AnnotationAnalysis`, `EnumConstraint`, `process_literal_annotation()`, `analyze_annotation()`, `_inspect_annotation_tree()` | `_internal/annotation.py` | `field_spec.py` remains the public semantic data type; annotation walking becomes internal implementation. |
+| `core.py` | `_merge_constraint_metadata()`, `_unwrap_core_schema()`, `_schema_constraints()`, `_translate_literal_expected()`, `_select_structural_inner_schema()`, `_schema_is_any()`, `_CoreSchemaTranslation`, `_default_cardinality()`, `_translate_core_schema_node()`, `_translate_core_schema_to_field_spec_components()`, `_normalize_tuple_element_type()`, `_normalize_data_range_datatype_iris()`, `_build_field_spec_type_adapter()` | `_internal/core_schema.py` | This is already a pure helper seam and should leave `core.py` first. |
+| `core.py` | `GraphBaseModel._hydrate_field_spec_cache()`, `GraphBaseModel._build_field_spec()` implementation bodies | `_internal/model_field_spec.py` | Keep the classmethods on `GraphBaseModel`; move the build/hydration logic they call. |
+| `core.py` | `GraphBaseModel._resolve_target_class()`, `_resolve_object_property_target_class()`, `_pull_object_properties()`, `_pull_data_properties()`, `_pull_rdfs_properties()`, `_instantiate_or_update()` | `_internal/model_sync.py` | These are helper phases of sync, not standalone public APIs. `pull_from_kg()` and `pull_all_instances_from_kg()` stay on `GraphBaseModel`. |
+| `core.py` | `GraphBaseModel._create_cache()`, `_update_according_to_fetch()`, `_decode_subject_graph_data_property()`, `_decode_subject_graph_object_property()`, `_shape_object_property_value()`, `_is_read_only_computed_property()`, `_apply_subject_graph_to_local()` | `_internal/model_apply.py` | Keep the wrapper methods on the class because tests and call sites already use them. |
+| `core.py` | `GraphBaseModel._collect_diff_to_graph()`, `_materialize_graph()`, `_build_subject_mapping_for_graph_export()` | `_internal/model_graph.py` | These are graph-state helpers used by `graph()`, `push_to_kg()`, and reconciliation. |
+| `utils.py` | `encode_ndarray()`, `decode_ndarray()`, `validate_ndarray_shape_dtype()` | `_internal/rdf_ndarray.py` | `codecs.py` stays public and imports the internal helper. |
+| `utils.py` | `as_uri_ref()`, `iri_n3()` | `_internal/rdf_terms.py` | Keep RDF term normalization out of the annotation/helper bucket. |
+| `utils.py` | `create_owl_datatype_restriction()`, `create_owl_data_one_of()`, `build_owl_union_node()` | `_internal/rdf_owl.py` | OWL term construction is a separate concern from annotation analysis and model sync. |
+
+What stays where for now:
+
+- `GraphBaseModel` stays in `core.py`.
+- `pull_from_kg()`, `push_to_kg()`, `graph()`, and `_export_to_owl()` stay as
+  `GraphBaseModel` methods.
+- `KnowledgeGraph`, `BaseOntology`, `GraphBaseProperty`, `ObjectProperty`,
+  `DatatypeProperty`, and `TransitiveProperty` also stay in `core.py` for this
+  slice unless a later follow-up finds a compelling reason to move the public
+  class definitions themselves.
+- `codecs.py`, `graph_views.py`, and `field_spec.py` are already coherent
+  enough as public modules and do not need another public package shuffle in
+  the same refactor slice.
 
 Ordering guidance:
 
-1. Move registry types out of `core.py` first; their boundaries are already
-   the cleanest and least coupled to `GraphBaseModel` internals.
-2. Move field-spec / annotation / core-schema ownership into `schema/` next so
-   the canonical semantic contract is no longer physically buried inside
-   `core.py`.
-3. Keep `GraphBaseModel` as a single class in `runtime/model.py`, but extract
-   pull/reconcile/graph helper bodies into `runtime/pull.py`,
-   `runtime/reconcile.py`, and `runtime/graph_ops.py`.
-4. Move RDF helpers out of `utils.py` last, then delete `utils.py` as a
-   catch-all module.
-5. Delete `core.py` only after all internal imports are updated and the stage
-   suites still pass through the public `grafico.akg.ogm` surface.
+1. Extract annotation and core-schema helper functions first. They are the
+   cleanest module-level seams and reduce the top-level bulk in `core.py`
+   without touching public class ownership.
+2. Extract field-spec build/hydration helpers next, but keep
+   `GraphBaseModel.get_field_spec()` / `get_field_specs()` and the private
+   classmethod wrappers exactly where they are.
+3. Extract sync/apply/graph private helper implementations behind stable
+   wrapper methods on `GraphBaseModel`.
+4. Move the remaining RDF/OWL/NDArray helper functions out of `utils.py`.
+5. Only after the helper extraction stabilizes should the codebase reassess
+   whether any public class definitions deserve their own public modules.
 
 ---
 
@@ -930,7 +936,7 @@ Success condition:
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
 | Stage 4 | Completed | The 2026-03-19 follow-up slices landed: computed tuple / NDArray reconciliation, literal-union decode semantics, tuple spec ownership, and later same-day object-union target dispatch all now route through the canonical spec + codec + TypeAdapter contract |
 | Post-Stage-4 RDFLib alignment | In progress | Transitive closure, batched lookup, local decode, diff fallback, recursive diff reads, codec reads, and RDFS reads now delegate to RDFLib helpers; remaining work is term-conversion cleanup plus any justified low-level closure walkers / serialization policy |
-| Stage 5 | Proposed | Retire monolithic `core.py` / `utils.py` structure by moving code to the semantic package layout in §3.8 while preserving the public `grafico.akg.ogm` import surface |
+| Stage 5 | Proposed | Slim `core.py` by extracting helper implementations to internal modules while preserving `GraphBaseModel` and the existing public import/method surface |
 
 Implementation snapshot for collaborators:
 
@@ -1665,35 +1671,48 @@ earlier `~600`-line budget turned out to be aspirational rather than a Stage 4
 blocker because the remaining bulk is active NDArray/annotation support code
 rather than duplicated pull/apply/export/reconcile flow logic.
 
-### Stage 5 — Semantic Package Split [Proposed]
+### Stage 5 — GraphBaseModel-Preserving Helper Extraction [Proposed]
 
-**Goal:** Replace file organization by semantic ownership rather than by
-historical accumulation in `core.py` and `utils.py`.
+**Goal:** Reduce `core.py` complexity by extracting helper implementations,
+while keeping `GraphBaseModel` intact and preserving the existing public API
+and method surface.
 
 Tasks:
 
-1. Create the target internal packages from §3.8 and keep temporary re-export
-   shims so the public `grafico.akg.ogm` import surface stays stable.
-2. Move `KnowledgeGraph`, `BaseOntology`, and property classes out of
-   `core.py` into `registry/`.
-3. Move field-spec, annotation, and core-schema translation ownership into
-   `schema/`.
-4. Move `GraphBaseModel` into `runtime/model.py`, but keep it as one class;
-   extract pull/reconcile/graph helper bodies into sibling modules rather than
-   introducing mixins.
-5. Move RDF/OWL/NDArray/term helpers into `rdf/` and delete `utils.py` as the
-   package catch-all.
-6. Delete `core.py` only after all stage suites and the legacy OGM regression
-   surface still pass through `grafico.akg.ogm.__init__`.
+1. Create the `_internal/*` helper modules described in §3.8. These are
+   implementation modules only; they must not become a second public surface.
+2. Move annotation and core-schema translation helpers out of `core.py` /
+   `utils.py` first.
+3. Extract the implementation bodies of
+   `GraphBaseModel._hydrate_field_spec_cache()` and
+   `GraphBaseModel._build_field_spec()` into `_internal/model_field_spec.py`,
+   but keep the classmethod wrappers on `GraphBaseModel`.
+4. Extract sync/apply/graph private helper implementations into
+   `_internal/model_sync.py`, `_internal/model_apply.py`, and
+   `_internal/model_graph.py`, while preserving the existing method names on
+   `GraphBaseModel`.
+5. Move the remaining RDF/OWL/NDArray/term helpers out of `utils.py` into
+   `_internal/rdf_*` helpers. `codecs.py` and `graph_views.py` stay public and
+   import those internal helpers.
+6. Reassess public class file layout only after the helper extraction is
+   stable. Moving `GraphBaseModel` itself, or scattering its methods across
+   public modules, is explicitly out of scope for this stage.
 
-**Success condition:** `core.py` no longer exists as a semantic grab-bag,
-`utils.py` is gone or reduced to a temporary compatibility shim slated for
-deletion, and each remaining module owns one coherent responsibility that
-matches the runtime boundaries already established in Stages 1-4.
+**Success condition:** `GraphBaseModel` is still the same outward class with the
+same public and test-observed method surface, but `core.py` no longer contains
+the long helper implementations that currently obscure that surface. `utils.py`
+is no longer the package catch-all for unrelated RDF, OWL, ndarray, and
+annotation helpers.
 
 ---
 
 ## 6. Estimated Impact
+
+This section is historical context from the earlier monolith-split plan. After
+the 2026-03-20 Stage 5 rewrite, these line-count estimates are no longer the
+acceptance criteria for the next slice. Stage 5 should now be judged primarily
+by whether helper implementations leave `core.py` / `utils.py` while the public
+`GraphBaseModel` surface stays stable.
 
 | File | Current | After (est.) | Reduction |
 |---|---|---|---|
