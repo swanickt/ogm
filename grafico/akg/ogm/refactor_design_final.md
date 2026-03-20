@@ -635,6 +635,32 @@ Targeted TDD coverage for the fail-fast slice should lock:
 - recursive diff and computed-field graph apply no longer hide unexpected
   field-spec/assignment errors behind silent fallback branches.
 
+**Implementation status (2026-03-20):**
+
+- **Phase D1 landed:** `_hydrate_field_spec_cache()` no longer tolerates
+  partially-built field-spec caches. Once `_ensure_model_ready()` crosses the
+  rebuild boundary, `_build_field_spec()` failures now stop readiness
+  hydration immediately instead of leaving a later `KeyError` trap behind.
+- **Phase D2 landed:** `_export_field_type_overrides_to_owl()` now fails fast
+  on readiness/spec failures for both the current class and parent classes.
+  The redundant-range minimization path also no longer swallows property
+  domain/range lookup failures before emitting restrictions.
+- **Phase D3 landed:** `_shape_object_property_value()` no longer converts
+  `ValidationError` into a compatibility fallback candidate. Object-property
+  shaping now treats `TypeAdapter.validate_python(...)` as the real validation
+  boundary.
+- **Phase D4 landed:** `_collect_diff_to_graph()` no longer degrades to
+  `spec = None` when field-spec lookup fails, and `_apply_subject_graph_to_local()`
+  now distinguishes explicit read-only computed properties from unexpected
+  setter/descriptor failures so only the known read-only case is skipped.
+
+Validation snapshot for the fail-fast slice:
+
+- `uv run pytest -q tests/grafico/akg/ogm/test_stage1_field_spec.py`
+- `uv run pytest -q tests/grafico/akg/ogm/test_stage4_core_cleanup.py`
+- `uv run pytest -q tests/grafico/akg/ogm/test_stage3_apply_object_properties.py tests/grafico/akg/ogm/test_stage3_apply_type_adapter.py tests/grafico/akg/ogm/test_stage3_pull_object_properties.py`
+- `uv run pytest -q tests/grafico/akg/ogm/test_ogm.py::test_field_type_override_owl_export`
+
 ### 4.6 `to_set()` Simplification — Completed
 
 **Codex revision position:** Do not simplify `to_set()` via generic iterable
