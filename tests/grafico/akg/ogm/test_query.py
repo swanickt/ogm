@@ -2,6 +2,7 @@ import pytest
 
 from rdflib import Graph, URIRef, Literal, XSD
 
+import grafico.akg.query as akg_query
 from grafico.akg.query import RdflibClient, SparqlClient
 
 
@@ -188,3 +189,29 @@ def test_check_if_triple_exist(
 ):
     sparql_client = initialise_test_triples
     assert sparql_client.check_if_triple_exist(s, p, o, data_type) == expected_result
+
+
+def test_query_module_retires_trim_helper_and_keeps_bracketed_iri_support(
+    initialise_test_triples,
+):
+    assert not hasattr(akg_query, "_trim_iri")
+
+    sparql_client = initialise_test_triples
+
+    assert (
+        sparql_client.check_if_triple_exist(
+            "<http://s>",
+            "<http://p0>",
+            "<http://o>",
+        )
+        is True
+    )
+    assert (
+        sparql_client.check_if_triple_exist(
+            "<http://s>",
+            "<http://p3>",
+            3,
+            "<http://www.w3.org/2001/XMLSchema#int>",
+        )
+        is True
+    )

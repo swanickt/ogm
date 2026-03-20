@@ -94,13 +94,13 @@ def test_stage43b2_property_classes_do_not_need_custom_metaclass():
 
 def test_stage43b2_datatype_restriction_uses_rdflib_collection(monkeypatch):
     calls = {"count": 0}
-    original = ogm_utils.Collection
+    original = Graph.collection
 
-    def wrapped(graph, uri, seq):
+    def wrapped(self, uri):
         calls["count"] += 1
-        return original(graph, uri, seq)
+        return original(self, uri)
 
-    monkeypatch.setattr(ogm_utils, "Collection", wrapped)
+    monkeypatch.setattr(Graph, "collection", wrapped)
 
     class _GtConstraint:
         gt = 0
@@ -123,13 +123,13 @@ def test_stage43b2_datatype_restriction_uses_rdflib_collection(monkeypatch):
 
 def test_stage43b2_data_one_of_uses_rdflib_collection(monkeypatch):
     calls = {"count": 0}
-    original = ogm_utils.Collection
+    original = Graph.collection
 
-    def wrapped(graph, uri, seq):
+    def wrapped(self, uri):
         calls["count"] += 1
-        return original(graph, uri, seq)
+        return original(self, uri)
 
-    monkeypatch.setattr(ogm_utils, "Collection", wrapped)
+    monkeypatch.setattr(Graph, "collection", wrapped)
 
     g = Graph()
     data_range = ogm_utils.create_owl_data_one_of(g, [True, False, True])
@@ -138,6 +138,29 @@ def test_stage43b2_data_one_of_uses_rdflib_collection(monkeypatch):
     one_of = g.value(data_range, OWL.oneOf)
     assert one_of is not None
     assert set(g.items(one_of)) == {Literal(True), Literal(False)}
+
+
+def test_stage43d_union_helper_uses_graph_collection(monkeypatch):
+    calls = {"count": 0}
+    original = Graph.collection
+
+    def wrapped(self, uri):
+        calls["count"] += 1
+        return original(self, uri)
+
+    monkeypatch.setattr(Graph, "collection", wrapped)
+
+    g = Graph()
+    node = ogm_utils.build_owl_union_node(
+        g,
+        [XSD.string, XSD.integer],
+        is_datatype=True,
+    )
+
+    assert calls["count"] == 1
+    head = g.value(node, OWL.unionOf)
+    assert head is not None
+    assert list(g.items(head)) == [XSD.string, XSD.integer]
 
 
 def test_stage43b2_to_set_is_explicit_container_shaper():
