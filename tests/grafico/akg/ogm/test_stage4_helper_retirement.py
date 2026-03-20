@@ -20,7 +20,8 @@ def test_stage41_legacy_public_shape_helpers_removed_from_utils():
 def test_stage43b2_private_legacy_shape_helpers_removed_from_utils():
     assert not hasattr(ogm_utils, "_shape_from_annotation_legacy")
     assert not hasattr(ogm_utils, "_coerce_scalar_legacy")
-    assert callable(getattr(ogm_utils, "_unwrap_container_element_type", None))
+    assert not hasattr(ogm_utils, "_unwrap_container_element_type")
+    assert not hasattr(ogm_utils, "_annotation_element_type")
     assert not hasattr(ogm_utils, "_collect_object_target_types")
 
 
@@ -46,11 +47,7 @@ def _raise_if_called(*_args, **_kwargs):
     raise AssertionError("helper should not be called")
 
 
-def test_stage4_annotation_analysis_derives_element_type_without_unwrap_helper(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setattr(ogm_utils, "_unwrap_container_element_type", _raise_if_called)
-
+def test_stage4_annotation_analysis_derives_element_type_without_unwrap_helper():
     analysis = ogm_utils.analyze_annotation(
         Annotated[list[Annotated[int, Field(gt=0)]], Field(min_length=1)]
     )

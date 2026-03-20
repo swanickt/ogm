@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import math
 from typing import Annotated, ClassVar, Literal, Optional, get_args, get_origin
 
@@ -8,6 +9,7 @@ from annotated_types import Gt, Le
 from pydantic import Field, PrivateAttr, TypeAdapter, computed_field
 from rdflib.namespace import XSD
 
+import grafico.akg.ogm.core as ogm_core
 import grafico.akg.ogm.utils as ogm_utils
 from grafico.akg.ogm import (
     BaseOntology,
@@ -64,6 +66,15 @@ def test_stage42_public_unpack_helpers_removed_from_utils():
     assert not hasattr(ogm_utils, "unpack_computed_field_info")
     assert not hasattr(ogm_utils, "_unpack_field_info_legacy")
     assert not hasattr(ogm_utils, "_unpack_computed_field_info_legacy")
+
+
+def test_stage42_split_core_schema_walk_helpers_removed_from_core():
+    assert not hasattr(ogm_core, "_translate_core_schema_python_type")
+    assert not hasattr(ogm_core, "_translate_core_schema_cardinality")
+
+    source = inspect.getsource(_translate_core_schema_to_field_spec_components)
+    assert "_translate_core_schema_python_type" not in source
+    assert "_translate_core_schema_cardinality" not in source
 
 
 def test_stage42_get_field_spec_replaces_legacy_field_info_facade():
@@ -212,3 +223,11 @@ def test_stage42_core_schema_literal_translation_reuses_literal_parser(
     assert calls == [(annotation, "status")]
     assert python_type is str
     assert constraint_metadata == [sentinel]
+
+
+def test_stage42_field_spec_builder_no_longer_reunwraps_annotation_outputs():
+    build_source = inspect.getsource(GraphBaseModel._build_field_spec)
+    normalize_source = inspect.getsource(ogm_core._normalize_data_range_datatype_iris)
+
+    assert "_unwrap_container_element_type" not in build_source
+    assert "_unwrap_container_element_type" not in normalize_source
