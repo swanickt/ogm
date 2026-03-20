@@ -321,6 +321,67 @@ pull_from_kg()
 
 This decomposition happens in Stage 2, after `ResolvedFieldSpec` exists.
 
+### 3.6.1 Same-IRI Pull Reservation — Agreed
+
+**Problem:** `iri_loading_in_progress` currently mixes two different jobs:
+
+- publish a typed shallow placeholder once `target_clz` is known so recursive
+  object-property pulls can terminate cycles; and
+- tell another top-level `pull_from_kg()` call that the same IRI is already in
+  flight.
+
+Those two jobs need different timing. The typed placeholder cannot be created
+until after `get_outgoing_and_attributes(...)` and `_resolve_target_class(...)`
+have run, but same-IRI concurrent pulls must be coordinated before any remote
+fetch starts. If coordination only happens through the late placeholder, a
+second top-level pull can pass the entry check, race with the first load, and
+then observe the first call's shallow placeholder as `existing_inst`. That can
+send a shallow object through reconciliation and field access, raising
+`ShallowObjectError` and potentially leaving the registry with a stranded
+shallow instance.
+
+**Resolution:** Split "early reservation" from "typed loading placeholder".
+
+- Add an early per-IRI reservation owned by the top-level pull coordinator.
+  The reservation key is just the raw IRI string, and it must be acquired
+  before `get_outgoing_and_attributes(...)` or target-class resolution.
+- Keep `iri_loading_in_progress` as the typed shallow-placeholder map used only
+  after `target_clz` is resolved and only for recursive cycle termination /
+  object-reference shaping.
+- A concurrent top-level pull for the same IRI must not receive the shallow
+  placeholder as its result. It should wait for the owner load to finish, then
+  reuse the fully loaded object from lookup or surface the owner failure.
+- Reservation cleanup and placeholder cleanup must both run on success and on
+  failure, so an exception cannot strand either the early reservation or the
+  typed loading marker.
+
+**Target coordinator flow:**
+
+```python
+reserve_iri(iri)
+try:
+    props = query_client.get_outgoing_and_attributes({iri})
+    target_clz = _resolve_target_class(iri, props[iri])
+    _publish_loading_placeholder(target_clz.shallow_construct(instance_iri=iri))
+    try:
+        ... pull nested fields ...
+        ... instantiate_or_update ...
+    finally:
+        _remove_loading_placeholder(iri)
+finally:
+    _release_iri_reservation(iri)
+```
+
+**Required regression coverage:**
+
+- two concurrent top-level `pull_from_kg()` calls for the same IRI must return
+  the same loaded object identity instead of a shallow placeholder or duplicate
+  remote load path;
+- if the owner pull fails, both the early reservation and the typed loading map
+  must be empty afterward; and
+- recursive cycle termination must still use the typed shallow placeholder path
+  without waiting on the top-level reservation mechanism.
+
 ### 3.7 Unified Execution Paths — Agreed
 
 All of the following paths use the same `ResolvedFieldSpec` and codec selection:
@@ -1112,6 +1173,14 @@ Execution note as of 2026-03-19:
   deepest-subclass algorithm for heterogeneous object-property unions, and
   batch union-target `get_outgoing_and_attributes()` prefetch once per
   top-level `pull_from_kg()` call instead of once per holder/field.
+- **Outstanding follow-up [Needed]**: split same-IRI top-level pull
+  coordination from the typed shallow-placeholder path. The current loading
+  marker is late enough for recursive cycle termination but too late to fully
+  coordinate concurrent top-level pulls for the same IRI. Introduce an early
+  per-IRI reservation (or equivalent per-IRI lock/condition) before the remote
+  fetch, keep typed shallow placeholders only for the post-class-resolution
+  recursive path, and lock the behavior with a two-thread same-IRI pull
+  regression.
 
 Tasks:
 
@@ -1126,6 +1195,8 @@ Tasks:
 6. Move NDArray handling out of `to_set()` into `NDArrayCodec`.
 7. Replace hand-written rdf:List in `graph_views.py` with
    `rdflib.collection.Collection`.
+8. Split early same-IRI pull reservation from typed loading placeholders and
+   add a concurrent same-IRI pull regression.
 
 **Success condition:** All Stage 0 tests still pass. Tuple and NDArray behavior
 is codec-driven. `pull_from_kg()` is decomposed into methods of ≤100 lines
