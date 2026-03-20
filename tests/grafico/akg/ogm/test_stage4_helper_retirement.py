@@ -37,6 +37,11 @@ def test_stage4_unused_container_error_helpers_removed_from_utils():
     assert not hasattr(ogm_utils, "raise_dict_mapping_unsupported_error")
 
 
+def test_stage4_test_only_ndarray_parser_and_logger_removed_from_utils():
+    assert not hasattr(ogm_utils, "parse_ndarray_annotation")
+    assert not hasattr(ogm_utils, "logger")
+
+
 def _raise_if_called(*_args, **_kwargs):
     raise AssertionError("helper should not be called")
 
