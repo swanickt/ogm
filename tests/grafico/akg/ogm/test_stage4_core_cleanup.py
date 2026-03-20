@@ -295,6 +295,22 @@ def test_stage43b2_recursive_diff_reads_cached_child_iris_via_graph_objects(
     )
 
 
+def test_stage43b2_recursive_diff_accepts_bracketed_child_iri_strings():
+    KnowledgeGraph.clear_object_lookup()
+
+    child = Stage43b2CoreNode()
+    child._latest_cache_graph = child._materialize_graph(0)
+
+    holder = Stage43b2CoreHolder(children=[child])
+    holder._latest_cache_graph = holder._materialize_graph(0)
+    object.__setattr__(holder, "children", [f"<{child.instance_iri}>"])
+
+    g_to_remove, g_to_add = holder._collect_diff_to_graph(Graph(), Graph(), 1)
+
+    assert len(g_to_remove) == 0
+    assert len(g_to_add) == 0
+
+
 def test_stage43b2_all_triples_of_nodes_uses_triples_choices(monkeypatch):
     calls = []
     original = ogm_core.Graph.triples_choices
