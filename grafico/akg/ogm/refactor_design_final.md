@@ -750,10 +750,10 @@ Targeted TDD coverage for the fail-fast slice should lock:
   fallback path. `_fallback_annotation_analysis()` is deleted, so projection
   failures now surface immediately after the single annotation-tree inspection.
 - **Phase D7 landed:** ambiguous truthiness normalization is now centralized in
-  `utils._is_explicitly_empty_value()`. The object/data/object-reference/RDFS
-  helpers still treat ambiguous truthiness as singleton payloads, but the
-  repeated inline `try/except ...: pass` pattern is gone and the policy is now
-  documented in one helper comment.
+  `utils._is_explicitly_empty_value()`. The repeated inline `try/except ...
+  pass` pattern is gone, and the truthiness boundary is now explicit in one
+  helper comment rather than being duplicated across object/data/object-reference/
+  RDFS shaping helpers.
 - **Phase D8 landed:** `NDArrayCodec.encode_subject_value()` no longer treats
   `ImportError` as ignorable. `numpy` is a declared dependency, so a missing
   import now surfaces as an environment/setup failure instead of silently
@@ -773,6 +773,16 @@ Targeted TDD coverage for the fail-fast slice should lock:
   `np.array_equal(...)` failures into a fake "not equal" result. Invalid local
   NDArray payloads now fail at the codec boundary with `ValueError` instead of
   being deferred to later model validation.
+- **Phase D11 landed:** the last remaining exception-type downgrades on the
+  fail-fast path are gone. `_construct_property_domain_range_lookup()` no
+  longer wraps `_ensure_model_ready()` failures in a generic `Exception`,
+  `_export_to_owl()` now preserves both readiness errors and parent-class
+  `AttributeError`s, `DatatypeProperty._add_to_graph()` lets RDFLib's original
+  `TypeError` / `ValueError` surface unchanged, and `_export_field_type_overrides_to_owl()`
+  no longer suppresses `TypeError` when range minimization sees an invalid
+  class lookup entry. In the same slice, ambiguous truthiness is no longer
+  treated as a legal singleton fallback; values that reject `__bool__` now
+  fail the shaping boundary directly.
 
 Validation snapshot for the fail-fast slice:
 
@@ -785,6 +795,9 @@ Validation snapshot for the fail-fast slice:
 - `uv run pytest -q tests/grafico/akg/ogm/test_ogm.py::test_push_to_kg_fresh tests/grafico/akg/ogm/test_ogm.py::test_push_to_kg_update`
 - `uv run pytest -q tests/grafico/akg/ogm/test_stage4_codec_cleanup.py tests/grafico/akg/ogm/test_stage4_graph_views_cleanup.py tests/grafico/akg/ogm/test_stage4_core_cleanup.py`
 - `uv run pytest -q tests/grafico/akg/ogm/test_stage2_codecs.py tests/grafico/akg/ogm/test_stage2_pull_codecs.py tests/grafico/akg/ogm/test_py_ndarray.py`
+- `uv run pytest -q tests/grafico/akg/ogm/test_stage4_codec_cleanup.py tests/grafico/akg/ogm/test_stage4_core_cleanup.py tests/grafico/akg/ogm/test_stage4_rdflib_refactor_cleanup.py`
+- `uv run pytest -q tests/grafico/akg/ogm/test_stage2_codecs.py tests/grafico/akg/ogm/test_stage2_pull_codecs.py tests/grafico/akg/ogm/test_stage4_graph_views_cleanup.py`
+- `uv run pytest -q tests/grafico/akg/ogm/test_py_ndarray.py tests/grafico/akg/ogm/test_stage4_codec_cleanup.py -k 'ndarray or codec or truthiness'`
 
 ### 4.6 `to_set()` Simplification — Completed
 
