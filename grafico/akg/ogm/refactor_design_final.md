@@ -660,6 +660,12 @@ Implementation snapshot for collaborators:
   `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`, locking the
   absence of the old public helper names and the final helper-retirement
   boundary.
+- Helper retirement now also covers the dead container-error wrappers
+  `raise_unparameterised_container_error()`,
+  `raise_container_generic_alias_error()`, and
+  `raise_dict_mapping_unsupported_error()`. They had no production callers,
+  and the live annotation/core-schema error policy already resides in
+  `core.py`.
 - Stage 4.2 production cleanup is now also implemented in the working tree:
   `unpack_field_info()` and `unpack_computed_field_info()` no longer exist as
   public `utils` helpers, and the old private `_legacy` names have now been
