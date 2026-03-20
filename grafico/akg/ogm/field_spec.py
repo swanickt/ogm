@@ -15,7 +15,7 @@ class ResolvedFieldSpec:
     property_kind: Literal["object", "data"]
     property_cls: type[Any] | None
     object_target_classes: tuple[type[Any], ...]
-    ndarray_annotation: Any | None
+    ndarray_validation_targets: tuple[Any, ...]
     is_computed: bool
     is_optional: bool
     container_origin: type | None

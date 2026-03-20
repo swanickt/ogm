@@ -356,6 +356,7 @@ def _translate_core_schema_node(
     *,
     field_name: str,
     runtime_annotation: Any,
+    is_ndarray: bool,
     schema: dict[str, Any],
     definitions: dict[str, dict[str, Any]],
     is_computed: bool,
@@ -367,6 +368,7 @@ def _translate_core_schema_node(
         inner_translation = _translate_core_schema_node(
             field_name=field_name,
             runtime_annotation=runtime_annotation,
+            is_ndarray=is_ndarray,
             schema=schema["schema"],
             definitions=definitions,
             is_computed=is_computed,
@@ -393,6 +395,7 @@ def _translate_core_schema_node(
         inner_translation = _translate_core_schema_node(
             field_name=field_name,
             runtime_annotation=runtime_annotation,
+            is_ndarray=is_ndarray,
             schema=schema["schema"],
             definitions=definitions,
             is_computed=is_computed,
@@ -413,6 +416,7 @@ def _translate_core_schema_node(
         return _translate_core_schema_node(
             field_name=field_name,
             runtime_annotation=runtime_annotation,
+            is_ndarray=is_ndarray,
             schema=inner,
             definitions=definitions,
             is_computed=is_computed,
@@ -421,7 +425,7 @@ def _translate_core_schema_node(
     default_min, default_max = _default_cardinality(is_computed=is_computed)
 
     if schema_type == "function-plain":
-        if ogm_utils.is_ndarray_annotation(runtime_annotation):
+        if is_ndarray:
             return _CoreSchemaTranslation(
                 python_type=ogm_utils.AKG_NDARRAY_DATATYPE_IRI,
                 min_cardinality=default_min,
@@ -471,6 +475,7 @@ def _translate_core_schema_node(
         item_translation = _translate_core_schema_node(
             field_name=field_name,
             runtime_annotation=runtime_annotation,
+            is_ndarray=is_ndarray,
             schema=schema["items_schema"],
             definitions=definitions,
             is_computed=False,
@@ -498,6 +503,7 @@ def _translate_core_schema_node(
             _translate_core_schema_node(
                 field_name=field_name,
                 runtime_annotation=runtime_annotation,
+                is_ndarray=is_ndarray,
                 schema=item_schema,
                 definitions=definitions,
                 is_computed=False,
@@ -548,6 +554,7 @@ def _translate_core_schema_node(
                 _translate_core_schema_node(
                     field_name=field_name,
                     runtime_annotation=runtime_annotation,
+                    is_ndarray=is_ndarray,
                     schema=choice_schema,
                     definitions=definitions,
                     is_computed=False,
@@ -606,11 +613,13 @@ def _translate_core_schema_to_field_spec_components(
     runtime_annotation: Any,
     core_schema: dict[str, Any],
     is_computed: bool,
+    is_ndarray: bool = False,
 ) -> tuple[Any, int, int | float, list[Any]]:
     core_schema, definitions = _unwrap_core_schema(core_schema)
     translation = _translate_core_schema_node(
         field_name=field_name,
         runtime_annotation=runtime_annotation,
+        is_ndarray=is_ndarray,
         schema=core_schema,
         definitions=definitions,
         is_computed=is_computed,
@@ -1860,6 +1869,7 @@ Inherits from: GraphBaseModel
                 runtime_annotation=adapter_target,
                 core_schema=type_adapter.core_schema,
                 is_computed=is_computed,
+                is_ndarray=analysis.is_ndarray,
             )
         )
         python_type = translated_value_type
@@ -1895,7 +1905,7 @@ Inherits from: GraphBaseModel
             property_kind=property_kind,
             property_cls=prop_cls,
             object_target_classes=tuple(analysis.object_target_types),
-            ndarray_annotation=adapter_target if analysis.is_ndarray else None,
+            ndarray_validation_targets=tuple(analysis.ndarray_validation_targets),
             is_computed=is_computed,
             is_optional=bool(analysis.is_optional),
             container_origin=analysis.container_origin,

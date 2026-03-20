@@ -89,15 +89,13 @@ AKG_NDARRAY_DATATYPE_IRI = rdflib.URIRef(
 )
 
 
-def is_ndarray_annotation(ann: Any) -> bool:
-    """Return True for genuine NDArray annotations, including Optional/Annotated wrappers."""
-    return bool(_collect_ndarray_annotation_candidates(ann))
-
-
-def _collect_ndarray_annotation_candidates(ann: Any) -> Tuple[Any, ...]:
-    candidates: list[Any] = []
+def _inspect_ndarray_annotation(ann: Any) -> Tuple[bool, Tuple[Any, ...]]:
+    found_ndarray = False
+    validation_targets: list[Any] = []
 
     def visit(current: Any) -> None:
+        nonlocal found_ndarray
+
         if get_origin(current) is Annotated:
             args = get_args(current) or ()
             if args:
@@ -111,15 +109,17 @@ def _collect_ndarray_annotation_candidates(ann: Any) -> Tuple[Any, ...]:
                 visit(arg)
             return
 
-        if (
-            isinstance(current, NDArrayMeta)
-            or current is NDArray
-            or current is np.ndarray
-        ) and current not in candidates:
-            candidates.append(current)
+        if isinstance(current, NDArrayMeta):
+            found_ndarray = True
+            if current not in validation_targets:
+                validation_targets.append(current)
+            return
+
+        if current is NDArray or current is np.ndarray:
+            found_ndarray = True
 
     visit(ann)
-    return tuple(candidates)
+    return found_ndarray, tuple(validation_targets)
 
 
 def encode_ndarray(arr) -> str:
@@ -204,29 +204,20 @@ def decode_ndarray(json_str: str):
     raise ValueError("Unsupported NDArray JSON 'value' form")
 
 
-def validate_ndarray_shape_dtype(arr: np.ndarray, ann: Any) -> None:  # type: ignore
-    """Validate ndarray via numpydantic's own NDArray meta validation.
+def validate_ndarray_shape_dtype(
+    arr: np.ndarray, validation_targets: Tuple[Any, ...]
+) -> None:  # type: ignore
+    """Validate ndarray against cached numpydantic NDArray targets.
 
-    Instead of replicating shape/dtype checks, delegate to the NDArrayMeta
-    callable which internally invokes interface validation (shape + dtype).
-
-    Falls back silently when annotation isn't an NDArray; raises ValueError
-    with a concise message on failure.
+    Runtime validation should consume the normalized field spec, not reopen
+    raw annotations. Each target is an NDArrayMeta alternative extracted during
+    field-spec construction.
     """
-    if not is_ndarray_annotation(ann):
+    if not validation_targets:
         return
 
-    candidates = [
-        candidate
-        for candidate in _collect_ndarray_annotation_candidates(ann)
-        if isinstance(candidate, NDArrayMeta)
-    ]
-
-    if not candidates:
-        return  # no concrete NDArray meta to validate against
-
     errors: list[str] = []
-    for cand in candidates:
+    for cand in validation_targets:
         try:
             cand(arr)  # NDArrayMeta.__call__ performs validation
             return  # success on first matching alternative
@@ -458,6 +449,7 @@ class AnnotationAnalysis(BaseModel):
     - is_optional: True if Union[..., None]
     - union_args: the non-None args for Union; empty tuple otherwise
     - is_ndarray: True if the annotation denotes an NDArray
+    - ndarray_validation_targets: concrete NDArrayMeta branches cached for runtime validation
     - object_target_types: Graph-model target branches discovered from the annotation
     """
 
@@ -467,6 +459,7 @@ class AnnotationAnalysis(BaseModel):
     is_optional: bool
     union_args: Tuple[Any, ...]
     is_ndarray: bool
+    ndarray_validation_targets: Tuple[Any, ...]
     object_target_types: Tuple[type[Any], ...]
 
 
@@ -483,6 +476,7 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
         original = ann
         object_target_types: list[type[Any]] = []
         ndarray_flag = False
+        ndarray_validation_targets: list[Any] = []
 
         def visit(current: Any) -> None:
             nonlocal ndarray_flag
@@ -520,6 +514,11 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
                 or current is np.ndarray
             ):
                 ndarray_flag = True
+                if (
+                    isinstance(current, NDArrayMeta)
+                    and current not in ndarray_validation_targets
+                ):
+                    ndarray_validation_targets.append(current)
 
             if (
                 isinstance(current, type)
@@ -589,16 +588,19 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
             is_optional=is_optional,
             union_args=union_args,
             is_ndarray=ndarray_flag,
+            ndarray_validation_targets=tuple(ndarray_validation_targets),
             object_target_types=tuple(object_target_types),
         )
     except (AttributeError, TypeError, ValueError):
         # Conservative fallback: scalar, non-optional, not ndarray
+        is_ndarray, validation_targets = _inspect_ndarray_annotation(ann)
         return AnnotationAnalysis(
             is_container=False,
             container_origin=None,
             element_type=ann,
             is_optional=False,
             union_args=(),
-            is_ndarray=is_ndarray_annotation(ann),
+            is_ndarray=is_ndarray,
+            ndarray_validation_targets=validation_targets,
             object_target_types=(),
         )
