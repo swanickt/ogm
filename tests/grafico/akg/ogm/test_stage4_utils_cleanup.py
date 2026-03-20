@@ -7,8 +7,8 @@ from fractions import Fraction
 from xml.dom.minidom import Document
 
 from pydantic import BaseModel
-from rdflib import Graph
-from rdflib.namespace import OWL, RDF, XSD
+from rdflib import Graph, Literal
+from rdflib.namespace import Namespace, OWL, RDF, XSD
 
 import grafico.akg.ogm.utils as ogm_utils
 from grafico.akg.ogm import BaseOntology, DatatypeProperty, ObjectProperty
@@ -60,14 +60,9 @@ def test_stage43b2_property_classes_do_not_need_custom_metaclass():
         Stage43b2Ontology,
     )
 
-    expected_object_iri = ogm_utils.construct_rdf_type(
-        Stage43b2Ontology.namespace_iri,
-        "Stage43b2ObjectProperty",
-    )
-    expected_data_iri = ogm_utils.construct_rdf_type(
-        Stage43b2Ontology.namespace_iri,
-        "stage43b2DatatypeProperty",
-    )
+    term_namespace = Namespace(f"{Stage43b2Ontology.namespace_iri}/")
+    expected_object_iri = str(term_namespace["Stage43b2ObjectProperty"])
+    expected_data_iri = str(term_namespace["stage43b2DatatypeProperty"])
 
     assert Stage43b2ObjectProperty.predicate_iri == expected_object_iri
     assert Stage43b2DatatypeProperty.predicate_iri == expected_data_iri
@@ -142,10 +137,7 @@ def test_stage43b2_data_one_of_uses_rdflib_collection(monkeypatch):
     assert calls["count"] == 1
     one_of = g.value(data_range, OWL.oneOf)
     assert one_of is not None
-    assert set(g.items(one_of)) == {
-        ogm_utils.make_literal(True),
-        ogm_utils.make_literal(False),
-    }
+    assert set(g.items(one_of)) == {Literal(True), Literal(False)}
 
 
 def test_stage43b2_to_set_is_explicit_container_shaper():

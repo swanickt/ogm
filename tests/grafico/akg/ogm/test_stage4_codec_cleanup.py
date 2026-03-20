@@ -237,7 +237,7 @@ def test_stage43b2_tuple_codec_local_pull_uses_graph_value_and_items(monkeypatch
     predicate = URIRef("https://example.org/stage43b2_codec/predicate")
     head = URIRef("https://example.org/stage43b2_codec/list-head")
     g.add((subject, predicate, head))
-    Collection(g, head, [ogm_utils.make_literal(1), ogm_utils.make_literal(2)])
+    Collection(g, head, [Literal(1), Literal(2)])
 
     value_calls: list[tuple[object, object, object]] = []
     items_calls: list[object] = []
@@ -283,7 +283,7 @@ def test_stage43b2_tuple_codec_extract_uses_graph_value_and_items(monkeypatch):
     predicate = URIRef("https://example.org/stage43b2_codec/predicate")
     head = URIRef("https://example.org/stage43b2_codec/list-head")
     g.add((subject, predicate, head))
-    Collection(g, head, [ogm_utils.make_literal(3), ogm_utils.make_literal(4)])
+    Collection(g, head, [Literal(3), Literal(4)])
 
     value_calls: list[tuple[object, object, object]] = []
     items_calls: list[object] = []

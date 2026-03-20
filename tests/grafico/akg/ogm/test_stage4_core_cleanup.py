@@ -234,9 +234,7 @@ def test_stage43b2_export_paths_do_not_unpack_spec_annotations():
     assert "union_member_annotations" not in export_source
 
 
-def test_stage43b2_collect_diff_degraded_fallback_warns_for_non_bnode_graphs(
-    monkeypatch,
-):
+def test_stage43b2_collect_diff_surfaces_graph_diff_failure(monkeypatch):
     inst = Stage43b2UnionModel(value="cached")
     inst._latest_cache_graph = inst._materialize_graph(0)
     inst.value = "updated"
@@ -246,24 +244,11 @@ def test_stage43b2_collect_diff_degraded_fallback_warns_for_non_bnode_graphs(
 
     monkeypatch.setattr(ogm_core, "graph_diff", _boom)
 
-    with pytest.warns(RuntimeWarning, match="raw triple-set diff"):
-        g_to_remove, g_to_add = inst._collect_diff_to_graph(Graph(), Graph(), 0)
-
-    assert (
-        URIRef(inst.instance_iri),
-        URIRef(Stage43b2UnionProp.predicate_iri),
-        Literal("cached"),
-    ) in g_to_remove
-    assert (
-        URIRef(inst.instance_iri),
-        URIRef(Stage43b2UnionProp.predicate_iri),
-        Literal("updated"),
-    ) in g_to_add
+    with pytest.raises(ValueError, match="boom"):
+        inst._collect_diff_to_graph(Graph(), Graph(), 0)
 
 
-def test_stage43b2_collect_diff_rejects_degraded_fallback_for_blank_nodes(
-    monkeypatch,
-):
+def test_stage43b2_collect_diff_blank_node_failures_stay_visible(monkeypatch):
     inst = Stage43b2TupleHolder(coords=(1, 2))
     inst._latest_cache_graph = inst._materialize_graph(0)
 
@@ -272,7 +257,7 @@ def test_stage43b2_collect_diff_rejects_degraded_fallback_for_blank_nodes(
 
     monkeypatch.setattr(ogm_core, "graph_diff", _boom)
 
-    with pytest.raises(RuntimeError, match="blank-node-sensitive diff"):
+    with pytest.raises(ValueError, match="boom"):
         inst._collect_diff_to_graph(Graph(), Graph(), 0)
 
 
