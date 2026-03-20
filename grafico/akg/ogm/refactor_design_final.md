@@ -1968,6 +1968,60 @@ And the practical definition of done is:
 4. Should the SPARQL rdf:List fallback (for remote triple stores) be preserved
    as-is or simplified to require a local graph copy?
 
+### Follow-Up Plan: Simplify `_export_field_type_overrides_to_owl()`
+
+The next cleanup for `_export_field_type_overrides_to_owl()` should reduce its
+responsibility to three things only: identify override candidates, compute one
+OWL target node per override, and emit the final restriction triples.
+
+Existing code that should be reused instead of rediscovered inside the method:
+
+- `GraphBaseModel.get_field_specs()` / `get_field_spec()` as the only source of
+  child and parent field semantics. The method should stop re-checking
+  `model_fields`, `__irirefs__`, and `resolved_value_type` piecemeal when a
+  `ResolvedFieldSpec` already exists.
+- `ResolvedFieldSpec.property_kind`, `property_iri`,
+  `object_target_classes`, and `data_range_datatype_iris` as the canonical
+  inputs for override export. Data-property overrides should stop deriving OWL
+  datatypes from `current_type` via `cast_python_to_xsd(...)`; the field spec
+  already stores normalized datatype IRIs.
+- `ogm_utils.build_owl_union_node(..., is_datatype=...)` as the shared way to
+  collapse one-or-many override targets into one OWL node. Override export
+  should not keep separate ad hoc branching for "single object type",
+  "single XSD type", and "multiple types" if the shared builder already owns
+  that shape decision.
+- `KnowledgeGraph._construct_property_domain_range_lookup()` as the source of
+  property-level range facts when checking whether an override restriction would
+  be redundant with the global property range.
+
+Proposed execution order:
+
+1. Add a private helper that resolves `(child_spec, parent_spec)` pairs for
+   mapped fields that are truly overridden in the current class. This helper
+   should own the multiple-inheritance selection policy explicitly instead of
+   leaving "first parent wins" buried in the export loop.
+2. Add a private helper that converts one `ResolvedFieldSpec` into the
+   corresponding OWL target terms:
+   object-property specs return target class IRIs;
+   data-property specs return `data_range_datatype_iris`.
+3. Feed those terms through `ogm_utils.build_owl_union_node(...)` so the export
+   loop always receives one target node regardless of scalar vs union shape.
+4. Extract one small restriction-emission helper that only adds
+   `owl:Restriction`, `owl:onProperty`, `owl:allValuesFrom`, and the enclosing
+   `rdfs:subClassOf` triple.
+5. Move the current range-minimization logic out of the export loop into a
+   dedicated helper next to the property-domain/range lookup logic; keep it
+   only if tests still prove it buys non-redundant output.
+
+Expected end state:
+
+- `_export_field_type_overrides_to_owl()` becomes a short coordinator over
+  field specs and OWL node helpers rather than an inline mini-reasoner.
+- Object and data overrides share the same export skeleton.
+- The method no longer depends on `hasattr(current_type, "rdf_type")` or local
+  Python-type-to-XSD rediscovery to decide whether a restriction can be
+  exported.
+
 ---
 
 ## 10. Provenance
