@@ -98,7 +98,7 @@ class ResolvedFieldSpec:
     property_kind: Literal["object", "data"]
     property_cls: type[Any] | None
     object_target_classes: tuple[type[Any], ...]
-    ndarray_annotation: Any | None      # only used by NDArray shape/dtype validation
+    ndarray_validation_targets: tuple[Any, ...]  # cached NDArrayMeta branches for runtime validation
     is_computed: bool
     is_optional: bool
     container_origin: type | None       # list, set, frozenset, tuple, or None
@@ -134,16 +134,17 @@ Two concrete examples show the current redundancy:
   so OWL/range consumers no longer need to reopen `Union` / `Literal[...]`
   structure later.
 - For an optional NDArray data property such as `ConceptualAtoms.pbc`,
-  `ndarray_annotation` remains the only retained annotation-shaped slot because
-  shape/dtype validation still needs the original NDArray annotation.
+  `ndarray_validation_targets` now carries the concrete NDArrayMeta branches
+  needed for runtime shape/dtype validation without keeping a raw annotation
+  on the stored spec.
 
 Current field categories:
 
 - **Must remain stored semantic fields:** `field_name`, `property_iri`,
-  `property_kind`, `property_cls`, `object_target_classes`, `is_optional`,
-  `container_origin`, `tuple_element_type`, `cardinality_min`,
-  `cardinality_max`, `constraint_metadata`, `data_range_datatype_iris`,
-  `type_adapter`.
+  `property_kind`, `property_cls`, `object_target_classes`,
+  `ndarray_validation_targets`, `is_optional`, `container_origin`,
+  `tuple_element_type`, `cardinality_min`, `cardinality_max`,
+  `constraint_metadata`, `data_range_datatype_iris`, `type_adapter`.
 - **Already converted to derived surface:** `is_container :=
   container_origin is not None`, and `codec_kind` now carries the single codec
   discriminator that used to be split across `uses_rdf_list` and
@@ -162,8 +163,9 @@ Concrete slimming plan:
 3. Codec selection now lives on one explicit discriminator:
    `codec_kind in {"object", "literal", "tuple_rdf_list", "ndarray"}`.
 4. The old broad `runtime_annotation` slot has been replaced with
-   `ndarray_annotation`, which is only populated for NDArray-backed fields and
-   only used by shape/dtype validation.
+   `ndarray_validation_targets`, which stores only the concrete NDArrayMeta
+   branches needed by runtime validation. No raw annotation slot remains on
+   `ResolvedFieldSpec`.
 5. The stored field is now named `resolved_value_type` to reflect its real
    role. The transitional `python_type` compatibility alias has also been
    removed.
@@ -462,18 +464,29 @@ g.add((subject, predicate, head))
 Collection(g, head, [Literal(item) for item in items])
 ```
 
-### 4.4 Simplify `is_ndarray_annotation()` — Agreed
+### 4.4 Collapse NDArray Detection Into Cached Spec Data — Implemented 2026-03-19
 
-Replace 6 fallback strategies (including `repr()` string matching) with:
+NDArray detection and validation now happen at two explicit boundaries:
 
 ```python
-def is_ndarray_annotation(ann: Any) -> bool:
-    if get_origin(ann) is Annotated:
-        ann = get_args(ann)[0]
-    if get_origin(ann) is Union:
-        return any(is_ndarray_annotation(a) for a in get_args(ann) if a is not type(None))
-    return isinstance(ann, NDArrayMeta) or ann is NDArray or ann is np.ndarray
+analysis = analyze_annotation(annotation)
+spec.ndarray_validation_targets = analysis.ndarray_validation_targets
+validate_ndarray_shape_dtype(decoded_array, spec.ndarray_validation_targets)
 ```
+
+Rules:
+
+- `analyze_annotation()` derives `is_ndarray` and the concrete
+  `ndarray_validation_targets` in the same walk that already discovers object
+  targets and container shape.
+- `ResolvedFieldSpec` stores those cached targets instead of a raw
+  `ndarray_annotation`.
+- `validate_ndarray_shape_dtype()` consumes only cached validation targets at
+  runtime; it no longer accepts or reopens raw annotations.
+- Bare `NDArray` / `np.ndarray` annotations still set `is_ndarray=True`, but
+  they contribute no concrete validation targets, so runtime shape/dtype
+  validation becomes a no-op while codec selection and datatype export remain
+  correct.
 
 ### 4.5 Narrow `except Exception` — Agreed
 
@@ -742,11 +755,12 @@ Implementation snapshot for collaborators:
   and the live annotation/core-schema error policy already resides in
   `core.py`.
 - The `utils` surface also no longer exports the test-only
-  `parse_ndarray_annotation()` shim or an otherwise-unused module-level
-  `logger`. NDArray production paths now rely on `is_ndarray_annotation()`,
-  `_collect_ndarray_annotation_candidates()`, and
-  `validate_ndarray_shape_dtype()` instead of carrying a second public parsing
-  helper just for tests.
+  `parse_ndarray_annotation()` shim, the public `is_ndarray_annotation()`
+  helper, or an otherwise-unused module-level `logger`. NDArray production
+  paths now rely on `analyze_annotation()` deriving `is_ndarray` and
+  `ndarray_validation_targets` once during field-spec construction, and
+  `validate_ndarray_shape_dtype()` now consumes only cached validation targets
+  from `ResolvedFieldSpec` at runtime.
 - Stage 4.2 production cleanup is now also implemented in the working tree:
   `unpack_field_info()` and `unpack_computed_field_info()` no longer exist as
   public `utils` helpers, and the old private `_legacy` names have now been
@@ -793,13 +807,14 @@ Implementation snapshot for collaborators:
 - Stage 4.3b1 production cleanup is now also implemented in the working tree:
   `utils.cast_python_to_xsd()` no longer copies `rdflib.term._GenericPythonToXSDRules`.
   It now uses an explicit public mapping for the project-supported Python
-  scalar types, and `utils.is_ndarray_annotation()` has been reduced to a
-  direct structural check over `Annotated`, `Union`/`Optional`, `NDArrayMeta`,
-  bare `NDArray`, and `np.ndarray`.
+  scalar types, while NDArray detection has been folded into
+  `analyze_annotation()` and cached onto `ResolvedFieldSpec` as
+  `ndarray_validation_targets` instead of hanging off a public helper.
 - A dedicated Stage 4.3b1 regression suite now exists at
   `tests/grafico/akg/ogm/test_stage4_utils_cleanup.py`, and
-  `tests/grafico/akg/ogm/test_py_ndarray.py` now also locks that
-  `is_ndarray_annotation()` no longer uses `repr()` string matching.
+  `tests/grafico/akg/ogm/test_py_ndarray.py` now also locks that NDArray
+  detection happens through `analyze_annotation()` and runtime validation uses
+  cached validation targets instead of a public helper.
 - Stage 4.3b2a production cleanup is now also implemented in the working tree:
   `RelationshipMetaclass` is deleted, `GraphBaseProperty` now uses the normal
   Pydantic metaclass, and `ObjectProperty` / `DatatypeProperty` preserve
@@ -922,8 +937,8 @@ Validation snapshot as of 2026-03-19:
   → `2 passed, 65 deselected`
 - `uv run pytest tests/grafico/akg/ogm/test_stage4_utils_cleanup.py -q`
   → `4 passed`
-- `uv run pytest tests/grafico/akg/ogm/test_py_ndarray.py -k "is_ndarray_annotation" -q`
-  → `4 passed`
+- `uv run pytest tests/grafico/akg/ogm/test_py_ndarray.py -k "analyze_annotation or validate_ndarray_shape_dtype" -q`
+  → `11 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_utils.py::test_literal_bool_owl_export_and_instance_normalization tests/grafico/akg/ogm/test_utils.py::test_literal_owl_export_and_instance_normalization tests/grafico/akg/ogm/test_utils.py::test_constraint_metadata_extraction_and_owl_export tests/grafico/akg/ogm/test_union_export.py::test_union_export_content_exact_union_structure -q`
   → `4 passed`
 - `uv run pytest tests/grafico/akg/ogm -q`
@@ -1276,9 +1291,9 @@ Execution note as of 2026-03-19:
   tree once instead of keeping split type/cardinality passes, and the
   translator owns the remaining compatibility projections needed by OGM.
 - **Stage 4.3b1 [Completed]**: replace the rdflib-private `_PY_TO_XSD_RULES`
-  copy with an explicit public datatype mapping, and simplify
-  `is_ndarray_annotation()` so it no longer relies on broad exception handling
-  or `repr()` string matching.
+  copy with an explicit public datatype mapping, retire the public
+  `is_ndarray_annotation()` helper, and move NDArray runtime validation onto
+  cached `ResolvedFieldSpec.ndarray_validation_targets`.
 - **Stage 4.3b2a [Completed]**: remove `RelationshipMetaclass`. Property
   classes now use the ordinary Pydantic metaclass, while
   `ObjectProperty` / `DatatypeProperty` keep auto-registration and
@@ -1301,7 +1316,8 @@ Tasks:
    `coerce_scalar()`, `unwrap_container_element_type()` (as public API),
    `unpack_field_info()`, `unpack_computed_field_info()`. Completed.
 2. Replace `_PY_TO_XSD_RULES` with explicit dict. Completed.
-3. Simplify `is_ndarray_annotation()` to 3 checks. Completed.
+3. Retire public NDArray annotation helpers and cache validation targets on
+   `ResolvedFieldSpec`. Completed.
 4. Simplify `to_set()` after NDArray handling is in codec. Completed.
 5. Narrow ~50 `except Exception` catches to specific types. Completed, with one
    intentional retry boundary retained at the transport layer.
