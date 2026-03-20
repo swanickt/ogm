@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import (
     Any,
     List,
-    Union,
     get_args,
     get_origin,
     Optional,
@@ -481,6 +481,80 @@ class AnnotationAnalysis(BaseModel):
     object_target_types: Tuple[type[Any], ...]
 
 
+@dataclass(frozen=True)
+class _InspectedAnnotationTree:
+    normalized_root: Any
+    is_ndarray: bool
+    ndarray_validation_targets: Tuple[Any, ...]
+    object_target_types: Tuple[type[Any], ...]
+
+
+def _inspect_annotation_tree(ann: Any) -> _InspectedAnnotationTree:
+    object_target_types: list[type[Any]] = []
+    ndarray_validation_targets: list[Any] = []
+    found_ndarray = False
+
+    def inspect(current: Any) -> Any:
+        nonlocal found_ndarray
+
+        origin = get_origin(current)
+        if origin is Annotated:
+            args = get_args(current) or ()
+            if args:
+                return inspect(args[0])
+            return current
+
+        if introspection.is_union_origin(origin):
+            for arg in get_args(current):
+                if arg is type(None):
+                    continue
+                inspect(arg)
+            return current
+
+        if origin in (list, set, frozenset):
+            args = get_args(current) or ()
+            if args:
+                inspect(args[0])
+            return current
+
+        if origin is tuple:
+            for arg in get_args(current):
+                if arg is Ellipsis:
+                    continue
+                inspect(arg)
+            return current
+
+        if (
+            isinstance(current, NDArrayMeta)
+            or current is NDArray
+            or current is np.ndarray
+        ):
+            found_ndarray = True
+            if (
+                isinstance(current, NDArrayMeta)
+                and current not in ndarray_validation_targets
+            ):
+                ndarray_validation_targets.append(current)
+
+        if (
+            isinstance(current, type)
+            and issubclass(current, BaseModel)
+            and hasattr(current, "rdf_type")
+            and current not in object_target_types
+        ):
+            object_target_types.append(current)
+
+        return current
+
+    normalized_root = inspect(ann)
+    return _InspectedAnnotationTree(
+        normalized_root=normalized_root,
+        is_ndarray=found_ndarray,
+        ndarray_validation_targets=tuple(ndarray_validation_targets),
+        object_target_types=tuple(object_target_types),
+    )
+
+
 def analyze_annotation(ann: Any) -> AnnotationAnalysis:
     """Analyze an annotation to extract container/scalar shape and flags.
 
@@ -491,68 +565,8 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
     - Collect NDArray/object-target branches while walking the same annotation tree
     """
     try:
-        original = ann
-        object_target_types: list[type[Any]] = []
-        ndarray_flag = False
-        ndarray_validation_targets: list[Any] = []
-
-        def visit(current: Any) -> None:
-            nonlocal ndarray_flag
-
-            origin = get_origin(current)
-            if origin is Annotated:
-                args = get_args(current) or ()
-                if args:
-                    visit(args[0])
-                return
-
-            if introspection.is_union_origin(origin):
-                for arg in get_args(current):
-                    if arg is type(None):
-                        continue
-                    visit(arg)
-                return
-
-            if origin in (list, set, frozenset):
-                args = get_args(current) or ()
-                if args:
-                    visit(args[0])
-                return
-
-            if origin is tuple:
-                for arg in get_args(current):
-                    if arg is Ellipsis:
-                        continue
-                    visit(arg)
-                return
-
-            if (
-                isinstance(current, NDArrayMeta)
-                or current is NDArray
-                or current is np.ndarray
-            ):
-                ndarray_flag = True
-                if (
-                    isinstance(current, NDArrayMeta)
-                    and current not in ndarray_validation_targets
-                ):
-                    ndarray_validation_targets.append(current)
-
-            if (
-                isinstance(current, type)
-                and issubclass(current, BaseModel)
-                and hasattr(current, "rdf_type")
-                and current not in object_target_types
-            ):
-                object_target_types.append(current)
-
-        visit(original)
-
-        # Unwrap Annotated first for structural analysis
-        if get_origin(ann) is Annotated:
-            args = get_args(ann)
-            if args:
-                ann = args[0]
+        inspected = _inspect_annotation_tree(ann)
+        ann = inspected.normalized_root
 
         is_optional = False
         chosen = ann
@@ -605,9 +619,9 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
             element_type=element_type,
             is_optional=is_optional,
             union_args=union_args,
-            is_ndarray=ndarray_flag,
-            ndarray_validation_targets=tuple(ndarray_validation_targets),
-            object_target_types=tuple(object_target_types),
+            is_ndarray=inspected.is_ndarray,
+            ndarray_validation_targets=inspected.ndarray_validation_targets,
+            object_target_types=inspected.object_target_types,
         )
     except (AttributeError, TypeError, ValueError):
         # Conservative fallback: scalar, non-optional, not ndarray

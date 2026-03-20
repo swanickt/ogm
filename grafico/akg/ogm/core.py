@@ -1388,15 +1388,10 @@ class BaseOntology(BaseModel):
             # initialise iri mappings in class with inherited values
             model_clz.__irirefs__ = combined_irirefs.copy()
 
-            # Validate declared/computed field names against the current pydantic
-            # view before mutating the final iri mapping set.
-            try:
-                model_clz._ensure_model_ready()
-            except _MODEL_READINESS_ERRORS as e:
-                logger.warning(
-                    f"Failed to rebuild model for class {model_clz.__name__}: {e}. "
-                    f"This may cause issues with field introspection."
-                )
+            # The decorator is still mutating the final iri mapping set, so it
+            # must validate only field names here. Eager readiness would build
+            # inherited specs against a transient mapping and immediately throw
+            # that work away once invalidation runs below.
 
             # process each field
             for field_name, prop_class in iri_mappings.items():
@@ -1423,8 +1418,8 @@ class BaseOntology(BaseModel):
                     rdfs_domain=model_clz.rdf_type, range_key=field_name
                 )
 
-            # Mapping updates happen after the readiness check above, so mark the
-            # class dirty and rebuild lazily on the next spec lookup/export.
+            # Mapping updates happen here, so mark the class dirty and rebuild
+            # lazily on the next spec lookup/export.
             model_clz._invalidate_model_ready()
 
             return model_clz
