@@ -666,51 +666,20 @@ class AnnotationAnalysis(BaseModel):
     object_target_types: Tuple[type[Any], ...]
 
 
-def _collect_object_target_types(ann: Any) -> Tuple[type[Any], ...]:
-    collected: list[type[Any]] = []
+def _annotation_element_type(tp: Any) -> Any:
+    origin = get_origin(tp)
+    args = tuple(get_args(tp) or ())
 
-    def visit(current: Any) -> None:
-        origin = get_origin(current)
-        if origin is Annotated:
-            args = get_args(current) or ()
-            if args:
-                visit(args[0])
-            return
+    if origin in (list, set, frozenset):
+        return args[0] if args else tp
 
-        if introspection.is_union_origin(origin):
-            for arg in get_args(current):
-                if arg is type(None):
-                    continue
-                visit(arg)
-            return
+    if origin is tuple:
+        if len(args) == 2 and args[1] is Ellipsis:
+            return args[0]
+        if args:
+            return args[0]
 
-        if origin in (list, set, frozenset):
-            args = get_args(current) or ()
-            if args:
-                visit(args[0])
-            return
-
-        if origin is tuple:
-            for arg in get_args(current):
-                if arg is Ellipsis:
-                    continue
-                visit(arg)
-            return
-
-        if (
-            isinstance(current, type)
-            and issubclass(current, BaseModel)
-            and hasattr(current, "rdf_type")
-            and current not in collected
-        ):
-            collected.append(current)
-
-    try:
-        visit(ann)
-    except (AttributeError, TypeError, ValueError):
-        return ()
-
-    return tuple(collected)
+    return tp
 
 
 def analyze_annotation(ann: Any) -> AnnotationAnalysis:
@@ -719,11 +688,61 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
     - Unwrap Annotated
     - Detect Optional/Union and collect non-None args
     - Prefer a container alternative for container checks; else first non-None arg
-    - Derive element_type via the internal container unwrapping helper
-    - Flag NDArray annotations
+    - Derive container element type directly from the chosen structural branch
+    - Collect NDArray/object-target branches while walking the same annotation tree
     """
     try:
         original = ann
+        object_target_types: list[type[Any]] = []
+        ndarray_flag = False
+
+        def visit(current: Any) -> None:
+            nonlocal ndarray_flag
+
+            origin = get_origin(current)
+            if origin is Annotated:
+                args = get_args(current) or ()
+                if args:
+                    visit(args[0])
+                return
+
+            if introspection.is_union_origin(origin):
+                for arg in get_args(current):
+                    if arg is type(None):
+                        continue
+                    visit(arg)
+                return
+
+            if origin in (list, set, frozenset):
+                args = get_args(current) or ()
+                if args:
+                    visit(args[0])
+                return
+
+            if origin is tuple:
+                for arg in get_args(current):
+                    if arg is Ellipsis:
+                        continue
+                    visit(arg)
+                return
+
+            if (
+                isinstance(current, NDArrayMeta)
+                or current is NDArray
+                or current is np.ndarray
+            ):
+                ndarray_flag = True
+
+            if (
+                isinstance(current, type)
+                and issubclass(current, BaseModel)
+                and hasattr(current, "rdf_type")
+                and current not in object_target_types
+            ):
+                object_target_types.append(current)
+
+        visit(original)
+
         # Unwrap Annotated first for structural analysis
         if get_origin(ann) is Annotated:
             args = get_args(ann)
@@ -751,7 +770,7 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
         chosen_origin = get_origin(chosen)
         is_container = chosen_origin in (list, set, frozenset, tuple)
         container_origin = chosen_origin if is_container else None
-        element_type = _unwrap_container_element_type(chosen)
+        element_type = _annotation_element_type(chosen)
 
         # If no top-level union was found but the container's element type is a Union
         # (e.g., list[Union[X, Z]]), treat those union members as union_args for analysis.
@@ -763,8 +782,6 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
                 )
                 if et_args:
                     union_args = et_args
-        ndarray_flag = is_ndarray_annotation(original)
-        object_target_types = _collect_object_target_types(original)
 
         return AnnotationAnalysis(
             is_container=is_container,
@@ -773,7 +790,7 @@ def analyze_annotation(ann: Any) -> AnnotationAnalysis:
             is_optional=is_optional,
             union_args=union_args,
             is_ndarray=ndarray_flag,
-            object_target_types=object_target_types,
+            object_target_types=tuple(object_target_types),
         )
     except (AttributeError, TypeError, ValueError):
         # Conservative fallback: scalar, non-optional, not ndarray
