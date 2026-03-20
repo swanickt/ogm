@@ -5,6 +5,7 @@ from typing import Annotated, ClassVar, List, Optional, get_args, get_origin
 import numpy as np
 from numpydantic import NDArray, Shape
 from pydantic import Field, PrivateAttr, computed_field, create_model
+from rdflib.namespace import XSD
 
 from grafico.akg.ogm import (
     BaseOntology,
@@ -124,7 +125,10 @@ def test_stage1_get_field_spec_for_declared_fields():
     assert name_spec.property_iri == Stage1NameProp.predicate_iri
     assert name_spec.property_kind == "data"
     assert "python_type" not in type(name_spec).__dataclass_fields__
+    assert "element_annotation" not in type(name_spec).__dataclass_fields__
+    assert "union_member_annotations" not in type(name_spec).__dataclass_fields__
     assert name_spec.resolved_value_type is str
+    assert name_spec.data_range_datatype_iris == (str(XSD.string),)
     assert name_spec.cardinality_min == 1
     assert name_spec.cardinality_max == 1
     assert name_spec.is_computed is False
@@ -142,17 +146,21 @@ def test_stage1_get_field_spec_for_declared_fields():
     assert children_spec.resolved_value_type is Stage1Child
     assert children_spec.object_target_classes == (Stage1Child,)
     assert children_spec.object_target_cls is Stage1Child
+    assert children_spec.data_range_datatype_iris == ()
     assert children_spec.cardinality_min == 0
     assert children_spec.cardinality_max == float("inf")
 
     assert tuple_spec.container_origin is tuple
     assert tuple_spec.codec_kind == "tuple_rdf_list"
     assert tuple_spec.ndarray_annotation is None
+    assert tuple_spec.tuple_element_type is int
+    assert tuple_spec.data_range_datatype_iris == (str(XSD.integer),)
     assert tuple_spec.type_adapter.validate_python([1, 2, 3]) == (1, 2, 3)
 
     assert ndarray_spec.property_kind == "data"
     assert ndarray_spec.codec_kind == "ndarray"
     assert ndarray_spec.ndarray_annotation is not None
+    assert ndarray_spec.data_range_datatype_iris == ()
     assert ndarray_spec.cardinality_min == 0
     assert ndarray_spec.cardinality_max == 1
 
@@ -169,6 +177,7 @@ def test_stage1_get_field_spec_for_computed_field():
     assert spec.container_origin is list
     assert get_origin(spec.resolved_value_type) is list
     assert get_args(spec.resolved_value_type) == (float,)
+    assert spec.data_range_datatype_iris == (str(XSD.double),)
     assert spec.cardinality_min == 0
     assert spec.cardinality_max == float("inf")
     assert spec.type_adapter.validate_python([1, 2.5]) == [1.0, 2.5]
@@ -185,7 +194,7 @@ def test_stage1_get_field_specs_expose_canonical_values():
     assert spec.cardinality_min == 0
     assert spec.cardinality_max == float("inf")
     assert spec.is_container is True
-    assert spec.union_member_annotations == (list[Stage1Child],)
+    assert spec.data_range_datatype_iris == ()
 
 
 def test_stage1_object_union_field_spec_exposes_target_metadata():
@@ -198,7 +207,7 @@ def test_stage1_object_union_field_spec_exposes_target_metadata():
     assert spec.is_container is False
     assert spec.object_target_classes == (Stage1UnionLeft, Stage1UnionRight)
     assert spec.object_target_cls is None
-    assert spec.union_member_annotations == (Stage1UnionLeft, Stage1UnionRight)
+    assert spec.data_range_datatype_iris == ()
 
 
 def test_stage1_ensure_model_ready_rebuilds_once(monkeypatch):

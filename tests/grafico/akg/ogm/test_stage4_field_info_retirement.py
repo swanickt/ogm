@@ -6,6 +6,7 @@ from typing import Annotated, ClassVar, Literal, Optional, get_args, get_origin
 import pytest
 from annotated_types import Gt, Le
 from pydantic import Field, PrivateAttr, TypeAdapter, computed_field
+from rdflib.namespace import XSD
 
 import grafico.akg.ogm.utils as ogm_utils
 from grafico.akg.ogm import (
@@ -99,23 +100,32 @@ def test_stage42_field_spec_exposes_stable_shape_without_annotation_analysis():
     assert "uses_ndarray_codec" not in type(spec).__dataclass_fields__
     assert "object_target_cls" not in type(spec).__dataclass_fields__
     assert "python_type" not in type(spec).__dataclass_fields__
+    assert "element_annotation" not in type(spec).__dataclass_fields__
+    assert "union_member_annotations" not in type(spec).__dataclass_fields__
     assert spec.is_container is True
     assert spec.codec_kind == "object"
     assert spec.ndarray_annotation is None
     assert spec.container_origin is list
-    assert spec.element_annotation is Stage42Node
+    assert spec.tuple_element_type is None
     assert spec.object_target_cls is Stage42Node
     assert spec.resolved_value_type is Stage42Node
-    assert spec.union_member_annotations == ()
+    assert spec.data_range_datatype_iris == ()
 
     assert not hasattr(union_spec, "annotation_analysis")
     assert not hasattr(union_spec, "declared_annotation")
     assert not hasattr(union_spec, "runtime_annotation")
     assert not hasattr(union_spec, "python_type")
+    assert "element_annotation" not in type(union_spec).__dataclass_fields__
+    assert "union_member_annotations" not in type(union_spec).__dataclass_fields__
     assert union_spec.is_container is False
     assert union_spec.codec_kind == "literal"
     assert union_spec.ndarray_annotation is None
-    assert union_spec.union_member_annotations == (str, int, bool)
+    assert union_spec.tuple_element_type is None
+    assert union_spec.data_range_datatype_iris == (
+        str(XSD.string),
+        str(XSD.integer),
+        str(XSD.boolean),
+    )
 
 
 def test_stage42_canonical_field_spec_still_resolves_after_unpack_helper_removal():

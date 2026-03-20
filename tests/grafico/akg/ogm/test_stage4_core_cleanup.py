@@ -122,12 +122,12 @@ def _object_field_spec_for_test(
         is_computed=False,
         is_optional=False,
         container_origin=resolved_container_origin,
-        element_annotation=None,
+        tuple_element_type=None,
         resolved_value_type=Stage43b2CoreNode,
         cardinality_min=0,
         cardinality_max=float("inf"),
         constraint_metadata=(),
-        union_member_annotations=(),
+        data_range_datatype_iris=(),
         codec_kind="object",
         type_adapter=type_adapter,
     )
@@ -220,6 +220,18 @@ def test_stage43b2_shape_object_property_value_propagates_non_validation_errors(
 
     with pytest.raises(RuntimeError, match="boom"):
         GraphBaseModel._shape_object_property_value(spec, [Stage43b2CoreNode()])
+
+
+def test_stage43b2_export_paths_do_not_unpack_spec_annotations():
+    lookup_source = inspect.getsource(
+        KnowledgeGraph._construct_property_domain_range_lookup
+    )
+    export_source = inspect.getsource(GraphBaseModel._export_to_owl)
+
+    assert "union_member_annotations" not in lookup_source
+    assert "_unwrap_container_element_type" not in lookup_source
+    assert "process_literal_annotation" not in lookup_source
+    assert "union_member_annotations" not in export_source
 
 
 def test_stage43b2_collect_diff_degraded_fallback_warns_for_non_bnode_graphs(

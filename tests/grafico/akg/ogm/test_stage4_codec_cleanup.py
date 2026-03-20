@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import inspect
+
 from rdflib import Graph, Literal, URIRef
 from rdflib.collection import Collection
-from rdflib.namespace import RDF
+from rdflib.namespace import RDF, XSD
 
 import grafico.akg.ogm.utils as ogm_utils
 from grafico.akg.ogm.codecs import (
@@ -30,12 +32,12 @@ def _tuple_field_spec_for_test():
         is_computed=False,
         is_optional=False,
         container_origin=tuple,
-        element_annotation=int,
+        tuple_element_type=int,
         resolved_value_type=int,
         cardinality_min=1,
         cardinality_max=float("inf"),
         constraint_metadata=(),
-        union_member_annotations=(),
+        data_range_datatype_iris=(str(XSD.integer),),
         codec_kind="tuple_rdf_list",
         type_adapter=None,
     )
@@ -52,12 +54,12 @@ def _object_field_spec_for_test():
         is_computed=False,
         is_optional=False,
         container_origin=list,
-        element_annotation=str,
+        tuple_element_type=None,
         resolved_value_type=str,
         cardinality_min=0,
         cardinality_max=float("inf"),
         constraint_metadata=(),
-        union_member_annotations=(),
+        data_range_datatype_iris=(),
         codec_kind="object",
         type_adapter=None,
     )
@@ -74,12 +76,12 @@ def _literal_field_spec_for_test():
         is_computed=False,
         is_optional=False,
         container_origin=set,
-        element_annotation=str,
+        tuple_element_type=None,
         resolved_value_type=str,
         cardinality_min=0,
         cardinality_max=float("inf"),
         constraint_metadata=(),
-        union_member_annotations=(),
+        data_range_datatype_iris=(str(XSD.string),),
         codec_kind="literal",
         type_adapter=None,
     )
@@ -96,15 +98,22 @@ def _ndarray_field_spec_for_test():
         is_computed=False,
         is_optional=False,
         container_origin=None,
-        element_annotation=None,
+        tuple_element_type=None,
         resolved_value_type=object,
         cardinality_min=0,
         cardinality_max=1,
         constraint_metadata=(),
-        union_member_annotations=(),
+        data_range_datatype_iris=(),
         codec_kind="ndarray",
         type_adapter=None,
     )
+
+
+def test_stage43b2_tuple_codec_uses_normalized_tuple_element_type():
+    source = inspect.getsource(TupleRdfListCodec._tuple_element_type)
+
+    assert "element_annotation" not in source
+    assert "_unwrap_container_element_type" not in source
 
 
 def test_stage43b2_object_reference_codec_does_not_use_to_set(monkeypatch):
