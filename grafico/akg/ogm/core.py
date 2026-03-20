@@ -64,8 +64,10 @@ import math
 import threading
 import time
 import types
+import uuid
 import warnings
 from datetime import datetime
+from urllib.parse import urlsplit
 import numpy as np
 
 # Configure logger for OGM module
@@ -87,7 +89,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticUndefined, ValidationError
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.collection import Collection
-from rdflib.namespace import DC, OWL, RDF, RDFS, XSD
+from rdflib.namespace import DC, Namespace, OWL, RDF, RDFS, XSD
 from rdflib.compare import graph_diff
 from annotated_types import Ge, Gt, Le, Lt, MaxLen, MinLen
 
@@ -224,47 +226,28 @@ def _field_values_equal(
     return left == right
 
 
-def _graph_contains_blank_nodes(graph: Graph) -> bool:
-    return any(isinstance(term, BNode) for triple in graph for term in triple)
-
-
-def _raw_triple_set_graph_diff(g1: Graph, g2: Graph) -> Tuple[Graph, Graph, Graph]:
-    in_both = Graph()
-    in_first = Graph()
-    in_second = Graph()
-
-    g1_set = set(g1)
-    g2_set = set(g2)
-
-    for triple in g1_set & g2_set:
-        in_both.add(triple)
-    for triple in g1_set - g2_set:
-        in_first.add(triple)
-    for triple in g2_set - g1_set:
-        in_second.add(triple)
-
-    return in_both, in_first, in_second
-
-
-def _graph_diff_with_explicit_fallback(
-    g1: Graph, g2: Graph
-) -> Tuple[Graph, Graph, Graph]:
-    try:
-        return graph_diff(g1, g2)
-    except (TypeError, ValueError) as exc:
-        if _graph_contains_blank_nodes(g1) or _graph_contains_blank_nodes(g2):
-            raise RuntimeError(
-                "Canonical graph_diff failed for a blank-node-sensitive diff; "
-                "refusing degraded raw triple-set diff fallback."
-            ) from exc
-
-        warnings.warn(
-            "rdflib.compare.graph_diff failed; falling back to raw triple-set "
-            "diff for graphs without blank nodes.",
-            RuntimeWarning,
-            stacklevel=3,
+def _validated_namespace_base(url: str, *, ensure_delimiter: bool = False) -> str:
+    candidate = url.strip()
+    if urlsplit(candidate).scheme not in {"http", "https"}:
+        raise ValueError(
+            "Namespace base URL must start with either 'http://' or 'https://'."
         )
-        return _raw_triple_set_graph_diff(g1, g2)
+    if ensure_delimiter and not candidate.endswith(("/", "#")):
+        return f"{candidate}/"
+    return candidate
+
+
+def _namespace_iri_from_base(base_url: str, namespace: str | None) -> str:
+    base = _validated_namespace_base(base_url)
+    if namespace is None:
+        return base
+    return str(
+        Namespace(_validated_namespace_base(base, ensure_delimiter=True))[namespace]
+    )
+
+
+def _term_namespace(namespace_iri: str) -> Namespace:
+    return Namespace(_validated_namespace_base(namespace_iri, ensure_delimiter=True))
 
 
 def _merge_constraint_metadata(*groups: list[Any]) -> list[Any]:
@@ -1003,6 +986,7 @@ class BaseOntology(BaseModel):
     base_url: ClassVar[str] = "https://akg/"
     namespace: ClassVar[str] = None
     namespace_iri: ClassVar[str] = None
+    term_namespace: ClassVar[Namespace] = None
     class_lookup: ClassVar[Dict[str, GraphBaseModel]] = None
     object_property_lookup: ClassVar[Dict[str, ObjectProperty]] = None
     data_property_lookup: ClassVar[Dict[str, DatatypeProperty]] = None
@@ -1018,9 +1002,8 @@ class BaseOntology(BaseModel):
         It registers the ontology to the KnowledgeGraph.
         """
         # set the namespace_iri
-        cls.namespace_iri = ogm_utils.construct_namespace_iri(
-            cls.base_url, cls.namespace
-        )
+        cls.namespace_iri = _namespace_iri_from_base(cls.base_url, cls.namespace)
+        cls.term_namespace = _term_namespace(cls.namespace_iri)
 
         # register the ontology to the knowledge graph
         KnowledgeGraph._register_ontology(cls)
@@ -1323,9 +1306,7 @@ class BaseOntology(BaseModel):
             ):
                 model_clz.rdfs_isDefinedBy = cls
                 # set the rdf_type
-                model_clz.rdf_type = ogm_utils.construct_rdf_type(
-                    cls.namespace_iri, model_clz.__name__
-                )
+                model_clz.rdf_type = str(cls.term_namespace[model_clz.__name__])
                 # register the class to the ontology
                 cls._register_class(model_clz)
 
@@ -1701,9 +1682,7 @@ class GraphBaseModel(BaseModel):
         # if the field rdfs_isDefinedBy is defined in the class already, do the registration here
         if cls.rdfs_isDefinedBy is not None:
             # set the rdf_type
-            cls.rdf_type = ogm_utils.construct_rdf_type(
-                cls.rdfs_isDefinedBy.namespace_iri, cls.__name__
-            )
+            cls.rdf_type = str(cls.rdfs_isDefinedBy.term_namespace[cls.__name__])
             # register the class to the ontology
             cls.rdfs_isDefinedBy._register_class(cls)
 
@@ -1792,9 +1771,7 @@ Inherits from: GraphBaseModel
 
     @classmethod
     def _init_instance_iri(cls) -> str:
-        return ogm_utils.init_instance_iri(
-            cls.rdfs_isDefinedBy.namespace_iri, cls.__name__
-        )
+        return f"{cls.rdf_type}_{uuid.uuid4()}"
 
     @classmethod
     def _hydrate_field_spec_cache(cls):
@@ -3543,9 +3520,7 @@ Inherits from: GraphBaseModel
             self._latest_cache_graph, self.instance_iri, 0
         )
         now_level = self._materialize_graph(0)
-        _both, only_in_cache, only_in_now = _graph_diff_with_explicit_fallback(
-            cache_level, now_level
-        )
+        _both, only_in_cache, only_in_now = graph_diff(cache_level, now_level)
 
         for t in only_in_cache:
             g_to_remove.add(t)
@@ -4048,9 +4023,7 @@ class ObjectProperty(GraphBaseProperty):
             )
 
         # set the predicate_iri
-        cls.predicate_iri = ogm_utils.construct_rdf_type(
-            cls.rdfs_isDefinedBy.namespace_iri, cls.__name__
-        )
+        cls.predicate_iri = str(cls.rdfs_isDefinedBy.term_namespace[cls.__name__])
 
         # register the class to the ontology
         cls.rdfs_isDefinedBy._register_object_property(cls)
@@ -4230,9 +4203,10 @@ class DatatypeProperty(GraphBaseProperty):
             )
 
         # set the predicate_iri
-        cls.predicate_iri = ogm_utils.construct_rdf_type(
-            cls.rdfs_isDefinedBy.namespace_iri,
-            cls.__name__[:1].lower() + cls.__name__[1:],
+        cls.predicate_iri = str(
+            cls.rdfs_isDefinedBy.term_namespace[
+                cls.__name__[:1].lower() + cls.__name__[1:]
+            ]
         )
 
         # register the class to the ontology

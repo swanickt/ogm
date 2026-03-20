@@ -155,7 +155,7 @@ class LiteralValueCodec:
         if value is None:
             return
         for item in ogm_utils.to_set(value):
-            g.add((subject, predicate, ogm_utils.make_literal(item)))
+            g.add((subject, predicate, Literal(item)))
 
 
 class TupleRdfListCodec:
@@ -375,7 +375,7 @@ class TupleRdfListCodec:
             return
         head = BNode()
         g.add((subject, predicate, head))
-        Collection(g, head, [ogm_utils.make_literal(item) for item in seq])
+        Collection(g, head, [Literal(item) for item in seq])
 
     def extract_subject_value(
         self,
@@ -472,7 +472,7 @@ class NDArrayCodec:
             pass
 
         for item in ogm_utils.to_set(value):
-            g.add((subject, predicate, ogm_utils.make_literal(item)))
+            g.add((subject, predicate, Literal(item)))
 
 
 def select_field_codec(spec: ResolvedFieldSpec) -> FieldCodec:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, Set, Tuple
 
-from rdflib import BNode, Graph, Literal, URIRef
+from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF, RDFS
 from grafico.akg.ogm.codecs import MISSING, TupleRdfListCodec, select_field_codec
 from grafico.akg.ogm.field_spec import ResolvedFieldSpec
@@ -53,20 +53,6 @@ def _iter_rdfs_values(values: Any) -> tuple[Any, ...]:
 def scope_graph_for_depth(g: Graph, root_iri: str, recursive_depth: int) -> Graph:
     scoped = Graph()
 
-    visited_bnodes: Set[BNode] = set()
-
-    def include_bnode_closure(node: Any):
-        stack = [node]
-        while stack:
-            bn = stack.pop()
-            if not isinstance(bn, BNode) or bn in visited_bnodes:
-                continue
-            visited_bnodes.add(bn)
-            for p, o in g.predicate_objects(bn):
-                scoped.add((bn, p, o))
-                if isinstance(o, BNode):
-                    stack.append(o)
-
     current_level: Set[URIRef] = {URIRef(root_iri)}
     visited_uris: Set[URIRef] = set(current_level)
     depth = recursive_depth
@@ -74,14 +60,13 @@ def scope_graph_for_depth(g: Graph, root_iri: str, recursive_depth: int) -> Grap
     while current_level:
         next_level: Set[URIRef] = set()
         for s in current_level:
+            # RDFLib already owns the blank-node closure for one subject via CBD;
+            # this helper only layers the URI-depth frontier on top.
+            scoped += g.cbd(s)
             for p, o in g.predicate_objects(s):
-                scoped.add((s, p, o))
-                if isinstance(o, BNode):
-                    include_bnode_closure(o)
-                elif isinstance(o, URIRef):
-                    if depth != 0 and o not in visited_uris:
-                        next_level.add(o)
-                        visited_uris.add(o)
+                if isinstance(o, URIRef) and depth != 0 and o not in visited_uris:
+                    next_level.add(o)
+                    visited_uris.add(o)
         if depth == 0:
             break
         if depth > 0:

@@ -7,7 +7,6 @@ from typing import (
     get_args,
     get_origin,
     Optional,
-    Callable,
     Set,
     Tuple,
     Annotated,
@@ -15,7 +14,6 @@ from typing import (
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
-import uuid
 from xml.dom.minidom import Document
 
 import rdflib
@@ -78,27 +76,6 @@ def process_literal_annotation(
             "Literal must be homogeneous of str/int/float/bool",
         )
     return base_type, EnumConstraint(allowed)
-
-
-def make_literal(
-    item: Any, cast_python_to_xsd: Optional[Callable[[type], Any]] = None
-) -> Literal:
-    """Create an rdflib Literal with an appropriate datatype when possible.
-
-    - Strings are emitted without explicit xsd datatype.
-    - Non-strings try to map to XSD via provided cast_python_to_xsd; fallback to default Literal.
-    - On failure, fallback to string representation.
-    """
-    try:
-        if isinstance(item, str):
-            return Literal(item)
-        if cast_python_to_xsd is not None:
-            dt = cast_python_to_xsd(type(item))
-            return Literal(item, datatype=dt) if dt else Literal(item)
-        # no caster provided: rely on rdflib's default inference
-        return Literal(item)
-    except (TypeError, ValueError):
-        return Literal(str(item))
 
 
 # ============================================================================
@@ -318,30 +295,6 @@ def to_set(p: Any) -> Set[Any]:
     if isinstance(p, (list, tuple)):
         return set(p)
     return {p}
-
-
-def check_valid_url(url: str) -> str:
-    """Ensure URL starts with http(s) and ends with '/' or '#'."""
-    if url.startswith("http://") or url.startswith("https://"):
-        return url if url[-1] in ["/", "#"] else url + "/"
-    else:
-        raise Exception(
-            "The provide url for namespace should start with either 'http://' or 'https://'."
-        )
-
-
-def construct_namespace_iri(base_url: str, namespace: Optional[str]) -> str:
-    return (
-        f"{check_valid_url(base_url)}{namespace}" if namespace is not None else base_url
-    )
-
-
-def construct_rdf_type(namespace_iri: str, class_name: str) -> str:
-    return f"{check_valid_url(namespace_iri)}{class_name}"
-
-
-def init_instance_iri(namespace_iri: str, class_name: str) -> str:
-    return f"{construct_rdf_type(namespace_iri, class_name)}_{str(uuid.uuid4())}"
 
 
 def create_owl_datatype_restriction(

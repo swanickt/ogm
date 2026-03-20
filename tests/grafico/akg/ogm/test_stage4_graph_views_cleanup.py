@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 from typing import ClassVar
 
-from rdflib import Literal, URIRef
+from rdflib import BNode, Literal, URIRef
 from rdflib.namespace import RDF, RDFS
 
 import grafico.akg.ogm.graph_views as ogm_graph_views
@@ -82,7 +82,7 @@ def test_stage43b2_graph_views_extract_rdfs_values_uses_graph_objects(monkeypatc
 def test_stage43b2_scope_graph_for_depth_uses_predicate_objects(monkeypatch):
     subject_iri = "https://example.org/stage43b2_graph_views/node"
     child_iri = "https://example.org/stage43b2_graph_views/child"
-    bnode_object = ogm_graph_views.BNode()
+    bnode_object = BNode()
     predicate = URIRef("https://example.org/stage43b2_graph_views/rel")
     nested_predicate = URIRef("https://example.org/stage43b2_graph_views/nested")
     g = ogm_graph_views.Graph()
@@ -107,7 +107,4 @@ def test_stage43b2_scope_graph_for_depth_uses_predicate_objects(monkeypatch):
     assert (subject, predicate, child) in scoped
     assert (subject, nested_predicate, bnode_object) in scoped
     assert (bnode_object, nested_predicate, Literal("leaf")) in scoped
-    assert calls == [
-        (subject, False),
-        (bnode_object, False),
-    ]
+    assert calls == [(subject, False)]
