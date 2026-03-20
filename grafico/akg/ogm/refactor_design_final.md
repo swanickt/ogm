@@ -489,6 +489,94 @@ document.
   shape metadata, so the codec contract is not yet fully closed over the
   resolved spec.
 
+### 3.8 Semantic Package Layout and Migration Map — Proposed
+
+The current package boundary is still anchored on `core.py`, which forces
+registry, ontology, field-spec building, object lifecycle, pull/push, and RDF
+helpers to evolve in one file. The next structural cleanup should instead use
+**semantic ownership** as the file boundary.
+
+Target internal layout:
+
+```text
+grafico/akg/ogm/
+  __init__.py
+  exceptions.py
+
+  schema/
+    annotation.py
+    core_schema.py
+    field_spec.py
+
+  registry/
+    knowledge_graph.py
+    ontology.py
+    properties.py
+
+  runtime/
+    model.py
+    pull.py
+    reconcile.py
+    graph_ops.py
+
+  rdf/
+    codecs.py
+    graph_views.py
+    ndarray.py
+    owl.py
+    terms.py
+```
+
+Implementation rules:
+
+- Keep `grafico.akg.ogm.__init__` as the only supported public import surface.
+  Internal file moves should be hidden behind re-exports.
+- Do **not** split `GraphBaseModel` across mixins just to satisfy file layout.
+  Keep one class definition in `runtime/model.py`; move heavy method bodies by
+  extracting helper functions into sibling modules and delegating from the
+  class.
+- Treat `core.py` and `utils.py` as temporary compatibility shims only during
+  the migration. The target end state is that neither file remains the package's
+  semantic catch-all.
+- Move by stable seams that already exist in production (`get_field_spec*`,
+  `pull_from_kg()`, `_apply_subject_graph_to_local()`,
+  `_collect_diff_to_graph()`, `graph_views`, codec selection) instead of
+  inventing another abstraction layer first.
+
+Migration map for implementers:
+
+| Current source | Current symbols / responsibility | Target file | Migration note |
+|---|---|---|---|
+| `core.py`, `field_spec.py`, `utils.py` | `ResolvedFieldSpec`, `AnnotationAnalysis`, `EnumConstraint`, `process_literal_annotation()`, `analyze_annotation()`, `_inspect_annotation_tree()` | `schema/field_spec.py`, `schema/annotation.py` | `GraphBaseModel.get_field_spec()` remains the cache owner, but field-shape analysis and spec data types move under `schema/`. |
+| `core.py` | `_merge_constraint_metadata()`, `_unwrap_core_schema()`, `_schema_constraints()`, `_translate_literal_expected()`, `_select_structural_inner_schema()`, `_schema_is_any()`, `_CoreSchemaTranslation`, `_default_cardinality()`, `_translate_core_schema_node()`, `_translate_core_schema_to_field_spec_components()`, `_normalize_tuple_element_type()`, `_normalize_data_range_datatype_iris()`, `_build_field_spec_type_adapter()` | `schema/core_schema.py` | Keep one core-schema translation boundary owned by Pydantic semantics; do not reopen annotation logic downstream. |
+| `core.py` | `_IriPullReservation`, `KnowledgeGraph` | `registry/knowledge_graph.py` | Pure in-memory registry and same-IRI pull coordination. |
+| `core.py` | `_validated_namespace_base()`, `BaseOntology`, `Owl`, `irirefs()` | `registry/ontology.py` | Namespace policy and ontology-level registration belong together. |
+| `core.py` | `GraphBaseProperty`, `ObjectProperty`, `DatatypeProperty`, `TransitiveProperty` | `registry/properties.py` | Property registration, predicate IRI derivation, and property-level OWL export stay together. |
+| `core.py` | `ObjectState`, `GraphBaseModel.__new__()`, `__init__()`, `model_post_init()`, `_register_object()`, `is_shallow()`, `is_loaded()`, `shallow_construct()`, `get_by_iri()`, `retrieve_subclass()`, `construct_subclass_dictionary()` | `runtime/model.py` | Keep the object identity / lifecycle surface in one class file. |
+| `core.py` | `_resolve_target_class()`, `_resolve_object_property_target_class()`, `_pull_object_properties()`, `_pull_data_properties()`, `_pull_rdfs_properties()`, `_instantiate_or_update()`, `pull_from_kg()`, `pull_all_instances_from_kg()`, `push_all_instances_to_kg()` | `runtime/pull.py` | Extract helper functions first; then turn `GraphBaseModel` methods into thin delegates. |
+| `core.py` | `_create_cache()`, `revert_local_changes()`, `_update_according_to_fetch()`, `_decode_subject_graph_data_property()`, `_decode_subject_graph_object_property()`, `_shape_object_property_value()`, `_is_read_only_computed_property()`, `_apply_subject_graph_to_local()`, `push_to_kg()`, `delete_in_kg()` | `runtime/reconcile.py` | Reconciliation, local apply, and push-time overwrite policy should live together. |
+| `core.py` | `_collect_diff_to_graph()`, `_materialize_graph()`, `_build_subject_mapping_for_graph_export()`, `graph()`, `triples()`, `get_object_and_data_properties()`, `get_object_properties()`, `get_data_properties()`, `get_object_property_by_iri()`, `_exclude_keys_for_compare_()`, `__eq__()`, `__hash__()`, `_make_hash_sha256_()`, `_make_hashable_()` | `runtime/graph_ops.py` | Group graph materialization, diffing, export mapping, and structural comparison helpers. |
+| `codecs.py` | `FieldCodec`, `ObjectReferenceCodec`, `LiteralValueCodec`, `TupleRdfListCodec`, `NDArrayCodec`, `select_field_codec()` | `rdf/codecs.py` | Can land late with re-export shim to minimize import churn. |
+| `graph_views.py` | `parse_rdf_list_to_tuple()`, `build_rdf_list()`, `scope_graph_for_depth()`, `extract_field_values_from_subject_graph()`, `build_subject_graph_from_mapping()` | `rdf/graph_views.py` | Keep subject-scoped graph extraction/building separate from runtime reconciliation. |
+| `utils.py` | `encode_ndarray()`, `decode_ndarray()`, `validate_ndarray_shape_dtype()` | `rdf/ndarray.py` | NDArray serialization and runtime validation are RDF codec concerns, not general utils. |
+| `utils.py` | `as_uri_ref()`, `iri_n3()` | `rdf/terms.py` | Thin RDF term helpers only. |
+| `utils.py` | `create_owl_datatype_restriction()`, `create_owl_data_one_of()`, `build_owl_union_node()` | `rdf/owl.py` | OWL node construction should be isolated from annotation and runtime logic. |
+
+Ordering guidance:
+
+1. Move registry types out of `core.py` first; their boundaries are already
+   the cleanest and least coupled to `GraphBaseModel` internals.
+2. Move field-spec / annotation / core-schema ownership into `schema/` next so
+   the canonical semantic contract is no longer physically buried inside
+   `core.py`.
+3. Keep `GraphBaseModel` as a single class in `runtime/model.py`, but extract
+   pull/reconcile/graph helper bodies into `runtime/pull.py`,
+   `runtime/reconcile.py`, and `runtime/graph_ops.py`.
+4. Move RDF helpers out of `utils.py` last, then delete `utils.py` as a
+   catch-all module.
+5. Delete `core.py` only after all internal imports are updated and the stage
+   suites still pass through the public `grafico.akg.ogm` surface.
+
 ---
 
 ## 4. Cleanup Targets
@@ -601,9 +689,6 @@ targets for this slice:
   that only replace `term.toPython()` with the raw term or `str(term)`.
 - Cleanup/retry boundaries that re-raise after resource cleanup or after the
   retry budget is exhausted.
-- The narrowed structural fallback in `analyze_annotation()`, which no longer
-  hides inspection failures and now only preserves already-inspected
-  NDArray/object-target signals when structural projection itself fails.
 
 Required execution order for the next fail-fast cleanup slice:
 
@@ -653,6 +738,22 @@ Targeted TDD coverage for the fail-fast slice should lock:
   `spec = None` when field-spec lookup fails, and `_apply_subject_graph_to_local()`
   now distinguishes explicit read-only computed properties from unexpected
   setter/descriptor failures so only the known read-only case is skipped.
+- **Phase D5 landed:** graph cache refresh is no longer best-effort.
+  `_create_cache()` now surfaces `_materialize_graph(0)` failures directly, and
+  `push_to_kg()` no longer logs-and-continues when post-write local cache
+  refresh fails.
+- **Phase D6 landed:** `analyze_annotation()` no longer keeps a structural
+  fallback path. `_fallback_annotation_analysis()` is deleted, so projection
+  failures now surface immediately after the single annotation-tree inspection.
+- **Phase D7 landed:** ambiguous truthiness normalization is now centralized in
+  `utils._is_explicitly_empty_value()`. The object/data/object-reference/RDFS
+  helpers still treat ambiguous truthiness as singleton payloads, but the
+  repeated inline `try/except ...: pass` pattern is gone and the policy is now
+  documented in one helper comment.
+- **Phase D8 landed:** `NDArrayCodec.encode_subject_value()` no longer treats
+  `ImportError` as ignorable. `numpy` is a declared dependency, so a missing
+  import now surfaces as an environment/setup failure instead of silently
+  downgrading ndarray export to plain literals.
 
 Validation snapshot for the fail-fast slice:
 
@@ -660,6 +761,9 @@ Validation snapshot for the fail-fast slice:
 - `uv run pytest -q tests/grafico/akg/ogm/test_stage4_core_cleanup.py`
 - `uv run pytest -q tests/grafico/akg/ogm/test_stage3_apply_object_properties.py tests/grafico/akg/ogm/test_stage3_apply_type_adapter.py tests/grafico/akg/ogm/test_stage3_pull_object_properties.py`
 - `uv run pytest -q tests/grafico/akg/ogm/test_ogm.py::test_field_type_override_owl_export`
+- `uv run pytest -q tests/grafico/akg/ogm/test_stage4_helper_retirement.py tests/grafico/akg/ogm/test_stage4_core_cleanup.py tests/grafico/akg/ogm/test_stage4_codec_cleanup.py tests/grafico/akg/ogm/test_stage4_rdflib_refactor_cleanup.py`
+- `uv run pytest -q tests/grafico/akg/ogm/test_py_ndarray.py -k "analyze_annotation"`
+- `uv run pytest -q tests/grafico/akg/ogm/test_ogm.py::test_push_to_kg_fresh tests/grafico/akg/ogm/test_ogm.py::test_push_to_kg_update`
 
 ### 4.6 `to_set()` Simplification — Completed
 
@@ -792,6 +896,7 @@ Success condition:
 | Stage 3 | Completed | Stage 3.1 graph export, Stage 3.2a data-property apply validation, Stage 3.2b object-property apply unification, and Stage 3.3 pull-time helper retirement all landed |
 | Stage 4 | Completed | The 2026-03-19 follow-up slices landed: computed tuple / NDArray reconciliation, literal-union decode semantics, tuple spec ownership, and later same-day object-union target dispatch all now route through the canonical spec + codec + TypeAdapter contract |
 | Post-Stage-4 RDFLib alignment | In progress | Transitive closure, batched lookup, local decode, diff fallback, recursive diff reads, codec reads, and RDFS reads now delegate to RDFLib helpers; remaining work is term-conversion cleanup plus any justified low-level closure walkers / serialization policy |
+| Stage 5 | Proposed | Retire monolithic `core.py` / `utils.py` structure by moving code to the semantic package layout in §3.8 while preserving the public `grafico.akg.ogm` import surface |
 
 Implementation snapshot for collaborators:
 
@@ -1525,6 +1630,32 @@ tuple/computed/NDArray semantics from class fields when the canonical
 earlier `~600`-line budget turned out to be aspirational rather than a Stage 4
 blocker because the remaining bulk is active NDArray/annotation support code
 rather than duplicated pull/apply/export/reconcile flow logic.
+
+### Stage 5 — Semantic Package Split [Proposed]
+
+**Goal:** Replace file organization by semantic ownership rather than by
+historical accumulation in `core.py` and `utils.py`.
+
+Tasks:
+
+1. Create the target internal packages from §3.8 and keep temporary re-export
+   shims so the public `grafico.akg.ogm` import surface stays stable.
+2. Move `KnowledgeGraph`, `BaseOntology`, and property classes out of
+   `core.py` into `registry/`.
+3. Move field-spec, annotation, and core-schema translation ownership into
+   `schema/`.
+4. Move `GraphBaseModel` into `runtime/model.py`, but keep it as one class;
+   extract pull/reconcile/graph helper bodies into sibling modules rather than
+   introducing mixins.
+5. Move RDF/OWL/NDArray/term helpers into `rdf/` and delete `utils.py` as the
+   package catch-all.
+6. Delete `core.py` only after all stage suites and the legacy OGM regression
+   surface still pass through `grafico.akg.ogm.__init__`.
+
+**Success condition:** `core.py` no longer exists as a semantic grab-bag,
+`utils.py` is gone or reduced to a temporary compatibility shim slated for
+deletion, and each remaining module owns one coherent responsibility that
+matches the runtime boundaries already established in Stages 1-4.
 
 ---
 
