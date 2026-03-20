@@ -335,6 +335,12 @@ Targeted TDD coverage for this follow-up should lock:
   once while collecting object-target and NDArray branches in the same walk.
   The public `AnnotationAnalysis` contract stays unchanged, but the old
   recursive branch walk plus second full-tree structural walk is gone.
+- Phase B follow-up is now also landed: the structural projection fallback has
+  been narrowed so `analyze_annotation()` no longer wraps the inspection phase
+  in the same broad `except` and no longer re-enters a second
+  `_inspect_ndarray_annotation()` helper on fallback. The only remaining
+  fallback now reuses the already inspected tree and applies just to structural
+  projection, keeping NDArray/object-target discovery single-sourced.
 - Phase C remains unchanged by design: `_build_field_spec()` still feeds the
   rebuilt annotation into `TypeAdapter(...)`, and the core-schema translator
   remains the only owner of normalized type, cardinality, and constraint
