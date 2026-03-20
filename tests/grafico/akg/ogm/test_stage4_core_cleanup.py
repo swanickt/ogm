@@ -4,7 +4,7 @@ import inspect
 from typing import ClassVar
 
 import pytest
-from pydantic import PrivateAttr, TypeAdapter, computed_field
+from pydantic import PrivateAttr, TypeAdapter, ValidationError, computed_field
 from pydantic.errors import PydanticUndefinedAnnotation
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import OWL, RDF, RDFS
@@ -97,6 +97,20 @@ class Stage43b2ComputedSetterBoom(GraphBaseModel):
     @status.setter
     def status(self, _value: str) -> None:
         raise RuntimeError("boom")
+
+
+@Stage43b2CoreOntology.irirefs(status=Stage43b2ComputedStatusProp)
+class Stage43b2ComputedSetterAttributeBoom(GraphBaseModel):
+    _status: str = PrivateAttr(default="pending")
+
+    @computed_field(return_type=str)
+    @property
+    def status(self) -> str:
+        return self._status
+
+    @status.setter
+    def status(self, _value: str) -> None:
+        raise AttributeError("boom")
 
 
 @Stage43b2CoreOntology.irirefs(coords=Stage43b2TupleProp)
@@ -223,16 +237,15 @@ def test_stage43b2_update_according_to_fetch_data_fields_do_not_use_to_set():
     assert holder.tags == {"remote"}
 
 
-def test_stage43b2_shape_object_property_value_keeps_validation_fallback():
+def test_stage43b2_shape_object_property_value_surfaces_validation_errors():
     spec = _object_field_spec_for_test(
         type_adapter=TypeAdapter(tuple[int, int]),
         is_container=True,
         container_origin=tuple,
     )
 
-    shaped = GraphBaseModel._shape_object_property_value(spec, [1])
-
-    assert shaped == (1,)
+    with pytest.raises(ValidationError):
+        GraphBaseModel._shape_object_property_value(spec, [1])
 
 
 def test_stage43b2_shape_object_property_value_propagates_non_validation_errors():
@@ -389,6 +402,30 @@ def test_stage43b2_recursive_diff_accepts_bracketed_child_iri_strings():
 
     assert len(g_to_remove) == 0
     assert len(g_to_add) == 0
+
+
+def test_stage43b2_recursive_diff_propagates_field_spec_errors(monkeypatch):
+    child = Stage43b2CoreNode()
+    child._latest_cache_graph = child._materialize_graph(0)
+
+    holder = Stage43b2CoreHolder(children=[child])
+    holder._latest_cache_graph = holder._materialize_graph(0)
+    holder.children = []
+    original = Stage43b2CoreHolder.get_field_spec.__func__
+
+    def wrapped(cls, field_name: str):
+        if field_name == "children":
+            raise ValueError("boom")
+        return original(cls, field_name)
+
+    monkeypatch.setattr(
+        Stage43b2CoreHolder,
+        "get_field_spec",
+        classmethod(wrapped),
+    )
+
+    with pytest.raises(ValueError, match="boom"):
+        holder._collect_diff_to_graph(Graph(), Graph(), 1)
 
 
 def test_stage43b2_all_triples_of_nodes_uses_triples_choices(monkeypatch):
@@ -606,6 +643,19 @@ def test_stage43b2_apply_subject_graph_propagates_computed_setter_errors():
     )
 
     with pytest.raises(RuntimeError, match="boom"):
+        inst._apply_subject_graph_to_local(g, flag_connect_object=False)
+
+
+def test_stage43b2_apply_subject_graph_propagates_computed_attribute_errors():
+    inst = Stage43b2ComputedSetterAttributeBoom()
+    g = ogm_core.ogm_graph_views.build_subject_graph_from_mapping(
+        {"status": "done"},
+        inst.instance_iri,
+        Stage43b2ComputedSetterAttributeBoom.get_field_specs(),
+        Stage43b2ComputedSetterAttributeBoom.rdf_type,
+    )
+
+    with pytest.raises(AttributeError, match="boom"):
         inst._apply_subject_graph_to_local(g, flag_connect_object=False)
 
 
