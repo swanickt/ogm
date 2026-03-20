@@ -73,6 +73,10 @@ Stage43b2OverrideProp = ObjectProperty.create_from_base(
     "Stage43b2OverrideProp",
     Stage43b2CoreOntology,
 )
+Stage43b2DataOverrideProp = DatatypeProperty.create_from_base(
+    "Stage43b2DataOverrideProp",
+    Stage43b2CoreOntology,
+)
 
 
 @Stage43b2CoreOntology.irirefs(value=Stage43b2UnionProp)
@@ -151,6 +155,16 @@ class Stage43b2OverrideParent(GraphBaseModel):
 @Stage43b2CoreOntology.irirefs(value=Stage43b2OverrideProp)
 class Stage43b2OverrideChild(Stage43b2OverrideParent):
     value: Stage43b2OverrideChildTarget | None = None
+
+
+@Stage43b2CoreOntology.irirefs(value=Stage43b2DataOverrideProp)
+class Stage43b2DataOverrideParent(GraphBaseModel):
+    value: str | None = None
+
+
+@Stage43b2CoreOntology.irirefs(value=Stage43b2DataOverrideProp)
+class Stage43b2DataOverrideChild(Stage43b2DataOverrideParent):
+    value: int | float | None = None
 
 
 def _object_field_spec_for_test(
@@ -405,6 +419,46 @@ def test_stage43b2_field_type_override_export_propagates_range_minimization_type
 
     with pytest.raises(TypeError):
         Stage43b2OverrideChild._export_field_type_overrides_to_owl(Graph())
+
+
+def test_stage43b2_datatype_field_override_export_uses_spec_datatype_union(
+    monkeypatch,
+):
+    calls = []
+    original = ogm_utils.build_owl_union_node
+
+    def wrapped(g, items, *, is_datatype=False):
+        calls.append((tuple(items), is_datatype))
+        return original(g, items, is_datatype=is_datatype)
+
+    monkeypatch.setattr(ogm_utils, "build_owl_union_node", wrapped)
+
+    g = Stage43b2DataOverrideChild._export_field_type_overrides_to_owl(Graph())
+    restriction = g.value(
+        URIRef(Stage43b2DataOverrideChild.rdf_type),
+        RDFS.subClassOf,
+    )
+    target_node = g.value(restriction, OWL.allValuesFrom)
+    expected_datatypes = {
+        URIRef(iri)
+        for iri in Stage43b2DataOverrideChild.get_field_spec(
+            "value"
+        ).data_range_datatype_iris
+    }
+
+    assert len(calls) == 1
+    assert calls[0][1] is True
+    assert set(calls[0][0]) == expected_datatypes
+    assert target_node is not None
+
+
+def test_stage43b2_field_type_override_export_stays_spec_driven():
+    source = inspect.getsource(GraphBaseModel._export_field_type_overrides_to_owl)
+
+    assert "__irirefs__" not in source
+    assert "model_fields" not in source
+    assert "resolved_value_type" not in source
+    assert "cast_python_to_xsd" not in source
 
 
 def test_stage43b2_domain_range_lookup_preserves_readiness_error_types(
