@@ -921,10 +921,11 @@ Implementation snapshot for collaborators:
   legacy object-shaping edge cases while letting unrelated runtime errors
   surface instead of being silently treated as validation mismatches.
 - Stage 4.3b2d cleanup is now also implemented in the working tree:
+  the shared `append_rdf_list()` helper now delegates non-empty RDF list cell
+  construction to `Graph.collection()`, covering
   `utils.create_owl_datatype_restriction()`, `utils.create_owl_data_one_of()`,
-  and the datatype-union export branch in `core.py` now use
-  `rdflib.collection.Collection` for non-empty RDF list construction instead
-  of manually wiring `rdf:first` / `rdf:rest` chains. The explicit empty-list
+  and `utils.build_owl_union_node()` / datatype-union export instead of
+  manually wiring `rdf:first` / `rdf:rest` chains. The explicit empty-list
   compatibility branch is still retained where the current graph shape expects
   an `RDF.nil` tail.
 - Stage 4.3b2e cleanup is now also implemented in the working tree:
@@ -957,13 +958,27 @@ Implementation snapshot for collaborators:
   `make_literal()`, `graph_views.scope_graph_for_depth()` uses `Graph.cbd()`
   for blank-node closure, and `_collect_diff_to_graph()` now relies on
   canonical `graph_diff()` without an OGM-local degraded fallback.
+- Mixed raw-IRI and bracketed-N3 IRI normalization is now also retired from
+  helper-level string stripping: `trim_iri()` and query-local `_trim_iri()`
+  are gone, `utils.as_uri_ref()` / `utils.iri_n3()` now own IRI
+  normalization/serialization, query SPARQL assembly uses `URIRef.n3()` plus
+  `from_n3()`-backed coercion, and recursive diff now normalizes bracketed
+  child IRIs through `as_uri_ref()` instead of trimming strings by hand.
+- The remaining OWL helpers are now intentionally thin semantic wrappers:
+  `create_owl_data_one_of()`, `build_owl_union_node()`, and
+  `create_owl_datatype_restriction()` stay because RDFLib core still does not
+  expose a simple drop-in builder for OGM's current `owl:oneOf`,
+  `owl:unionOf`, and `owl:onDatatype` + `owl:withRestrictions` graph shapes.
+  Only the RDF list plumbing was delegated down to RDFLib.
 - The remaining RDFLib cleanup scope is now narrower still: object-property
   write-path normalization should stay thin around `URIRef(...)`, and readable
   serialization / prefix binding policy is still intentionally deferred out of
   this refactor wave.
 
-Validation snapshot as of 2026-03-19:
+Validation snapshot as of 2026-03-20:
 
+- `uv run pytest -q tests/grafico/akg/ogm/test_stage4_core_cleanup.py::test_stage43b2_recursive_diff_accepts_bracketed_child_iri_strings tests/grafico/akg/ogm/test_stage4_core_cleanup.py tests/grafico/akg/ogm/test_stage4_utils_cleanup.py tests/grafico/akg/ogm/test_query.py tests/grafico/akg/ogm/test_stage4_codec_cleanup.py tests/grafico/akg/ogm/test_stage4_rdflib_refactor_cleanup.py`
+  → `61 passed, 4 warnings`
 - `uv run pytest tests/grafico/akg/ogm/test_stage0_characterization.py -q`
   → `42 passed`
 - `uv run pytest tests/grafico/akg/ogm/test_stage1_field_spec.py -q`
