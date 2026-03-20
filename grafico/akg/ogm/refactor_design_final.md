@@ -252,6 +252,10 @@ Concretely:
 - `_hydrate_field_spec_cache()` is the batch boundary: all mapped OGM fields are
   resolved once per readiness rebuild, then every downstream path consumes the
   cached `ResolvedFieldSpec` instead of reopening annotation shape.
+- `TypeAdapter.core_schema` translation should happen in one recursive walk
+  that returns normalized type, cardinality, container shape, and constraint
+  metadata together. Do not maintain separate type-walk and cardinality-walk
+  interpreters over the same schema tree.
 
 The immediate tightening step is therefore:
 
@@ -661,14 +665,14 @@ Implementation snapshot for collaborators:
   `shape_object_property()`, `shape_from_annotation()`, and `coerce_scalar()`
   are removed from the public `grafico/akg/ogm/utils.py` surface, the
   temporary private `_shape_from_annotation_legacy()` /
-  `_coerce_scalar_legacy()` bridge is now deleted, and
-  `unwrap_container_element_type()` is internalized as
-  `_unwrap_container_element_type()`.
+  `_coerce_scalar_legacy()` bridge is now deleted, and the old
+  `unwrap_container_element_type()` helper has now been fully retired instead
+  of lingering as a private utility.
 - Stage 0 characterization coverage no longer imports the deleted helper
   surface directly. The dedicated helper-retirement regression suite now locks
   the absence of the old public names, the absence of the temporary private
-  compatibility bridge, and the continued presence of the private
-  `_unwrap_container_element_type()` helper used inside `core.py`.
+  compatibility bridge, and the absence of the now-deleted private
+  `_unwrap_container_element_type()` / `_annotation_element_type()` helpers.
 - A dedicated Stage 4.1 regression suite now exists at
   `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`, locking the
   absence of the old public helper names and the final helper-retirement
@@ -708,6 +712,10 @@ Implementation snapshot for collaborators:
   computed fields flow through `return_type -> TypeAdapter.core_schema`, and a
   thin `_translate_core_schema_to_field_spec_components(...)` adapter projects
   the Pydantic schema into OGM field-spec semantics.
+- That translator now runs as one recursive core-schema walk rather than two
+  sibling passes for normalized type/constraints and cardinality. The combined
+  walk keeps the old error and cardinality semantics, but removes duplicated
+  schema traversal logic and the need for split helper functions.
 - The Stage 4.3a translator is also where remaining compatibility rules now
   live: invalid `min_length/max_length` combinations still fail as
   `FieldProcessingError("Invalid cardinality")`, unparameterised containers
@@ -715,6 +723,10 @@ Implementation snapshot for collaborators:
   unsupported bare runtime types still fail as `FieldProcessingError`, and
   equivalent union branches such as the `XYZ.positions` float32/float64 NDArray
   union are deduplicated back down to the single NDArray datatype contract.
+- The post-analysis normalization step has also been tightened: tuple element
+  typing and datatype-range projection now come from the canonical translator
+  outputs stored on `ResolvedFieldSpec`, not from a second local container
+  unwrapping helper after `analyze_annotation()`.
 - A dedicated Stage 4.2 regression suite now exists at
   `tests/grafico/akg/ogm/test_stage4_field_info_retirement.py`, locking the
   absence of the old unpack helpers and legacy field-info facade while checking
@@ -1177,8 +1189,8 @@ Execution note as of 2026-03-19:
   `shape_object_property()`, `shape_from_annotation()`, and `coerce_scalar()`.
   The public names are gone, the temporary private bridge
   (`_shape_from_annotation_legacy()` / `_coerce_scalar_legacy()`) is also
-  gone, and `unwrap_container_element_type()` is internalized as
-  `_unwrap_container_element_type()`, all locked by
+  gone, and `unwrap_container_element_type()` is now deleted outright instead
+  of surviving as a private shim, all locked by
   `tests/grafico/akg/ogm/test_stage4_helper_retirement.py`.
 - **Stage 4.2 [Completed]**: retire the remaining public field-info helper
   surface. `unpack_field_info()` / `unpack_computed_field_info()` and their
@@ -1190,8 +1202,9 @@ Execution note as of 2026-03-19:
 - **Stage 4.3a [Completed]**: replace the copied unpack implementation in
   `_build_field_spec()` with a `TypeAdapter.core_schema` translator. The
   canonical field-spec source is now Pydantic's own schema compilation rather
-  than duplicated local typing-walk logic, and the translator owns the
-  remaining compatibility projections needed by OGM.
+  than duplicated local typing-walk logic, the translator now walks each schema
+  tree once instead of keeping split type/cardinality passes, and the
+  translator owns the remaining compatibility projections needed by OGM.
 - **Stage 4.3b1 [Completed]**: replace the rdflib-private `_PY_TO_XSD_RULES`
   copy with an explicit public datatype mapping, and simplify
   `is_ndarray_annotation()` so it no longer relies on broad exception handling
