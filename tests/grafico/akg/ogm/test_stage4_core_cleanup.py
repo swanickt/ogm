@@ -5,6 +5,7 @@ from typing import ClassVar
 
 import pytest
 from pydantic import PrivateAttr, TypeAdapter, computed_field
+from pydantic.errors import PydanticUndefinedAnnotation
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import OWL, RDF, RDFS
 
@@ -68,6 +69,10 @@ Stage43b2TupleProp = DatatypeProperty.create_from_base(
     "Stage43b2TupleProp",
     Stage43b2CoreOntology,
 )
+Stage43b2OverrideProp = ObjectProperty.create_from_base(
+    "Stage43b2OverrideProp",
+    Stage43b2CoreOntology,
+)
 
 
 @Stage43b2CoreOntology.irirefs(value=Stage43b2UnionProp)
@@ -102,6 +107,26 @@ class Stage43b2TupleHolder(GraphBaseModel):
 @Stage43b2CoreOntology.irirefs()
 class Stage43b2RdfsOnlyModel(GraphBaseModel):
     pass
+
+
+@Stage43b2CoreOntology.irirefs()
+class Stage43b2OverrideParentTarget(GraphBaseModel):
+    pass
+
+
+@Stage43b2CoreOntology.irirefs()
+class Stage43b2OverrideChildTarget(GraphBaseModel):
+    pass
+
+
+@Stage43b2CoreOntology.irirefs(value=Stage43b2OverrideProp)
+class Stage43b2OverrideParent(GraphBaseModel):
+    value: Stage43b2OverrideParentTarget | None = None
+
+
+@Stage43b2CoreOntology.irirefs(value=Stage43b2OverrideProp)
+class Stage43b2OverrideChild(Stage43b2OverrideParent):
+    value: Stage43b2OverrideChildTarget | None = None
 
 
 def _object_field_spec_for_test(
@@ -219,6 +244,62 @@ def test_stage43b2_shape_object_property_value_propagates_non_validation_errors(
 
     with pytest.raises(RuntimeError, match="boom"):
         GraphBaseModel._shape_object_property_value(spec, [Stage43b2CoreNode()])
+
+
+def test_stage43b2_field_type_override_export_propagates_child_readiness_errors(
+    monkeypatch,
+):
+    def wrapped(cls):
+        raise PydanticUndefinedAnnotation("MissingType", "boom")
+
+    monkeypatch.setattr(
+        Stage43b2OverrideChild,
+        "_ensure_model_ready",
+        classmethod(wrapped),
+    )
+
+    with pytest.raises(PydanticUndefinedAnnotation, match="boom"):
+        Stage43b2OverrideChild._export_field_type_overrides_to_owl(Graph())
+
+
+def test_stage43b2_field_type_override_export_propagates_current_spec_errors(
+    monkeypatch,
+):
+    original = Stage43b2OverrideChild.get_field_spec.__func__
+
+    def wrapped(cls, field_name: str):
+        if field_name == "value":
+            raise ValueError("boom")
+        return original(cls, field_name)
+
+    monkeypatch.setattr(
+        Stage43b2OverrideChild,
+        "get_field_spec",
+        classmethod(wrapped),
+    )
+
+    with pytest.raises(ValueError, match="boom"):
+        Stage43b2OverrideChild._export_field_type_overrides_to_owl(Graph())
+
+
+def test_stage43b2_field_type_override_export_propagates_parent_spec_errors(
+    monkeypatch,
+):
+    original = Stage43b2OverrideParent.get_field_spec.__func__
+
+    def wrapped(cls, field_name: str):
+        if field_name == "value":
+            raise ValueError("boom")
+        return original(cls, field_name)
+
+    monkeypatch.setattr(
+        Stage43b2OverrideParent,
+        "get_field_spec",
+        classmethod(wrapped),
+    )
+
+    with pytest.raises(ValueError, match="boom"):
+        Stage43b2OverrideChild._export_field_type_overrides_to_owl(Graph())
 
 
 def test_stage43b2_export_paths_do_not_unpack_spec_annotations():

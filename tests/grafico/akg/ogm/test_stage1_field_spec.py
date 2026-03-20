@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Annotated, ClassVar, List, Optional, get_args, get_origin
 
 import numpy as np
+import pytest
 from numpydantic import NDArray, Shape
 from pydantic import Field, PrivateAttr, computed_field, create_model
 from rdflib.namespace import XSD
@@ -321,3 +322,22 @@ def test_stage1_inherited_forward_ref_resolves_when_subclass_defined_after_targe
     assert spec.resolved_value_type is Stage1LateInheritedForwardTarget
     assert spec.cardinality_min == 0
     assert spec.cardinality_max == float("inf")
+
+
+def test_stage1_field_spec_hydration_surfaces_build_errors(monkeypatch):
+    original = Stage1Model._build_field_spec.__func__
+
+    def wrapped(cls, field_name: str):
+        if field_name == "name":
+            raise ValueError("boom")
+        return original(cls, field_name)
+
+    monkeypatch.setattr(Stage1Model, "_build_field_spec", classmethod(wrapped))
+    Stage1Model._model_ready = False
+    Stage1Model.__field_spec_cache__ = {}
+
+    with pytest.raises(ValueError, match="boom"):
+        Stage1Model.get_field_specs()
+
+    assert Stage1Model._model_ready is False
+    assert Stage1Model.__field_spec_cache__ == {}
