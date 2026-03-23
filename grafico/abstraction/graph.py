@@ -9,6 +9,7 @@ from typing import (
     Callable,
     ClassVar,
     Generic,
+    Literal,
     Optional,
     get_args,
     get_origin,
@@ -197,12 +198,26 @@ class GraficoNodeBase(
         if not target_map:
             return EndConfig
 
-        classes = [cls._target_config_model(target) for target in target_map.values()]
-        if len(classes) == 1:
-            return classes[0]
+        config_models: list[type[GraficoNodeBaseConfig]] = []
+        for label, target in target_map.items():
+            config_model = cls._target_config_model(target)
+            node_name_annotation = config_model.model_fields["node_name"].annotation
+            node_name_origin = get_origin(node_name_annotation)
+            node_name_values = get_args(node_name_annotation)
+            if node_name_origin is not Literal or node_name_values != (label,):
+                raise GraficoNodeDefinitionError(
+                    "Structured-routing target "
+                    f"{target.__name__} on {cls.__name__} must declare "
+                    "`node_name` as an exact Literal matching the target label. "
+                    f"Expected `Literal[{label!r}]`, got {node_name_annotation!r}."
+                )
+            config_models.append(config_model)
 
-        union_type: Any = classes[0]
-        for config_cls in classes[1:]:
+        if len(config_models) == 1:
+            return config_models[0]
+
+        union_type: Any = config_models[0]
+        for config_cls in config_models[1:]:
             union_type = union_type | config_cls  # type: ignore[operator]
         return Annotated[union_type, Field(discriminator="node_name")]
 
@@ -323,6 +338,11 @@ class GraficoNodeBase(
                         output_type=self.__class__._routing_output_type(),
                     )
                 ).output
+                logfire.info(
+                    "Raw routing agent output for {node}: {output}",
+                    node=self.__class__.__name__,
+                    output=candidate,
+                )
             except Exception as e:
                 fallback_reason = f"Fallback to default due to routing failure: {e}"
             else:
@@ -398,7 +418,9 @@ class GraficoNodeBase(
                 return end_factory()
 
             node_cls = target_map[selected]
-            return node_cls(config=next_node_config)
+            next_node = node_cls()
+            next_node.config = next_node_config
+            return next_node
 
 
 class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):

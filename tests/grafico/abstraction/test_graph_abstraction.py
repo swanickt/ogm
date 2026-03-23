@@ -24,9 +24,13 @@ class _SingleTargetNode(GraficoNodeBase[Any, Any, Any]):
         raise NotImplementedError
 
 
+class _NextNodeConfig(GraficoNodeBaseConfig):
+    node_name: Literal["_NextNode"] = "_NextNode"
+
+
 @dataclass
 class _NextNode(GraficoNodeBase[Any, Any, Any]):
-    config: GraficoNodeBaseConfig | None = None
+    config: _NextNodeConfig | None = None
 
     async def run(self, ctx) -> End[Any]:
         raise NotImplementedError
@@ -77,17 +81,17 @@ def _ctx(**state_overrides: Any) -> SimpleNamespace:
     return SimpleNamespace(state=state, deps=None)
 
 
+def _next_node_decision(*, reasoning: str, confidence: float) -> _NextNodeConfig:
+    return _NextNodeConfig(reasoning=reasoning, confidence=confidence)
+
+
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_route_structured_routes_to_selected_node(monkeypatch):
     class _Agent:
         async def run(self, prompt, *, output_type=None, **kwargs):
             return SimpleNamespace(
-                output=GraficoNodeBaseConfig(
-                    node_name="_NextNode",
-                    reasoning="ok",
-                    confidence=1.0,
-                )
+                output=_next_node_decision(reasoning="ok", confidence=1.0)
             )
 
     monkeypatch.setattr(
@@ -99,7 +103,7 @@ async def test_route_structured_routes_to_selected_node(monkeypatch):
 
     assert isinstance(routed, _NextNode)
     assert node.config is None
-    assert routed.config is not None
+    assert isinstance(routed.config, _NextNodeConfig)
     assert routed.config.node_name == "_NextNode"
 
 
@@ -109,11 +113,7 @@ async def test_route_structured_records_decision_on_state(monkeypatch):
     class _Agent:
         async def run(self, prompt, *, output_type=None, **kwargs):
             return SimpleNamespace(
-                output=GraficoNodeBaseConfig(
-                    node_name="_NextNode",
-                    reasoning="ok",
-                    confidence=0.7,
-                )
+                output=_next_node_decision(reasoning="ok", confidence=0.7)
             )
 
     monkeypatch.setattr(
@@ -122,8 +122,10 @@ async def test_route_structured_records_decision_on_state(monkeypatch):
 
     ctx = _ctx()
     node = _TestNode()
-    await node.route_structured(ctx=ctx)
+    routed = await node.route_structured(ctx=ctx)
 
+    assert isinstance(routed, _NextNode)
+    assert isinstance(routed.config, _NextNodeConfig)
     assert ctx.state.workflow_summary == ["[AI Routing]: _TestNode -> _NextNode | ok"]
     assert ctx.state.node_config_history == [
         {
@@ -148,11 +150,7 @@ async def test_route_structured_builds_router_agent_from_class_settings_and_pass
             recorded["prompt"] = prompt
             recorded["run_output_type"] = output_type
             return SimpleNamespace(
-                output=GraficoNodeBaseConfig(
-                    node_name="_NextNode",
-                    reasoning="ok",
-                    confidence=1.0,
-                )
+                output=_next_node_decision(reasoning="ok", confidence=1.0)
             )
 
     def _build_router_agent(**kwargs):
@@ -167,6 +165,7 @@ async def test_route_structured_builds_router_agent_from_class_settings_and_pass
     routed = await node.route_structured(ctx=_ctx())
 
     assert isinstance(routed, _NextNode)
+    assert isinstance(routed.config, _NextNodeConfig)
     assert recorded["build_kwargs"] == {
         "model": _TestNode.routing_model,
         "instructions": _TestNode.routing_system_prompt,
@@ -197,7 +196,7 @@ async def test_route_structured_falls_back_to_default_target_when_selection_is_i
     routed = await node.route_structured(ctx=_ctx())
 
     assert isinstance(routed, _NextNode)
-    assert routed.config is not None
+    assert isinstance(routed.config, _NextNodeConfig)
     assert routed.config.node_name == "_NextNode"
     assert node.config is None
 
@@ -325,11 +324,7 @@ async def test_route_structured_routes_when_hard_exit_not_set(monkeypatch):
     class _Agent:
         async def run(self, prompt, *, output_type=None, **kwargs):
             return SimpleNamespace(
-                output=GraficoNodeBaseConfig(
-                    node_name="_NextNode",
-                    reasoning="ok",
-                    confidence=1.0,
-                )
+                output=_next_node_decision(reasoning="ok", confidence=1.0)
             )
 
     @dataclass
@@ -345,5 +340,5 @@ async def test_route_structured_routes_when_hard_exit_not_set(monkeypatch):
 
     assert isinstance(routed, _NextNode)
     assert node.config is None
-    assert routed.config is not None
+    assert isinstance(routed.config, _NextNodeConfig)
     assert routed.config.node_name == "_NextNode"

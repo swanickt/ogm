@@ -54,6 +54,9 @@ class GraficoNodeBaseConfig(BaseModel):
     Base class for all routing decisions.
 
     Each subclass represents the configuration for a single grafico node.
+
+    For discriminated-union routing across multiple targets, subclasses should
+    declare `node_name` as `Literal["<TargetNodeName>"]`.
     """
 
     node_name: str = Field(description="Name of the node this config corresponds to.")
