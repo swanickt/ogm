@@ -13,9 +13,17 @@ from grafico.abstraction.graph_end import GraficoGraphEndBase
 from grafico.abstraction.schema import EndConfig, GraficoNodeBaseConfig, GraficoState
 
 
+class _NodeAConfig(GraficoNodeBaseConfig):
+    node_name: Literal["_NodeA"] = "_NodeA"
+
+
+class _NodeBConfig(GraficoNodeBaseConfig):
+    node_name: Literal["_NodeB"] = "_NodeB"
+
+
 @dataclass
 class _NodeA(GraficoNodeBase[Any, Any, Any]):
-    config: GraficoNodeBaseConfig | None = None
+    config: _NodeAConfig | None = None
 
     async def run(self, ctx) -> End[Any]:
         raise NotImplementedError
@@ -23,7 +31,7 @@ class _NodeA(GraficoNodeBase[Any, Any, Any]):
 
 @dataclass
 class _NodeB(GraficoNodeBase[Any, Any, Any]):
-    config: GraficoNodeBaseConfig | None = None
+    config: _NodeBConfig | None = None
 
     async def run(self, ctx) -> End[Any]:
         raise NotImplementedError
@@ -368,11 +376,10 @@ async def test_structured_routing_prompt_includes_domain_snapshot_and_full_worki
     assert isinstance(routed, End)
     prompt = captured["prompt"]
     assert "Additional workflow state:\ndomain-specific context" in prompt
-    assert "Result from current node:\nresult" in prompt
+    assert "**Result from current node**:\nresult" in prompt
     assert "- step one" in prompt
     assert "- step two" in prompt
-    assert "- step three" in prompt
-    assert "- ... (1 earlier step(s) omitted)" not in prompt
+    assert "- step three" not in prompt
 
 
 @pytest.mark.asyncio
@@ -404,7 +411,7 @@ async def test_structured_routing_prompt_uses_empty_placeholder_when_working_mem
     routed = await node.route_structured(ctx=ctx)
 
     assert isinstance(routed, End)
-    assert "Working memory summary:\n(Empty)" in captured["prompt"]
+    assert "**Working memory summary**:\n(Empty)" in captured["prompt"]
 
 
 @pytest.mark.asyncio
