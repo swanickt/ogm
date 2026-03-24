@@ -67,8 +67,6 @@ Return the best next-node config.
 
 LLM_ROUTING_CONTEXT_PROMPT = """
 
-**Current node**: {current_node}
-
 **Working memory summary**:
 {working_memory}
 {state_snapshot_section}
@@ -127,6 +125,51 @@ class GraficoNodeBase(
     config: Optional[GraficoNodeBaseConfig] = field(default=None, init=False)
 
     @classmethod
+    def _resolve_routing_target_label(
+        cls,
+        target: Any,
+        *,
+        source: Literal["return", "declared"],
+    ) -> str:
+        if target is End:
+            return "End"
+
+        if source == "return" and target is BaseNode:
+            raise GraficoNodeDefinitionError(
+                f"Node {cls.__name__} return type hint includes a plain `BaseNode`. "
+                "Structured routing requires each possible returned `BaseNode` subclass "
+                "to be listed explicitly."
+            )
+
+        if isinstance(target, type) and issubclass(target, BaseNode):
+            if _is_end_target(target):
+                return "End"
+            if issubclass(target, GraficoNodeBase):
+                return target.__name__
+
+            if source == "declared":
+                raise GraficoNodeDefinitionError(
+                    "Invalid declared successor for LLM node "
+                    f"{cls.__name__}: {target.__name__}. "
+                    "Non-end successors must subclass `GraficoNodeBase`."
+                )
+
+            raise GraficoNodeDefinitionError(
+                "Invalid return type for structured routing on "
+                f"{cls.__name__}: {target.__name__}. "
+                "Non-end routing targets must subclass `GraficoNodeBase`."
+            )
+
+        if source == "declared":
+            raise GraficoNodeDefinitionError(
+                f"Invalid declared successor for LLM node {cls.__name__}: {target!r}"
+            )
+
+        raise GraficoNodeDefinitionError(
+            f"Invalid return type for structured routing on {cls.__name__}: {target!r}"
+        )
+
+    @classmethod
     @lru_cache(maxsize=None)
     def _resolve_run_return_targets(cls) -> list[tuple[str, Any]]:
         try:
@@ -143,29 +186,7 @@ class GraficoNodeBase(
         dedup: list[tuple[str, Any]] = []
         seen: set[str] = set()
         for target in _flatten_annotation_types(return_annotation):
-            if target is End:
-                label = "End"
-            elif target is BaseNode:
-                raise GraficoNodeDefinitionError(
-                    f"Node {cls.__name__} return type hint includes a plain `BaseNode`. "
-                    "Structured routing requires each possible returned `BaseNode` subclass "
-                    "to be listed explicitly."
-                )
-            elif isinstance(target, type) and issubclass(target, BaseNode):
-                if _is_end_target(target):
-                    label = "End"
-                elif issubclass(target, GraficoNodeBase):
-                    label = target.__name__
-                else:
-                    raise GraficoNodeDefinitionError(
-                        "Invalid return type for structured routing on "
-                        f"{cls.__name__}: {target.__name__}. "
-                        "Non-end routing targets must subclass `GraficoNodeBase`."
-                    )
-            else:
-                raise GraficoNodeDefinitionError(
-                    f"Invalid return type for structured routing on {cls.__name__}: {target!r}"
-                )
+            label = cls._resolve_routing_target_label(target, source="return")
 
             if label in seen:
                 raise GraficoNodeDefinitionError(
@@ -272,6 +293,31 @@ class GraficoNodeBase(
         if ctx.state.workflow_summary:
             return str(ctx.state.workflow_summary[-1])
         return ""
+
+    def _routing_prompt_context(
+        self,
+        ctx: GraphRunContext[StateT, DepsT],
+    ) -> dict[str, str]:
+        state_snapshot = self._routing_state_snapshot(ctx).strip()
+        routing_working_memory_lines = [
+            # assuming the latest entry is for the current node
+            f"- {entry}"
+            for entry in ctx.state.workflow_summary[:-1]
+        ]
+        routing_working_memory = (
+            "\n".join(routing_working_memory_lines)
+            if routing_working_memory_lines
+            else "(Empty)"
+        )
+        return {
+            "working_memory": routing_working_memory,
+            "state_snapshot_section": (
+                f"\n\nAdditional workflow state:\n{state_snapshot}"
+                if state_snapshot
+                else ""
+            ),
+            "available_next_nodes": self._routing_target_descriptions(),
+        }
 
     def _on_structured_routing_decision(
         self,
@@ -420,29 +466,12 @@ class GraficoNodeBase(
             node_name=self.__class__.__name__,
         ):
             state: GraficoState = ctx.state
-            state_snapshot = self._routing_state_snapshot(ctx).strip()
             result_of_current_node = self._routing_result_of_current_node(ctx)
-            routing_working_memory_lines = [
-                # assuming the latest entry is for the current node
-                f"- {entry}"
-                for entry in state.workflow_summary[:-1]
-            ]
-            routing_working_memory = (
-                "\n".join(routing_working_memory_lines)
-                if routing_working_memory_lines
-                else "(Empty)"
-            )
             prompt = ROUTING_USER_PROMPT.format(
                 current_node=self.__class__.__name__,
                 original_request=state.summarised_user_query,
-                working_memory=routing_working_memory,
                 result_of_current_node=result_of_current_node,
-                state_snapshot_section=(
-                    f"\n\nAdditional workflow state:\n{state_snapshot}"
-                    if state_snapshot
-                    else ""
-                ),
-                available_next_nodes=self._routing_target_descriptions(),
+                **self._routing_prompt_context(ctx),
             )
             fallback_reason: str | None = None
             candidate: Any = None
@@ -485,23 +514,7 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
         dedup: list[tuple[str, Any]] = []
         seen: set[str] = set()
         for target in cls.next_nodes:
-            if target is End:
-                label = "End"
-            elif isinstance(target, type) and issubclass(target, BaseNode):
-                if _is_end_target(target):
-                    label = "End"
-                elif issubclass(target, GraficoNodeBase):
-                    label = target.__name__
-                else:
-                    raise GraficoNodeDefinitionError(
-                        "Invalid declared successor for LLM node "
-                        f"{cls.__name__}: {target.__name__}. "
-                        "Non-end successors must subclass `GraficoNodeBase`."
-                    )
-            else:
-                raise GraficoNodeDefinitionError(
-                    f"Invalid declared successor for LLM node {cls.__name__}: {target!r}"
-                )
+            label = cls._resolve_routing_target_label(target, source="declared")
 
             if label in seen:
                 raise GraficoNodeDefinitionError(
@@ -565,24 +578,8 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
     def _llm_agent_user_prompt(self, ctx: GraphRunContext[StateT, DepsT]) -> str:
         routing_context_section = ""
         if self.__class__._routing_target_map():
-            state_snapshot = self._routing_state_snapshot(ctx).strip()
-            routing_working_memory_lines = [
-                f"- {entry}" for entry in ctx.state.workflow_summary[:-1]
-            ]
-            routing_working_memory = (
-                "\n".join(routing_working_memory_lines)
-                if routing_working_memory_lines
-                else "(Empty)"
-            )
             routing_context_section = LLM_ROUTING_CONTEXT_PROMPT.format(
-                current_node=self.__class__.__name__,
-                working_memory=routing_working_memory,
-                state_snapshot_section=(
-                    f"\n\nAdditional workflow state:\n{state_snapshot}"
-                    if state_snapshot
-                    else ""
-                ),
-                available_next_nodes=self._routing_target_descriptions(),
+                **self._routing_prompt_context(ctx),
             )
 
         return INPUT_PROMPT.format(
