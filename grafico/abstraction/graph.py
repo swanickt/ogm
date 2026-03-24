@@ -562,13 +562,6 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
             ),
         )
 
-    @classmethod
-    @lru_cache(maxsize=None)
-    def _llm_agent_output_type(cls) -> Any:
-        if not cls._routing_target_map():
-            return cls.llm_output_type
-        return cls._llm_envelope_output_type()
-
     def _llm_agent_user_prompt(self, ctx: GraphRunContext[StateT, DepsT]) -> str:
         routing_context_section = ""
         if self.__class__._routing_target_map():
@@ -642,13 +635,19 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
         self, ctx: GraphRunContext[StateT, DepsT]
     ) -> BaseNode[StateT, DepsT, Any] | End[NodeRunEndT]:
         raw_output = None
+        has_routing = bool(self.__class__._routing_target_map())
+        output_type = (
+            self.__class__._llm_envelope_output_type()
+            if has_routing
+            else self.__class__.llm_output_type
+        )
 
         async for event in self.__class__._llm_agent().run_stream_events(
             user_prompt=self._llm_agent_user_prompt(ctx),
             deps=ctx.deps,
             # Routed LLM nodes return a single envelope so task output and routing
             # stay consistent without paying for a second model call.
-            output_type=self.__class__._llm_agent_output_type(),
+            output_type=output_type,
         ):
             self._consume_llm_stream_event(ctx=ctx, event=event)
             if isinstance(event, AgentRunResultEvent):
@@ -658,9 +657,8 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
             raise RuntimeError("stream finished without producing a result")
 
         routing_decision: GraficoNodeBaseConfig | None = None
-        if self.__class__._routing_target_map():
-            envelope_type = self.__class__._llm_envelope_output_type()
-            if not isinstance(raw_output, envelope_type):
+        if has_routing:
+            if not isinstance(raw_output, output_type):
                 raise RuntimeError(
                     "LLMGraficoNodeBase expected an envelope output containing both "
                     "`result` and `next_node`."
