@@ -569,22 +569,6 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
             return cls.llm_output_type
         return cls._llm_envelope_output_type()
 
-    @classmethod
-    def _split_llm_agent_output(
-        cls,
-        raw_output: Any,
-    ) -> tuple[Any, GraficoNodeBaseConfig | None]:
-        if not cls._routing_target_map():
-            return raw_output, None
-
-        envelope_type = cls._llm_envelope_output_type()
-        if not isinstance(raw_output, envelope_type):
-            raise RuntimeError(
-                "LLMGraficoNodeBase expected an envelope output containing both "
-                "`result` and `next_node`."
-            )
-        return raw_output.result, raw_output.next_node
-
     def _llm_routing_context_section(
         self,
         ctx: GraphRunContext[StateT, DepsT],
@@ -678,9 +662,19 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
         if raw_output is None:
             raise RuntimeError("stream finished without producing a result")
 
-        final_output, routing_decision = self.__class__._split_llm_agent_output(
-            raw_output
-        )
+        routing_decision: GraficoNodeBaseConfig | None = None
+        if self.__class__._routing_target_map():
+            envelope_type = self.__class__._llm_envelope_output_type()
+            if not isinstance(raw_output, envelope_type):
+                raise RuntimeError(
+                    "LLMGraficoNodeBase expected an envelope output containing both "
+                    "`result` and `next_node`."
+                )
+            final_output = raw_output.result
+            routing_decision = raw_output.next_node
+        else:
+            final_output = raw_output
+
         self.final_output = final_output
         self.routing_decision = routing_decision
         self._consume_llm_agent_final_output(ctx=ctx, final_output=final_output)
