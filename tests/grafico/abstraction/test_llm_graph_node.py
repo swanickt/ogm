@@ -110,6 +110,7 @@ async def test_llm_graph_node_routes_from_envelope_output_without_router_agent(
     assert routed.config.node_name == "_NextNode"
     assert set(recorded["output_type"].model_fields) == {"result", "next_node"}
     assert "Available next nodes" in recorded["llm_prompt"]
+    assert "**Current node**:" not in recorded["llm_prompt"]
     assert "- _NextNode:" in recorded["llm_prompt"]
     assert "- End:" in recorded["llm_prompt"]
     assert ctx.state.workflow_summary[0] == "[_RoutingLLMNode]: llm output"
