@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from pydantic_ai import AgentRunResultEvent
@@ -11,9 +11,14 @@ from grafico.abstraction.graph_end import GraficoGraphEndBase
 from grafico.abstraction.schema import GraficoNodeBaseConfig, GraficoState
 
 
+class _NextNodeConfig(GraficoNodeBaseConfig):
+    node_name: Literal["_NextNode"] = "_NextNode"
+    routed_value: str = ""
+
+
 @dataclass
 class _NextNode(GraficoNodeBase[Any, Any, str]):
-    config: GraficoNodeBaseConfig | None = None
+    config: _NextNodeConfig | None = None
 
     async def run(self, ctx) -> End[str]:
         raise NotImplementedError
@@ -65,7 +70,7 @@ def test_llm_graph_node_declared_next_nodes_define_graph_connectivity():
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_llm_graph_node_routes_after_final_result_and_uses_it_in_routing_prompt(
+async def test_llm_graph_node_routes_from_envelope_output_without_router_agent(
     monkeypatch,
 ):
     recorded: dict[str, Any] = {}
@@ -73,17 +78,19 @@ async def test_llm_graph_node_routes_after_final_result_and_uses_it_in_routing_p
     class _LLMAgent:
         async def run_stream_events(self, *args, **kwargs):
             recorded["llm_prompt"] = kwargs["user_prompt"]
+            recorded["output_type"] = kwargs["output_type"]
+            envelope_type = kwargs["output_type"]
             yield SimpleNamespace()
-            yield AgentRunResultEvent(result=SimpleNamespace(output="llm output"))
-
-    class _RouterAgent:
-        async def run(self, prompt, *, output_type=None, **kwargs):
-            recorded["routing_prompt"] = prompt
-            return SimpleNamespace(
-                output=GraficoNodeBaseConfig(
-                    node_name="_NextNode",
-                    reasoning="next",
-                    confidence=0.9,
+            yield AgentRunResultEvent(
+                result=SimpleNamespace(
+                    output=envelope_type(
+                        result="llm output",
+                        next_node=_NextNodeConfig(
+                            node_name="_NextNode",
+                            reasoning="next",
+                            confidence=0.9,
+                        ),
+                    )
                 )
             )
 
@@ -91,7 +98,8 @@ async def test_llm_graph_node_routes_after_final_result_and_uses_it_in_routing_p
         "grafico.abstraction.graph.create_agent", lambda **_: _LLMAgent()
     )
     monkeypatch.setattr(
-        "grafico.abstraction.graph.build_router_agent", lambda **_: _RouterAgent()
+        "grafico.abstraction.graph.build_router_agent",
+        lambda **_: pytest.fail("LLMGraficoNodeBase should not build a router agent"),
     )
 
     ctx = _ctx()
@@ -100,7 +108,10 @@ async def test_llm_graph_node_routes_after_final_result_and_uses_it_in_routing_p
     assert isinstance(routed, _NextNode)
     assert routed.config is not None
     assert routed.config.node_name == "_NextNode"
-    assert "llm output" in recorded["routing_prompt"]
+    assert set(recorded["output_type"].model_fields) == {"result", "next_node"}
+    assert "Available next nodes" in recorded["llm_prompt"]
+    assert "- _NextNode:" in recorded["llm_prompt"]
+    assert "- End:" in recorded["llm_prompt"]
     assert ctx.state.workflow_summary[0] == "[_RoutingLLMNode]: llm output"
     assert ctx.state.workflow_summary[1].startswith(
         "[AI Routing]: _RoutingLLMNode -> _NextNode"
@@ -110,8 +121,11 @@ async def test_llm_graph_node_routes_after_final_result_and_uses_it_in_routing_p
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_llm_graph_node_returns_end_when_no_successors(monkeypatch):
+    recorded: dict[str, Any] = {}
+
     class _LLMAgent:
         async def run_stream_events(self, *args, **kwargs):
+            recorded["output_type"] = kwargs["output_type"]
             yield AgentRunResultEvent(result=SimpleNamespace(output="leaf output"))
 
     monkeypatch.setattr(
@@ -122,6 +136,7 @@ async def test_llm_graph_node_returns_end_when_no_successors(monkeypatch):
 
     assert isinstance(routed, End)
     assert routed.data == "leaf output"
+    assert recorded["output_type"] is str
 
 
 @pytest.mark.asyncio
