@@ -569,34 +569,29 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
             return cls.llm_output_type
         return cls._llm_envelope_output_type()
 
-    def _llm_routing_context_section(
-        self,
-        ctx: GraphRunContext[StateT, DepsT],
-    ) -> str:
-        if not self.__class__._routing_target_map():
-            return ""
-
-        state_snapshot = self._routing_state_snapshot(ctx).strip()
-        routing_working_memory_lines = [
-            f"- {entry}" for entry in ctx.state.workflow_summary[:-1]
-        ]
-        routing_working_memory = (
-            "\n".join(routing_working_memory_lines)
-            if routing_working_memory_lines
-            else "(Empty)"
-        )
-        return LLM_ROUTING_CONTEXT_PROMPT.format(
-            current_node=self.__class__.__name__,
-            working_memory=routing_working_memory,
-            state_snapshot_section=(
-                f"\n\nAdditional workflow state:\n{state_snapshot}"
-                if state_snapshot
-                else ""
-            ),
-            available_next_nodes=self._routing_target_descriptions(),
-        )
-
     def _llm_agent_user_prompt(self, ctx: GraphRunContext[StateT, DepsT]) -> str:
+        routing_context_section = ""
+        if self.__class__._routing_target_map():
+            state_snapshot = self._routing_state_snapshot(ctx).strip()
+            routing_working_memory_lines = [
+                f"- {entry}" for entry in ctx.state.workflow_summary[:-1]
+            ]
+            routing_working_memory = (
+                "\n".join(routing_working_memory_lines)
+                if routing_working_memory_lines
+                else "(Empty)"
+            )
+            routing_context_section = LLM_ROUTING_CONTEXT_PROMPT.format(
+                current_node=self.__class__.__name__,
+                working_memory=routing_working_memory,
+                state_snapshot_section=(
+                    f"\n\nAdditional workflow state:\n{state_snapshot}"
+                    if state_snapshot
+                    else ""
+                ),
+                available_next_nodes=self._routing_target_descriptions(),
+            )
+
         return INPUT_PROMPT.format(
             main_input=ctx.state.summarised_user_query,
             last_node_result=(
@@ -611,7 +606,7 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
                 if self.config
                 else "(No config)"
             ),
-            routing_context_section=self._llm_routing_context_section(ctx),
+            routing_context_section=routing_context_section,
         )
 
     def _routing_result_of_current_node(
@@ -688,14 +683,10 @@ class LLMGraficoNodeBase(GraficoNodeBase[StateT, DepsT, NodeRunEndT]):
                 node=self.__class__.__name__,
                 output=routing_decision,
             )
-            with logfire.span(
-                "route after {node_name}",
-                node_name=self.__class__.__name__,
-            ):
-                return self._route_from_structured_candidate(
-                    ctx=ctx,
-                    candidate=routing_decision,
-                )
+            return self._route_from_structured_candidate(
+                ctx=ctx,
+                candidate=routing_decision,
+            )
 
         return End(final_output)
 
