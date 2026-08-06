@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ogm"
+version = "0.0.1"
+description = "Foundational graph abstractions and an RDF object-graph mapper for agentic systems."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+  { name = "Jiaru Bai", email = "jiaru.bai@utoronto.ca" },
+  { name = "Thomas Swanick", email = "thomas.swanick@mail.utoronto.ca" },
+  { name = "Abdulrahman Aldossary", email = "an.aldossary@utoronto.ca" },
+]
+dependencies = [
+  "annotated-types",
+  "logfire",
+  "numpy",
+  "numpydantic",
+  "pydantic>=2",
+  "pydantic-ai-slim[openai]>=1.94,<2",
+  "pydantic-graph>=1.94,<2",
+  "rdflib",
+  "sparqlwrapper",
+  "typing-extensions",
+  "typing-inspection",
+]
+
+[dependency-groups]
+test = [
+  "pytest>=8",
+  "pytest-asyncio>=0.23",
+]
+dev = [
+  { include-group = "test" },
+  "pyright>=1.1.390",
+  "ruff>=0.6.9",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ogm*"]
+namespaces = true
+
+[tool.setuptools.package-data]
+"ogm.akg" = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "unit: fast tests that do not require external services",
+]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.pyright]
+pythonVersion = "3.12"
+include = ["ogm"]
