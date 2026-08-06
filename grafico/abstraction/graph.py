@@ -451,8 +451,11 @@ class GraficoNodeBase(
             return end_factory()
 
         node_cls = target_map[selected]
-        next_node = node_cls()
-        next_node.config = next_node_config
+        # Pass config via constructor kwarg so the dataclass `config` field's
+        # `default_factory` never fires. When the factory is a Pydantic model
+        # with required fields (routing-decision `reasoning` / `confidence`),
+        # bare `node_cls()` would raise ValidationError before we could assign.
+        next_node = node_cls(config=next_node_config)
         return next_node
 
     async def route_structured(self, *, ctx: GraphRunContext[StateT, DepsT]) -> Any:

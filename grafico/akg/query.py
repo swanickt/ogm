@@ -29,7 +29,7 @@ import urllib.request
 from typing import Any, Dict, List, Set, Union
 
 from rdflib import Graph, Literal
-from SPARQLWrapper import JSON, SPARQLWrapper
+from SPARQLWrapper import BASIC, JSON, SPARQLWrapper
 import SPARQLWrapper.Wrapper as sparql_wrapper_module
 
 
@@ -221,6 +221,17 @@ class SparqlClient(QueryClient):
         self.endpoint_url = endpoint_url
         self.sparql = SPARQLWrapper(self.endpoint_url)
         self.sparql.setReturnFormat(JSON)
+        # Optional HTTP BASIC auth for triplestores fronted by a public Railway
+        # domain (Modal jobs cannot reach Railway private DNS).
+        user = os.getenv("SPARQL_USER")
+        password = os.getenv("SPARQL_PASSWORD")
+        if user and password:
+            self.sparql.setHTTPAuth(BASIC)
+            self.sparql.setCredentials(user, password)
+        elif user or password:
+            raise ValueError(
+                "SPARQL_USER and SPARQL_PASSWORD must both be set or both unset"
+            )
 
     def query(self, q: str, ask: bool = False):
         self.sparql.setQuery(q)

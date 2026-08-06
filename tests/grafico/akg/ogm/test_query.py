@@ -188,3 +188,32 @@ def test_check_if_triple_exist(
 ):
     sparql_client = initialise_test_triples
     assert sparql_client.check_if_triple_exist(s, p, o, data_type) == expected_result
+
+
+def test_sparqlclient_basic_auth_from_env(monkeypatch):
+    monkeypatch.setenv("SPARQL_USER", "alice")
+    monkeypatch.setenv("SPARQL_PASSWORD", "s3cret")
+
+    client = SparqlClient("http://dummy-endpoint")
+
+    assert client.sparql.user == "alice"
+    assert client.sparql.passwd == "s3cret"
+    assert client.sparql.http_auth == "BASIC"
+
+
+def test_sparqlclient_no_auth_when_env_unset(monkeypatch):
+    monkeypatch.delenv("SPARQL_USER", raising=False)
+    monkeypatch.delenv("SPARQL_PASSWORD", raising=False)
+
+    client = SparqlClient("http://dummy-endpoint")
+
+    assert client.sparql.user is None
+    assert client.sparql.passwd is None
+
+
+def test_sparqlclient_partial_auth_raises(monkeypatch):
+    monkeypatch.setenv("SPARQL_USER", "alice")
+    monkeypatch.delenv("SPARQL_PASSWORD", raising=False)
+
+    with pytest.raises(ValueError, match="SPARQL_USER and SPARQL_PASSWORD"):
+        SparqlClient("http://dummy-endpoint")
