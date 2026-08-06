@@ -29,6 +29,10 @@ dependencies = [
   "typing-inspection",
 ]
 
+[project.urls]
+Repository = "https://github.com/jb2197/ogm"
+Issues = "https://github.com/jb2197/ogm/issues"
+
 [dependency-groups]
 test = [
   "pytest>=8",
