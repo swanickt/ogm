@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ogm"
 version = "0.0.1"
-description = "Foundational graph abstractions and an RDF object-graph mapper for agentic systems."
+description = "Foundational graph abstractions and an RDF object-graph mapper."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = "MIT"
@@ -13,7 +13,6 @@ license-files = ["LICENSE"]
 authors = [
   { name = "Jiaru Bai", email = "jiaru.bai@utoronto.ca" },
   { name = "Thomas Swanick", email = "thomas.swanick@mail.utoronto.ca" },
-  { name = "Abdulrahman Aldossary", email = "an.aldossary@utoronto.ca" },
 ]
 dependencies = [
   "annotated-types",
