@@ -1,20 +1,23 @@
-# AKG Parser
+# OWL/RDF-to-Python Converter
 
-A Python pipeline for converting OWL/RDF ontologies and knowledge graphs into executable Python classes using our OGM (Ontology Graph Mapper) framework built on Pydantic.
+The converter in `ogm.akg.parser` reads OWL/RDF ontologies and knowledge graphs and writes Python modules using OGM's Pydantic models.
 
-_For full details on the OGM framework, see [`akg/ogm.py`](https://github.com/jb2197/akg4pyscf/blob/main/akg/ogm.py)._
+The generated classes use [OGM's RDF object mapper](../ogm/core.py). See the [main README](../../../README.md) for an overview of the library.
 
 ---
 
 ## Table of Contents
 
 - [Overview](#overview)
+- [Suggested Starting Points](#suggested-starting-points)
 - [Limitations & Assumptions](#limitations--assumptions)
+- [Setup](#setup)
 - [Quick Start](#quick-start)
 - [Architecture](#architecture)
+- [Tests](#tests)
 - [OWL to Python Mapping Samples](#owl-to-python-mapping-samples)
 - [Supported Features](#supported-features)
-- [Unsupported Features](#unsupported-features)
+- [Unsupported Features](#unsupported-features-all-documented-in-docstrings)
 - [Examples](#examples)
 
 ---
@@ -31,10 +34,26 @@ This tool ingests OWL/RDF files (e.g. Turtle, RDF/XML, JSON-LD) and emits Python
 
 ---
 
+## Suggested Starting Points
+
+Start with the conversion function, then follow the intermediate models through post-processing and code generation:
+
+| File | What to look at |
+|------|-----------------|
+| [ontology_to_ogm.py](ontology_to_ogm.py) | `convert_ontology_to_ogm` connects the loading, parsing, post-processing, and generation stages. |
+| [metamodels.py](metamodels.py) | Pydantic models represent ontology classes, properties, restrictions, instances, and metadata. |
+| [metamodel_post_processor.py](metamodel_post_processor.py) | Dependency analysis, cycle diagnostics, cleanup, and ordering of class and instance definitions. |
+| [dump_metamodel_to_ogm_classes.py](dump_metamodel_to_ogm_classes.py) | The intermediate representation becomes Python class definitions, field annotations, and instance declarations. |
+| [test_round_trip_preservation.py](../../../tests/ogm/akg/parser/end_to_end_testing/test_round_trip_preservation.py) | The end-to-end test exercises export, conversion, and re-export. |
+
+For the RDF extraction logic, see [parsing_helpers.py](parsing_helpers.py). The [parser test guide](../../../tests/ogm/akg/parser/README.md) describes the test layout and example ontologies.
+
+---
+
 ## Limitations & Assumptions
 
 - **Structural Validity**: We only perform simple structural checks to the input ontologies (e.g., inheritance cycles, missing IRIs). Mal-formed inputs may lead to omissions of key features in the final Python script.
-- **Feature subset**: Only OWL constructs representable in [`akg/ogm.py`](https://github.com/jb2197/akg4pyscf/blob/main/akg/ogm.py) are guaranteed to be fully parsed. Complex or incompatible features are flattened or documented.
+- **Feature subset**: Only OWL constructs representable in [OGM's RDF object mapper](../ogm/core.py) are guaranteed to be fully parsed. Complex or incompatible features are flattened or documented.
 - **Semantic well-formedness**: Input ontologies should be logically consistent. Contradictory property restrictions, illegal instance inputs, etc. may yield valid Python that violates intended semantics.
 - **Imports**: `owl:imports` statements are parsed and documented in ontology class docstrings but not fetched or merged.
 
@@ -42,11 +61,17 @@ For full OWL spec details, see the [W3C OWL 2 Web Ontology Language Document](ht
 
 ---
 
-### Prerequisites
+## Setup
 
-- Python 3.10+
-- `rdflib`
-- `pydantic`
+The package requires **Python 3.12**. With `uv` installed, clone the repository and install OGM with its test dependencies:
+
+```bash
+git clone https://github.com/swanickt/ogm.git
+cd ogm
+uv sync --frozen --group test
+```
+
+Run the examples and test commands below from the repository root.
 
 ### Input Requirements and Optimization
 Some implicit deduction logic is implemented throughout the pipeline for circumventing missing definitions.
@@ -61,20 +86,57 @@ However, for best performance, we recommend inputting ontologies which satisfy t
 
 ## Quick Start
 
-The main entry point for the pipeline is accessed through the `convert_ontology_to_ogm` function.
+Save this small ontology as `people.ttl`:
+
+```turtle
+@prefix : <https://example.org/people/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://example.org/people> a owl:Ontology .
+
+:Person a owl:Class ;
+    rdfs:isDefinedBy <https://example.org/people> .
+
+:hasName a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:isDefinedBy <https://example.org/people> ;
+    rdfs:domain :Person ;
+    rdfs:range xsd:string .
+```
+
+Start Python with `uv run --frozen python`, then convert the file and use the generated model:
+
 ```python
 from ogm.akg.parser.ontology_to_ogm import convert_ontology_to_ogm
 
-# Simple conversion
-convert_ontology_to_ogm("my_ontology.owl")
+convert_ontology_to_ogm("people.ttl", output_file="people.py")
 
-# With custom options
+from people import Person
+
+person = Person(hasName="Ada")
+print(person.hasName)  # Ada
+```
+
+The generated `people.py` contains the ontology and property definitions, along with this model:
+
+```python
+@people.irirefs(hasName=hasName)
+class Person(GraphBaseModel):
+    hasName: Optional[str] = None
+```
+
+### Conversion options
+
+For an existing ontology, you can choose the output path, RDF format, and property style:
+
+```python
 convert_ontology_to_ogm(
     input_file="my_ontology.owl",
-    output_file="generated_models.py", # Optional, defaults to input_file.py
-    rdf_format="xml",           # force RDF/XML parsing
-    property_style="compact",   # or "explicit" (defaults to "explicit")
-    print_process=True          # show progress messages
+    output_file="generated_models.py",  # Defaults to the input path with a .py suffix
+    rdf_format="xml",                   # Read RDF/XML explicitly
+    property_style="compact",           # The default is "explicit"
+    print_process=True,
 )
 ```
 The `convert_ontology_to_ogm` function contains the following parameters:
@@ -112,7 +174,8 @@ The pipeline consists of four main stages:
 - Supports multiple formats: Turtle (.ttl), RDF/XML (.rdf, .owl), N-Triples (.nt), JSON-LD (.jsonld).
 
 ### 2. Parsing (`parsing_helpers.py`)
-Walk the graph to build in-memory Pydantic metamodels (`ogm.ogm.akg.parser/metamodels.py`)
+Walk the graph to build the in-memory Pydantic models defined in [metamodels.py](metamodels.py).
+
 - Extracts ontology components into structured metamodel classes.
 - Handles complex OWL expressions and property restrictions.
 - Flattens blank node expressions into relevant metamodel class definitions and restrictions.
@@ -129,6 +192,18 @@ Walk the graph to build in-memory Pydantic metamodels (`ogm.ogm.akg.parser/metam
 - Maps OWL constructs to OGM/Pydantic patterns.
 - Preserves metadata currently unsupported by the OGM in docstrings.
 - Dynamically determines necessary imports and high-level script docstring.
+
+---
+
+## Tests
+
+After installing the test dependencies, run the parser suite from the repository root:
+
+```bash
+uv run --frozen pytest -q tests/ogm/akg/parser
+```
+
+See the [main README](../../../README.md#development) for the full test command and CI configuration.
 
 ---
 
