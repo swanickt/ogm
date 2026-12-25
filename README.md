@@ -64,6 +64,8 @@ convert_ontology_to_ogm("ontology.ttl", output_file="models.py")
 
 The [parser quick start](ogm/akg/parser/README.md#quick-start) provides a complete input ontology and shows the generated model.
 
+For an example of how conversion is validated, see the [round-trip preservation test](tests/ogm/akg/parser/end_to_end_testing/test_round_trip_preservation.py). It exports a Python model to RDF, regenerates the model from that graph, and verifies that the original and regenerated models produce isomorphic RDF graphs after normalization.
+
 ## Development
 
 ```bash
