@@ -29,8 +29,8 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/jb2197/ogm"
-Issues = "https://github.com/jb2197/ogm/issues"
+Repository = "https://github.com/swanickt/ogm"
+Issues = "https://github.com/swanickt/ogm/issues"
 
 [dependency-groups]
 test = [
